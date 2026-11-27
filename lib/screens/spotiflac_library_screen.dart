@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:spotiflac/l10n/l10n.dart';
+import 'package:spotiflac/widgets/audio_cd_dialog.dart';
 import 'package:spotiflac/providers/download_queue_provider.dart';
 import 'package:spotiflac/providers/library_browse_provider.dart';
 import 'package:spotiflac/providers/settings_provider.dart';
@@ -323,6 +324,7 @@ class _SpotiFLACLibraryScreenState
             ? context.l10n.searchArtists
             : context.l10n.searchAlbums);
     final actions = <Widget>[
+      if (_overview && AudioCdBurner.supported) const CreateMixtapeButton(),
       IconButton(
         tooltip: context.l10n.librarySearchHint,
         icon: const Icon(Icons.search),

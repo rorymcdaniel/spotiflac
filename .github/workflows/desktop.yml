@@ -7,6 +7,7 @@ on:
       - "macos/**"
       - "linux/**"
       - "windows/**"
+      - "lib/services/audio_cd_burner.dart"
       - "lib/widgets/duplicate_review_sheet.dart"
       - "test/duplicate_review_sheet_test.dart"
       - "test/settings_bottom_inset_test.dart"
@@ -409,6 +410,8 @@ jobs:
         run: |
           $bundle = 'build\windows\${{ matrix.arch }}\runner\Release'
           ./scripts/check_windows_bundle.ps1 -BundleDir $bundle -Arch ${{ matrix.arch }}
+          & (Join-Path $bundle 'spotiflac_cd.exe') list
+          if ($LASTEXITCODE -ne 0) { throw 'Windows CD recorder enumeration failed.' }
           New-Item -ItemType Directory -Force build\desktop | Out-Null
           Compress-Archive -Path "$bundle\*" -DestinationPath build\desktop\SpotiFLAC-windows-${{ matrix.arch }}.zip -Force
 

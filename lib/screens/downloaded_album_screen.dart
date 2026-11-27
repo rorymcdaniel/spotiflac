@@ -449,6 +449,7 @@ class _DownloadedAlbumScreenState extends ConsumerState<DownloadedAlbumScreen>
           : () => libraryTrackMenuGroups(
               context,
               ref,
+              albumName: widget.albumName,
               items: [
                 for (final track in tracks)
                   UnifiedLibraryItem.fromDownloadHistory(track),

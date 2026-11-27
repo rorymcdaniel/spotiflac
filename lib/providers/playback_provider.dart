@@ -278,12 +278,12 @@ class PlaybackController extends Notifier<PlaybackState> {
     );
   }
 
-  /// Public wrapper so non-playback features (e.g. M3U export) reuse the
-  /// same library+history file resolution.
-  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks) =>
-      _resolveTrackPaths(tracks);
-
-  Future<List<String?>> _resolveTrackPaths(List<Track> tracks) async {
+  /// Resolves files in track order across the scanned library and downloads.
+  /// Previews can disable [pruneMissingHistory] to retain files on offline drives.
+  Future<List<String?>> resolveTrackFilePaths(
+    List<Track> tracks, {
+    bool pruneMissingHistory = true,
+  }) async {
     if (tracks.isEmpty) return const [];
     final localFuture = _library.findExistingBatch([
       for (final track in tracks)
@@ -370,8 +370,11 @@ class PlaybackController extends Notifier<PlaybackState> {
     }
 
     await Future.wait(List.generate(workerCount, (_) => worker()));
-    final historyNotifier = ref.read(downloadHistoryProvider.notifier);
-    await historyNotifier.removeManyFromHistory(invalidHistoryIds);
+    if (pruneMissingHistory && invalidHistoryIds.isNotEmpty) {
+      await ref
+          .read(downloadHistoryProvider.notifier)
+          .removeManyFromHistory(invalidHistoryIds);
+    }
     return results;
   }
 }

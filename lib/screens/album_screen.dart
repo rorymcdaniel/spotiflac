@@ -9,6 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:spotiflac/services/cover_cache_manager.dart';
 import 'package:spotiflac/l10n/l10n.dart';
+import 'package:spotiflac/widgets/app_snack_bar.dart';
+import 'package:spotiflac/providers/playback_provider.dart';
+import 'package:spotiflac/widgets/audio_cd_dialog.dart';
 import 'package:spotiflac/models/track.dart';
 import 'package:spotiflac/providers/download_queue_provider.dart';
 import 'package:spotiflac/providers/extension_provider.dart';
@@ -709,6 +712,12 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
       appBarActions: isSelectionMode
           ? const []
           : [
+              if (AudioCdBurner.supported && tracks.isNotEmpty)
+                HeaderCircleButton(
+                  icon: Icons.album_outlined,
+                  tooltip: context.l10n.cdBurnAlbum,
+                  onPressed: () => _burnAlbum(tracks),
+                ),
               HeaderCircleButton(
                 icon: Icons.open_in_new_rounded,
                 tooltip: context.l10n.openInOtherServices,
@@ -716,6 +725,30 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
               ),
             ],
     );
+  }
+
+  Future<void> _burnAlbum(List<Track> tracks) async {
+    try {
+      final paths = await ref
+          .read(playbackProvider.notifier)
+          .resolveTrackFilePaths(tracks, pruneMissingHistory: false);
+      if (!mounted) return;
+      await showAudioCdDialog(
+        context,
+        albumName: widget.albumName,
+        tracks: [
+          for (var i = 0; i < tracks.length; i++)
+            AudioCdTrack(
+              tracks[i].name,
+              paths[i],
+              seconds: tracks[i].duration,
+              disc: tracks[i].discNumber,
+            ),
+        ],
+      );
+    } catch (e) {
+      if (mounted) showCannotOpenFileSnackBar(context, e);
+    }
   }
 
   Widget _buildAlbumFooter(

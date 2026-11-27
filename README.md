@@ -28,6 +28,15 @@
 
 Project setup: [release and signing instructions](docs/RELEASE_SETUP.md) · [ownership status](docs/OWNERSHIP_HANDOVER.md).
 
+## Burning audio CDs in this fork
+
+Build this fork for Windows or macOS to use its CD burner. The **Desktop** workflow in GitHub Actions produces portable Windows x64 and ARM64 ZIPs. Connect a CD recorder and insert a blank CD-R or CD-RW.
+
+- **Album** — Open an album and choose **Burn this album to CD**. On a library album, the action is in the **More** menu. Review the track list and choose the disc number for a multi-disc release.
+- **Mixtape** — Choose **Create a mixtape CD** in Library, or right-click selected library tracks to start with those songs. Add audio files, move songs up or down, and remove any you want to leave out.
+
+Select the recorder and choose **Burn CD**. SpotiFLAC reads the local audio files, prepares CD-quality stereo audio, and finalizes the disc for playback in a CD player. Each disc can hold up to 99 tracks and 80 minutes of audio, subject to the blank disc’s capacity. Tracks under four seconds are padded with silence to meet the audio CD minimum. Allow about 810 MiB of temporary space for a full 80-minute disc.
+
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-screenshots-dark.svg"><img src="assets/readme/sections/section-screenshots-light.svg" height="32" align="top" alt=""></picture> Screenshots
 
 <picture>

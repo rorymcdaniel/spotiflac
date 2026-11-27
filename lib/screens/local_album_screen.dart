@@ -448,6 +448,7 @@ class _LocalAlbumScreenState extends ConsumerState<LocalAlbumScreen>
       moreMenu: () => libraryTrackMenuGroups(
         context,
         ref,
+        albumName: widget.albumName,
         items: _albumItems(),
         onPlay: _playAll,
       ),

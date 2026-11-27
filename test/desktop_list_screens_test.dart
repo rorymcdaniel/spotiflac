@@ -14,6 +14,7 @@ import 'package:spotiflac/theme/app_theme.dart';
 import 'package:spotiflac/theme/spotiflac_theme.dart';
 import 'package:spotiflac/utils/desktop_platform.dart';
 import 'package:spotiflac/widgets/album_track_tile.dart';
+import 'package:spotiflac/widgets/audio_cd_dialog.dart';
 import 'package:spotiflac/widgets/desktop/desktop_selection.dart';
 import 'package:spotiflac/widgets/desktop/track_table.dart';
 import 'package:spotiflac/widgets/spotiflac_context_menu.dart';
@@ -117,6 +118,37 @@ void main() {
   });
 
   for (final spotiflac in [false, true]) {
+    testWidgets(
+      'album menu opens its ordered CD preview (spotiflac: $spotiflac)',
+      (tester) async {
+        debugDesktopPlatformOverride = true;
+        await _pumpAlbum(tester, spotiflac: spotiflac);
+        await tester.tap(
+          find
+              .byTooltip(const DefaultMaterialLocalizations().showMenuTooltip)
+              .first,
+        );
+        await tester.pumpAndSettle();
+        final action = find.text('Burn this album to CD');
+        if (!AudioCdBurner.supported) {
+          expect(action, findsNothing);
+          return;
+        }
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        final dialog = tester.widget<AudioCdDialog>(find.byType(AudioCdDialog));
+        expect(dialog.albumName, 'Album');
+        expect(dialog.tracks.map((t) => t.title), [
+          'Bravo',
+          'Alpha',
+          'Charlie',
+        ]);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AudioCdDialog), findsNothing);
+      },
+    );
+
     testWidgets(
       'desktop album lists songs in a table (spotiflac: $spotiflac)',
       (tester) async {

@@ -33,3 +33,10 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# The helper runs in its own process while the recorder holds the drive.
+add_executable(spotiflac_cd audio_cd.cpp)
+target_compile_features(spotiflac_cd PRIVATE cxx_std_17)
+target_compile_options(spotiflac_cd PRIVATE /W4 /WX /EHsc)
+target_link_libraries(spotiflac_cd PRIVATE ole32 oleaut32 shlwapi)
+add_dependencies(${BINARY_NAME} spotiflac_cd)

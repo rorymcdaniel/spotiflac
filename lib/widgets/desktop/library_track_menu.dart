@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:spotiflac/l10n/l10n.dart';
+import 'package:spotiflac/widgets/audio_cd_dialog.dart';
 import 'package:spotiflac/models/unified_library_item.dart';
 import 'package:spotiflac/providers/music_player_provider.dart';
 import 'package:spotiflac/widgets/desktop/context_menu.dart';
@@ -18,6 +19,7 @@ List<List<ContextMenuAction>> libraryTrackMenuGroups(
   BuildContext context,
   WidgetRef ref, {
   required List<UnifiedLibraryItem> items,
+  String? albumName,
   VoidCallback? onPlay,
   VoidCallback? onOpenDetails,
   VoidCallback? onDone,
@@ -60,6 +62,28 @@ List<List<ContextMenuAction>> libraryTrackMenuGroups(
       ),
     ],
     [
+      if (AudioCdBurner.supported)
+        ContextMenuAction(
+          icon: Icons.album_outlined,
+          label: albumName == null ? l10n.cdCreateMixtape : l10n.cdBurnAlbum,
+          onSelected: () {
+            onDone?.call();
+            showAudioCdDialog(
+              root,
+              albumName: albumName,
+              tracks: [
+                for (final item in items)
+                  AudioCdTrack(
+                    item.trackName,
+                    item.filePath,
+                    seconds:
+                        item.historyItem?.duration ?? item.localItem?.duration,
+                    disc: item.discNumber,
+                  ),
+              ],
+            );
+          },
+        ),
       ContextMenuAction(
         icon: Icons.playlist_add,
         label: l10n.collectionAddToPlaylist,

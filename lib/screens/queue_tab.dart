@@ -51,6 +51,7 @@ import 'package:spotiflac/widgets/app_shape.dart';
 import 'package:spotiflac/widgets/library_fast_scroller.dart';
 import 'package:spotiflac/widgets/player_artwork.dart';
 import 'package:spotiflac/l10n/l10n.dart';
+import 'package:spotiflac/widgets/audio_cd_dialog.dart';
 import 'package:spotiflac/utils/adaptive_layout.dart';
 import 'package:spotiflac/utils/audio_quality_badge_policy.dart';
 import 'package:spotiflac/utils/nav_bar_inset.dart';
@@ -825,6 +826,9 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                 if (widget.librarySection == null)
                   AppSliverHeader.tabRoot(
                     title: context.l10n.navLibrary,
+                    actions: [
+                      if (AudioCdBurner.supported) const CreateMixtapeButton(),
+                    ],
                     alignToContent: true,
                   )
                 else

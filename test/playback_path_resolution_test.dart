@@ -98,6 +98,16 @@ void main() {
     return container;
   }
 
+  test('album preview retains missing files in download history', () async {
+    final database = _HistoryDatabase()
+      ..paths['0'] = '/unmounted/music/intro.flac';
+    final paths = await containerFor(database)
+        .read(playbackProvider.notifier)
+        .resolveTrackFilePaths(tracks(1), pruneMissingHistory: false);
+    expect(paths, [null]);
+    expect(database.deletes, isEmpty);
+  });
+
   test('large SAF queues use bounded batches and deduplicate paths', () async {
     final database = _HistoryDatabase();
     for (var index = 0; index < 131; index++) {
