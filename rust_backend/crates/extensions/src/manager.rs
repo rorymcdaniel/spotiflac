@@ -83,8 +83,7 @@ impl Installed {
 }
 
 fn archive_digest(path: &Path, manifest: &ExtensionManifest) -> Option<String> {
-    let config = manifest.signed_session.as_ref()?;
-    if !crate::signed_session::protocol::requests_device(config) {
+    if !crate::package::records_digest(manifest) {
         return None;
     }
     read_source(&path.join(crate::package::ARCHIVE_DIGEST), 64).ok()

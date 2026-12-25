@@ -191,6 +191,9 @@ fn information(entry: &Installed) -> Value {
         permissions.push("ffmpeg:raw".into());
     }
     let mut value = json!({"id":manifest.name,"name":manifest.name,"display_name":manifest.display_name,"version":manifest.version,"description":manifest.description,"types":manifest.types,"enabled":status.enabled,"status":if !status.error.is_empty() {"error"} else if status.enabled {"loaded"} else {"disabled"},"permissions":permissions,"has_metadata_provider":manifest.has_type("metadata_provider"),"has_download_provider":manifest.has_type("download_provider"),"has_lyrics_provider":manifest.has_type("lyrics_provider"),"skip_metadata_enrichment":manifest.skip_metadata_enrichment,"skip_lyrics":manifest.skip_lyrics,"stop_provider_fallback":manifest.stops_provider_fallback()});
+    if let Some(digest) = &entry.archive_sha256 {
+        value["archive_sha256"] = digest.clone().into();
+    }
     if !status.error.is_empty() {
         value["error_message"] = status.error.clone().into();
     }

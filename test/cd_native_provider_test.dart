@@ -133,6 +133,41 @@ void main() {
             ))?.isNotEmpty ==
             true,
       );
+      await probe('artist', () async {
+        final artist = await PlatformBridge.getProviderMetadata(
+          'spotify-web',
+          'artist',
+          '0kbYTNQb4Pb1rPbbaF0pT4',
+        );
+        return artist['name'] != null || artist['artist'] != null;
+      });
+      await probe('playlist', () async {
+        final playlist = await PlatformBridge.getProviderMetadata(
+          'spotify-web',
+          'playlist',
+          '37i9dQZF1DXbITWG1ZJKYt',
+        );
+        return (playlist['tracks'] as List?)?.isNotEmpty == true;
+      });
+      await probe('cover URL', () async {
+        final album = await PlatformBridge.getProviderMetadata(
+          'spotify-web',
+          'album',
+          albumId,
+        );
+        return jsonEncode(album).contains('https://i.scdn.co/image/');
+      });
+      await probe(
+        'related tracks',
+        () async =>
+            (await PlatformBridge.getExtensionRelatedTracks('spotify-web', [
+              {
+                'name': 'So What',
+                'artists': 'Miles Davis',
+                'album_name': 'Kind of Blue',
+              },
+            ], limit: 3)).isNotEmpty,
+      );
       await PlatformBridge.setAllowPrivateNetwork(true);
       final login = {
         'server_url': 'http://127.0.0.1:8096',
@@ -265,6 +300,6 @@ void main() {
         'Verified authorized original, metadata, library reopen, album and mixtape PCM',
       );
     },
-    timeout: const Timeout(Duration(minutes: 6)),
+    timeout: const Timeout(Duration(minutes: 9)),
   );
 }

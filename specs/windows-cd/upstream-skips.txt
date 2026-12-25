@@ -1,0 +1,32 @@
+device_transfer_test.dart: FFmpeg copies tags and artwork to the player in all three formats
+ffmpeg_lossless_conversion_test.dart: ALAC to FLAC preserves the comment, UPC and PCM samples
+folder_path_template_test.dart: desktop native formatter expands date and numeric tags in folders
+library_collections_benchmark_test.dart: paired large collection workers benchmark
+library_collections_rows_parser_benchmark_test.dart: paired native collection rows parse-only benchmark
+library_memory_release_test.dart: Library pages and old filter results are collectible after closing
+local_player_api_test.dart: Rust listener forwards authenticated requests, rotates and stops
+media_kit_completion_test.dart: completion waits for the audio output buffer at 1.0x speed
+media_kit_completion_test.dart: completion waits for the audio output buffer at 2.0x speed
+media_kit_completion_test.dart: native playlist joins tracks without cutting the buffered tail
+media_kit_completion_test.dart: unreadable LRC sidecars cannot prevent their audio from playing
+native_autoplay_taste_test.dart: actual native autoplay taste training fixture -1 matches Dart baseline
+native_autoplay_taste_test.dart: actual native autoplay taste training fixture 0 matches Dart baseline
+native_autoplay_taste_test.dart: actual native autoplay taste training fixture 12 matches Dart baseline
+native_autoplay_taste_test.dart: actual native autoplay taste training fixture 500 matches Dart baseline
+native_backend_migration_ffi_test.dart: actual Rust backend migration AC-4 goes directly from encrypted packets to ISO MP4
+native_backend_migration_ffi_test.dart: actual Rust backend migration font validation and SHA-256 match the Dart font ID
+native_backend_migration_ffi_test.dart: actual Rust backend migration invalid reply remains a typed error
+native_backend_migration_ffi_test.dart: actual Rust backend migration music haptics match the Dart analyzer through the player worker
+native_backend_migration_ffi_test.dart: actual Rust backend migration native file hashes preserve streamed digest
+native_backend_migration_ffi_test.dart: actual Rust backend migration translation reply matches Dart compatibility semantics
+native_directory_stats_test.dart: actual native directory statistics directory aliases cycles dangling links and root links preserve counts
+native_directory_stats_test.dart: actual native directory statistics missing and regular-file roots retain zero statistics
+native_directory_stats_test.dart: actual native directory statistics nested and empty directories match the original Dart scan
+network_library_memory_test.dart: smb scan releases completed directory listings before finishing
+network_library_memory_test.dart: webdav scan releases completed directory listings before finishing
+network_smb_memory_test.dart: 12 native SMB scans share one session and release handles and streams
+network_smb_upload_test.dart: SMB uploads, edits, reconciles retries and deletes only the selected file
+network_storage_darwin_test.dart: native AVPlayer prepares audio through the real NAS playback proxy
+network_storage_service_test.dart: SMB guest works when credentials are explicitly blank
+network_storage_service_test.dart: SMB server browsing and byte-range streaming
+playlist_batch_benchmark_test.dart: compare playlist batch preparation with the original inline path

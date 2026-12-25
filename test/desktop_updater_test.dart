@@ -308,6 +308,16 @@ void main() {
     });
   });
 
+  test('the Windows CD edition cannot run a stock app installer', () async {
+    if (Platform.isWindows) {
+      expect(UpdateHost.current(), UpdateHost.unsupported);
+    }
+    await expectLater(
+      DesktopUpdater().startWindowsInstaller(File('Mornye-setup.exe')),
+      throwsA(isA<DesktopUpdateException>()),
+    );
+  });
+
   group('DesktopUpdater', () {
     late Directory temp;
     final payload = utf8.encode('verified package bytes');

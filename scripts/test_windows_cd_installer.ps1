@@ -78,12 +78,25 @@ try {
     if (-not ($app.Modules | Where-Object FileName -eq (Join-Path $folder 'connectivity_plus_plugin.dll'))) {
         throw 'Installed app did not load connectivity_plus_plugin.dll'
     }
+    if (-not ($app.Modules | Where-Object FileName -eq (Join-Path $folder 'mornye_desktop.dll'))) {
+        throw 'Installed app did not load its own Rust backend'
+    }
+    foreach ($report in 'last-runtime-error.json','crash-report.json') {
+        if (Test-Path "$cd\logs\$report") {
+            $errorReport = Get-Content "$cd\logs\$report" -Raw | ConvertFrom-Json
+            Write-Host "Startup diagnostic: $($errorReport | Select-Object -Property error,description | ConvertTo-Json -Compress)"
+            throw 'App recorded a startup error'
+        }
+    }
     if ($app.MainWindowHandle -eq 0 -or -not $app.Responding) { throw 'No responsive application window' }
     Write-Host 'SpotiFLAC loaded connectivity_plus_plugin.dll and showed a responsive window for the startup check'
 } finally {
     Stop-Cd $app
 }
 
+$app = Start-Cd $links[1]
+if (!$app.Responding) { throw 'Desktop launch failed' }
+Stop-Cd $app
 Invoke-SilentSetup (Join-Path $folder 'unins000.exe')
 foreach ($path in ($links + @($exe, (Join-Path $folder 'spotiflac_cd.exe')))) {
     if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
@@ -133,7 +146,7 @@ if ($entries.Count -ne 1) { throw 'Wrong number of installed CD editions' }
 $app = Start-Cd 'spotiflac-cd://search?q=Fixture'
 Start-Sleep 20
 if ($app.MainWindowTitle -ne 'SpotiFLAC CD' -or !$app.Responding) { throw 'Cold URL launch failed' }
-Start-Process 'spotiflac-cd://search?q=Pulse'
+Start-Process 'spotiflac-cd://callback?code=synthetic&state=test'
 Start-Sleep 4
 if ((Get-Process spotiflac).Id -ne $app.Id) { throw 'Running URL launch failed' }
 if ($app.Modules | Where-Object ModuleName -eq 'spotiflac_desktop.dll') { throw 'Loaded legacy backend' }
@@ -146,8 +159,9 @@ if ($state.'flutter.cd_test' -ne 'legacy' -or ($state.'flutter.app_settings' | C
 Set-Content "$cd\second-launch" 'kept'
 Invoke-SilentSetup $Installer
 if (Test-Path $links[1]) { throw 'Desktop choice lost on reinstall' }
-$app = Start-Cd $links[0]
+$app = Start-Cd 'spotiflac-cd://callback?code=synthetic&state=test'
 Start-Sleep 12
+if (!$app.Responding) { throw 'Cold callback failed' }
 Stop-Cd $app
 @'
 import sqlite3,sys

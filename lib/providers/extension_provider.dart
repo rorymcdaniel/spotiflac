@@ -737,6 +737,7 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
       _log.w('Restore: failed to prepare extension store: $e');
     }
     final restoredPins = <String, String>{};
+    final existingPins = await RepoNotifier.savedExtensionSources();
 
     await refreshExtensions();
     final installedIds = state.extensions
@@ -756,6 +757,15 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
       final pin = (item['registry_url'] as String?)?.trim() ?? '';
       final pinConfigured = pin.isNotEmpty && configuredUrls.contains(pin);
 
+      final reviewed = CdPreset.packages.containsKey(id.toLowerCase());
+      final existingPin = existingPins[id.toLowerCase()];
+      if (reviewed && present && pin.isNotEmpty && existingPin != pin) {
+        // Never redirect an existing package or apply another source's
+        // credentials, settings or enabled state on top of it.
+        failed++;
+        failedIds.add(id);
+        continue;
+      }
       if (!present) {
         if (destDir == null || configuredUrls.isEmpty) {
           failed++;
@@ -764,8 +774,10 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
         }
         try {
           final bool ok;
-          if (CdPreset.packages.containsKey(id.toLowerCase()) &&
-              (pin == CdPreset.registry || (pin.isEmpty && configuredUrls.first == CdPreset.registry))) {
+          if (reviewed &&
+              (pin == CdPreset.registry ||
+                  existingPin == CdPreset.registry ||
+                  (!pinConfigured && configuredUrls.contains(CdPreset.registry)))) {
             if (item['version'] != CdPreset.packages[id]?.version) {
               throw const FormatException('Use Repair setup to review a different version.');
             }
@@ -793,7 +805,9 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
       }
 
       if (!present) continue;
-      if (pinConfigured) restoredPins[id] = pin;
+      if (pinConfigured && !(reviewed && existingPin == CdPreset.registry)) {
+        restoredPins[id] = pin;
+      }
 
       final settings = item['settings'];
       if (settings is Map && settings.isNotEmpty) {

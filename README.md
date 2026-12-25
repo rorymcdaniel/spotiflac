@@ -1,3 +1,13 @@
+# SpotiFLAC CD 5.6.0 for Windows x64
+
+This branch builds Rory’s CD edition on Mornye 5.6.0. Use the single SpotiFLAC CD setup EXE from a verified Desktop workflow run on this branch. The upstream downloads described below omit the CD writer. Keep your 5.2.7 installer for rollback.
+
+Choose **Recommended setup** for Spotify metadata or **Use local files only** to work offline. **Customize** offers a connection to your own Jellyfin server. Use audio you have permission to save and burn. In Library, open an album’s More menu for **Burn this album to CD**, or choose **Create a mixtape CD** for a custom order. A real file is required for each track.
+
+See `specs/windows-cd/IMPLEMENTATION.md` for maintenance and verification. The original upstream documentation and attribution follow.
+
+---
+
 <div align="center">
 
 <picture>

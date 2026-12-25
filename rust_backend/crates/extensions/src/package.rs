@@ -15,6 +15,16 @@ const MAX_ENTRIES: u64 = 2048;
 const MAX_EXTRACTED: u64 = 256 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 1024 * 1024;
 pub(crate) const ARCHIVE_DIGEST: &str = ".mornye-package-sha256";
+// Source pins can also be adopted by the store. Keep the original archive
+// fingerprint for reviewed providers so adoption alone never grants trust.
+pub(crate) fn records_digest(manifest: &ExtensionManifest) -> bool {
+    matches!(manifest.name.as_str(), "spotify-web" | "jellyfin")
+        || manifest
+            .signed_session
+            .as_ref()
+            .is_some_and(crate::signed_session::protocol::requests_device)
+}
+
 const INVALID_ARCHIVE: &str =
     "cannot open extension file: the file may be corrupted or not a valid extension package";
 
@@ -135,11 +145,7 @@ impl ExtensionPackage {
         let manifest_json = decode_go_utf8(&bytes);
         let manifest = ExtensionManifest::parse(&manifest_json)
             .map_err(|e| io_error("invalid extension manifest", e))?;
-        let digest_input = manifest
-            .signed_session
-            .as_ref()
-            .is_some_and(crate::signed_session::protocol::requests_device)
-            .then_some(input);
+        let digest_input = records_digest(&manifest).then_some(input);
         Ok(Self {
             archive,
             digest_input,

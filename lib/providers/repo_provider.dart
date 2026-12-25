@@ -928,6 +928,11 @@ class RepoNotifier extends Notifier<RepoState> {
           ext.hasDownloadProvider != (id == 'jellyfin')) {
         return false;
       }
+      final installed = await PlatformBridge.getInstalledExtensions();
+      final archive = installed.where((e) => e['id'] == id).firstOrNull;
+      if (archive?['archive_sha256'] != CdPreset.packages[id]!.hash) {
+        return false;
+      }
       await saveExtensionSources({id: CdPreset.registry});
       if (id == 'spotify-web') {
         final settings = ref.read(settingsProvider);

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/repo_provider.dart';
+import 'package:mornye/services/cd_preset.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _first = 'https://example.com/registry.json';
@@ -170,6 +171,38 @@ void main() {
       expect(state().extensions.single.registryUrl, _first);
     },
   );
+
+  test(
+    'CD repair preserves a custom source and never loads its duplicate',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'store_registry_url': _first,
+        'store_extension_sources': jsonEncode({'spotify-web': _first}),
+      });
+      native.installed['spotify-web'] = '1.10.9';
+      native.registries[_first] = {'spotify-web': '1.10.9'};
+      await repo().initialize('/cache/store');
+      expect(await repo().installCdProvider('spotify-web'), isFalse);
+      expect(state().registryUrls, [_first, CdPreset.registry]);
+      expect(await pins(), {'spotify-web': _first});
+      expect(native.downloads, isEmpty);
+    },
+  );
+
+  test('background updates cannot bypass the reviewed archive', () async {
+    SharedPreferences.setMockInitialValues({
+      'store_registry_url': CdPreset.registry,
+    });
+    native.installed['spotify-web'] = '1.10.9';
+    native.registries[CdPreset.registry] = {'spotify-web': '99.0.0'};
+    await repo().initialize('/cache/store');
+    expect(
+      await repo().updateExtension('spotify-web', '/tmp', quiet: true),
+      isFalse,
+    );
+    expect(native.downloads, isEmpty);
+    expect(native.installed['spotify-web'], '1.10.9');
+  });
 
   test('an id in two repositories is one entry with both sources', () async {
     SharedPreferences.setMockInitialValues({
