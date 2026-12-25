@@ -2,6 +2,7 @@ name: Desktop
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
 jobs:
   comparison:
     runs-on: ubuntu-latest
@@ -31,8 +32,12 @@ jobs:
           flutter pub get
           dart scripts/gen_l10n.dart
 
+      - name: Analyze the port
+        run: flutter analyze
+      - name: Exercise CD and setup
+        run: flutter test --reporter expanded test/audio_cd* test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Reproduce upstream failures
+      - name: Compare upstream suites
         run: flutter test --reporter expanded $(cat specs/windows-cd/upstream-suites.txt)
   build-windows:
     name: Windows app (${{ matrix.arch }})
@@ -113,4 +118,30 @@ jobs:
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
-      - run: flutter test --reporter expanded test/desktop_updater_test.dart
+      - name: Build Windows app
+        run: |
+          flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = "build\windows\x64\runner\Release"
+          Copy-Item LICENSE,COPYING,NOTICE -Destination $bundle
+          ./scripts/check_windows_bundle.ps1 -BundleDir $bundle
+          "BUNDLE=$((Resolve-Path $bundle).Path)" >> $env:GITHUB_ENV
+          "MORNYE_FFMPEG_DIR=$((Resolve-Path $bundle).Path)\ffmpeg" >> $env:GITHUB_ENV
+      - name: Windows tests with the packaged media tools
+        run: |
+          flutter test --reporter expanded test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart test/audio_cd_burner_test.dart test/audio_cd_dialog_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart test/repo_multi_source_test.dart test/repo_multi_source_ui_test.dart test/extension_auto_update_test.dart test/extension_backup_restore_test.dart test/desktop_deep_links_test.dart test/startup_preferences_test.dart
+      - name: Reject incomplete bundles and compile setup
+        run: |
+          foreach ($file in 'data\app.so','spotiflac_cd.exe','connectivity_plus_plugin.dll','ffmpeg\ffmpeg.exe') {
+            $path = Join-Path $env:BUNDLE $file
+            Move-Item $path "$path.hidden"
+            try {
+              ./scripts/check_windows_bundle.ps1 -BundleDir $env:BUNDLE -InspectOnly
+              throw "Accepted missing $file"
+            } catch {
+              if (!$_.Exception.Message.StartsWith("Missing $file in")) { throw }
+            } finally { Move-Item "$path.hidden" $path }
+          }
+          ./scripts/package_windows.ps1 -Version v5.6.0 -Arch x64 -BundleDir $env:BUNDLE -Only installer
+      - name: Test installed application
+        run: ./scripts/test_windows_cd_installer.ps1 -BundleDir $env:BUNDLE -Installer (Get-Item build/desktop/*-setup.exe).FullName
