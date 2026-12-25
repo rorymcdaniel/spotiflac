@@ -146,7 +146,7 @@ void main() {
     });
   }
 
-  test('only mornye URLs are app links, logged without the query', () {
+  test('desktop app URLs are recognized, logged without the query', () {
     expect(DesktopDeepLinks.isAppLink(Uri.parse('MORNYE://callback')), true);
     expect(DesktopDeepLinks.isAppLink(Uri.parse('https://example.com')), false);
     expect(
@@ -186,6 +186,17 @@ void main() {
       expect(events, hasLength(1));
     },
   );
+
+  test('the CD handler forwards callbacks to the internal inbox', () async {
+    final links = DesktopDeepLinks();
+    expect(
+      await links.handle(Uri.parse('spotiflac-cd://callback?code=x&state=y')),
+      isTrue,
+    );
+    expect(transport.calls.single.$2, {
+      'url': 'mornye://callback?code=x&state=y',
+    });
+  });
 
   test('a non-callback mornye URL is reported as not queued', () async {
     final deepLinks = DesktopDeepLinks();

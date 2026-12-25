@@ -160,7 +160,7 @@ extension _MainShellStartupPrompts on _MainShellState {
   }
 
   Future<void> _checkAppAnnouncement() async {
-    if (_hasCheckedAppAnnouncement) return;
+    if (Platform.isWindows || _hasCheckedAppAnnouncement) return;
     _hasCheckedAppAnnouncement = true;
 
     final locale = Localizations.localeOf(context).toLanguageTag();

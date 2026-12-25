@@ -120,7 +120,7 @@ void main() {
       MornyeTheme.build(Brightness.dark).colorScheme.primary,
     );
     expect(tester.getTopRight(next).dx, lessThanOrEqualTo(700 + 220));
-    final title = tester.widget<Text>(find.text('Mornye'));
+    final title = tester.widget<Text>(find.text('SpotiFLAC CD'));
     expect(title.style?.fontSize, 26);
 
     await tester.tap(next);

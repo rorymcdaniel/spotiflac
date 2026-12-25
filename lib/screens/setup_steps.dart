@@ -282,7 +282,7 @@ extension _SetupScreenSteps on _SetupScreenState {
                   ),
                   SizedBox(height: titleGap),
                   Text(
-                    context.l10n.appName,
+                    isDesktopPlatform ? AppInfo.appName : context.l10n.appName,
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.displaySmall?.copyWith(
                       fontWeight: FontWeight.bold,

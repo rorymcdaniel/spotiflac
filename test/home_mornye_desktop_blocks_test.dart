@@ -188,6 +188,8 @@ Widget _home({
     playbackPlayingProvider.overrideWith((ref) => false),
     libraryCollectionsProvider.overrideWith(() => _Collections(wishlist)),
     downloadQueueProvider.overrideWith(() => queue ?? _Queue(const [])),
+    // Owned-song lookup runs after startup, outside this layout fixture.
+    homeWishlistMissingProvider.overrideWithValue(wishlist.length),
     homeIncompleteAlbumCountProvider.overrideWith((ref) async => 0),
     homeRecognizedMissingProvider.overrideWith((ref) async => 0),
     homeLinkDeviceProvider.overrideWithValue(

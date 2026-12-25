@@ -54,7 +54,7 @@ extension _SetupScreenDesktop on _SetupScreenState {
         color: colorScheme.primary,
         fit: BoxFit.contain,
       ),
-      title: context.l10n.appName,
+      title: isDesktopPlatform ? AppInfo.appName : context.l10n.appName,
       titleSize: 26,
       message: context.l10n.setupDownloadInFlac,
       child: _backupRestored

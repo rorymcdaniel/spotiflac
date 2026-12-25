@@ -84,7 +84,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: 
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\spotiflac-cd"; ValueType: string; ValueName: ""; ValueData: "URL:{#AppName} Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\spotiflac-cd"; ValueType: string; ValueName: ""; ValueData: "URL:{#AppName} Protocol"
 Root: HKCU; Subkey: "Software\Classes\spotiflac-cd"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\spotiflac-cd\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"
 Root: HKCU; Subkey: "Software\Classes\spotiflac-cd\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
@@ -118,5 +118,17 @@ begin
     if RegQueryStringValue(HKCU, 'Software\Classes\spotiflac\shell\open\command', '', Command)
       and (CompareText(Command, ExpandConstant('"{app}\spotiflac.exe" "%1"')) = 0) then
       RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\spotiflac');
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if CurUninstallStep = usPostUninstall then begin
+    if RegQueryStringValue(HKCU, 'Software\Classes\spotiflac-cd\shell\open\command', '', Command)
+      and (CompareText(Command, ExpandConstant('"{app}\spotiflac.exe" "%1"')) = 0) then
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\spotiflac-cd');
+    RegDeleteValue(HKCU, 'Software\SpotiFLAC CD', 'From527');
   end;
 end;

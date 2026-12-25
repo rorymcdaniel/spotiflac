@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
@@ -71,8 +73,12 @@ class AppSettingsPage extends ConsumerWidget {
           context.l10n.optionsAutoUpdateExtensionsSubtitle,
         ),
         rows.verificationBrowser(),
-        rows.checkForUpdates(showDivider: settings.checkForUpdates),
-        if (settings.checkForUpdates) rows.updateChannel(),
+        if (Platform.isWindows)
+          rows.cdUpdate()
+        else ...[
+          rows.checkForUpdates(showDivider: settings.checkForUpdates),
+          if (settings.checkForUpdates) rows.updateChannel(),
+        ],
       ],
     ),
 
@@ -118,12 +124,16 @@ class AppSettingsPage extends ConsumerWidget {
       SliverToBoxAdapter(
         child: SettingsRevealGroup(
           children: [
-            rows.checkForUpdates(),
-            SettingsReveal(
-              visible: settings.checkForUpdates,
-              label: l10n.optionsUpdateChannel,
-              child: rows.updateChannel(),
-            ),
+            if (Platform.isWindows)
+              rows.cdUpdate()
+            else ...[
+              rows.checkForUpdates(),
+              SettingsReveal(
+                visible: settings.checkForUpdates,
+                label: l10n.optionsUpdateChannel,
+                child: rows.updateChannel(),
+              ),
+            ],
             rows.autoUpdateExtensions(l10n.optionsAutoUpdateExtensionsShort),
           ],
         ),
@@ -320,6 +330,12 @@ class _AppRows {
     onChanged: (mode) => ref
         .read(settingsProvider.notifier)
         .setExtensionVerificationBrowserMode(mode),
+  );
+
+  Widget cdUpdate() => SettingsItem(
+    title: 'SpotiFLAC CD',
+    subtitle: context.l10n.cdManualUpdate,
+    showChevron: false,
   );
 
   Widget checkForUpdates({bool showDivider = true}) => SettingsSwitchItem(

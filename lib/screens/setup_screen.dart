@@ -1,3 +1,4 @@
+import 'package:mornye/constants/app_info.dart';
 import 'package:mornye/widgets/cd_provider_setup.dart';
 import 'dart:async';
 import 'dart:convert';

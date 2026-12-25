@@ -188,35 +188,41 @@ void main() {
   });
 
   for (final mornye in [false, true]) {
-    testWidgets(
-      'album menu opens its ordered CD preview (mornye: $mornye)',
-      (tester) async {
-        debugDesktopPlatformOverride = true;
-        await _pumpAlbum(tester, mornye: mornye);
-        await tester.tap(
-          findByTooltip(const DefaultMaterialLocalizations().showMenuTooltip)
-              .first,
+    testWidgets('album menu opens its ordered CD preview (mornye: $mornye)', (
+      tester,
+    ) async {
+      debugDesktopPlatformOverride = true;
+      await _pumpAlbum(tester, mornye: mornye);
+      await tester.tap(
+        findByTooltip(
+          const DefaultMaterialLocalizations().showMenuTooltip,
+        ).first,
+      );
+      await tester.pumpAndSettle();
+      final action = find.text('Burn this album to CD');
+      if (!AudioCdBurner.supported) {
+        expect(action, findsNothing);
+        return;
+      }
+      await tester.tap(action);
+      // The preview checks real files and asynchronously enumerates drives.
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
         );
-        await tester.pumpAndSettle();
-        final action = find.text('Burn this album to CD');
-        if (!AudioCdBurner.supported) {
-          expect(action, findsNothing);
-          return;
-        }
-        await tester.tap(action);
-        await tester.pumpAndSettle();
-        final dialog = tester.widget<AudioCdDialog>(find.byType(AudioCdDialog));
-        expect(dialog.albumName, 'Album');
-        expect(dialog.tracks.map((t) => t.title), [
-          'Bravo',
-          'Alpha',
-          'Charlie',
-        ]);
-        await tester.tap(find.text('Cancel'));
-        await tester.pumpAndSettle();
-        expect(find.byType(AudioCdDialog), findsNothing);
-      },
-    );
+        if (find.byType(AudioCdDialog).evaluate().isNotEmpty &&
+            !tester.binding.hasScheduledFrame)
+          break;
+      }
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<AudioCdDialog>(find.byType(AudioCdDialog));
+      expect(dialog.albumName, 'Album');
+      expect(dialog.tracks.map((t) => t.title), ['Bravo', 'Alpha', 'Charlie']);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AudioCdDialog), findsNothing);
+    });
 
     testWidgets('Find Artwork shows that it runs (mornye: $mornye)', (
       tester,

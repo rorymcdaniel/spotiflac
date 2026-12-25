@@ -18715,6 +18715,7 @@
       "total": { "type": "int" }
     }
   },
+  "cdManualUpdate": "To update, close the app and run a verified SpotiFLAC CD installer. Extension updates are separate.",
   "cdSetup": "Set up providers",
   "cdRecommend": "Recommended setup",
   "cdCustomize": "Customize",
