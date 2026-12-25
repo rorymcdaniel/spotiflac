@@ -32,7 +32,7 @@ for ($i = 0; $i -lt 60; $i++) {
         Get-Content "$root\stdout.log" -Tail 12
         throw 'Server exited before setup'
     }
-    try { $info = Invoke-RestMethod "$url/System/Info/Public" -TimeoutSec 2; if ($info.Version) { break } } catch {}
+    try { $info = Invoke-RestMethod "$url/System/Info/Public" -TimeoutSec 2; if ($info.Version -and (Invoke-RestMethod "$url/health" -TimeoutSec 2) -eq "Healthy") { break } } catch {}
     Start-Sleep 2
 }
 if (!$info.Version) { throw 'Server failed to start' }
@@ -41,6 +41,7 @@ $password = [guid]::NewGuid().ToString('N')
 Write-Host "::add-mask::$password"
 $headers = @{Authorization='MediaBrowser Client="CDTest", Device="Runner", DeviceId="cd-fixture", Version="1"'}
 function Send-FixtureRequest($path, $body) {
+    Write-Host "Fixture request $path"
     Invoke-RestMethod "$url/$path" -Headers $headers -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10)
 }
 $null = Send-FixtureRequest 'Startup/Configuration' @{UICulture='en-US';MetadataCountryCode='US';PreferredMetadataLanguage='en'}
