@@ -30,7 +30,11 @@ Project setup: [release and signing instructions](docs/RELEASE_SETUP.md) · [own
 
 ## Burning audio CDs in this fork
 
-Build this fork for Windows or macOS to use its CD burner. The **Desktop** workflow in GitHub Actions produces portable Windows x64 and ARM64 ZIPs. Connect a CD recorder and insert a blank CD-R or CD-RW.
+On Windows x64, download the **SpotiFLAC-CD-…-windows-x64-setup.exe** artifact from a manual **Desktop** workflow run. Close any running copy of SpotiFLAC, run Setup and open **SpotiFLAC CD** from the Start menu or desktop. Setup installs the app and its dependencies together for the current user. Remove it through **Settings → Apps → Installed apps**. The CD edition has its own installation folder but shares the app profile and link handling with regular SpotiFLAC.
+
+To build a new installer, run **Desktop** on the branch containing this workflow and leave `windows_run` blank. To package a previous build, enter the run ID of a manual **Desktop** build on `main` that still has its Windows x64 CD bundle. The installer job checks startup, DLL loading, recorder discovery, shortcuts and uninstallation on Windows. Physical recording requires a separate test.
+
+On Windows or macOS, connect a CD recorder and insert a blank CD-R or CD-RW.
 
 - **Album** — Open an album and choose **Burn this album to CD**. On a library album, the action is in the **More** menu. Review the track list and choose the disc number for a multi-disc release.
 - **Mixtape** — Choose **Create a mixtape CD** in Library, or right-click selected library tracks to start with those songs. Add audio files, move songs up or down, and remove any you want to leave out.
