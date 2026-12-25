@@ -26,7 +26,7 @@ class DesktopDeepLinks {
   final Future<bool> Function(String url) _queueCallback;
   StreamSubscription<Uri>? _subscription;
 
-  static bool isAppLink(Uri uri) => uri.scheme.toLowerCase() == 'mornye';
+  static bool isAppLink(Uri uri) => const {'mornye', 'spotiflac-cd'}.contains(uri.scheme.toLowerCase());
 
   /// The URL without its query, which carries one time codes and grants.
   static String describe(Uri uri) =>
@@ -84,7 +84,7 @@ class DesktopDeepLinks {
     if (!handleCallbacks) return false;
     _log.i('Received deep link ${describe(uri)}');
     try {
-      final queued = await _queueCallback(uri.toString());
+      final queued = await _queueCallback(uri.replace(scheme: 'mornye').toString());
       if (!queued) _log.d('Deep link is not an extension callback');
       return queued;
     } catch (_) {

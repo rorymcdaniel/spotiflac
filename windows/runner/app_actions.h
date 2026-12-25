@@ -8,7 +8,7 @@
 
 // Same ID as the installer's Start Menu shortcut (windows/installer), so the
 // taskbar groups the window with its pinned shortcut.
-inline constexpr wchar_t kAppUserModelId[] = L"com.zarz.mornye";
+inline constexpr wchar_t kAppUserModelId[] = L"com.spotiflac.cd";
 
 // Passed by the uninstaller, which cannot remove the Jump List itself.
 inline constexpr char kRemoveJumpListArgument[] = "--remove-jump-list";

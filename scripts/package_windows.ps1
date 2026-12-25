@@ -6,8 +6,8 @@
 #   pwsh scripts\package_windows.ps1 -Version v5.3.0 -Arch arm64 -Only installer
 #
 # Outputs, in -OutputDir (default build\desktop):
-#   Mornye-<version>-windows-<arch>-setup.exe
-#   Mornye-<version>-windows-<arch>-portable.zip
+#   SpotiFLAC-CD-<version>-windows-<arch>-setup.exe
+#   SpotiFLAC-CD-<version>-windows-<arch>-portable.zip
 #
 # Inno Setup 6 is used from PATH or standard installation folders
 # (Local AppData or Program Files).
@@ -41,13 +41,14 @@ if ($upstream -notmatch '^(\d+)\.(\d+)\.(\d+)([.-][0-9A-Za-z.-]+)?$') {
 }
 $numericVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 
-foreach ($required in 'mornye.exe', 'flutter_windows.dll', 'data\app.so') {
+foreach ($required in 'spotiflac.exe', 'flutter_windows.dll', 'data\app.so') {
     if (-not (Test-Path (Join-Path $BundleDir $required))) {
         throw "Missing $required in $BundleDir"
     }
 }
 
-$baseName = "Mornye-$Version-windows-$Arch"
+& "$PSScriptRoot/check_windows_bundle.ps1" -BundleDir $BundleDir -Arch $Arch
+$baseName = "SpotiFLAC-CD-$Version-windows-$Arch"
 
 if ($Only -in 'all', 'portable') {
     $zip = Join-Path $OutputDir "$baseName-portable.zip"

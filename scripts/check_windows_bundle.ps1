@@ -10,7 +10,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $BundleDir = (Resolve-Path $BundleDir).Path
-$required = 'mornye.exe', 'flutter_windows.dll', 'mornye_desktop.dll',
+$required = 'spotiflac.exe', 'spotiflac_cd.exe', 'connectivity_plus_plugin.dll', 'LICENSE', 'COPYING', 'NOTICE', 'flutter_windows.dll', 'mornye_desktop.dll',
     'libmpv-2.dll', 'vcruntime140.dll', 'msvcp140.dll', 'data\app.so', 'ffmpeg\ffmpeg.exe', 'ffmpeg\ffprobe.exe',
     'ffmpeg\LICENSE.txt', 'ffmpeg\SOURCE.txt'
 if ($Arch -eq 'x64') {
@@ -64,6 +64,12 @@ if ($InspectOnly) {
     return
 }
 
+& (Join-Path $BundleDir 'spotiflac_cd.exe') list
+if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate CD recorders' }
+$version = (Get-Item (Join-Path $BundleDir 'spotiflac.exe')).VersionInfo
+if ($version.ProductName -ne 'SpotiFLAC CD' -or $version.ProductVersion -notlike '5.6.0*') {
+    throw 'Unexpected app identity'
+}
 $buildconf = & (Join-Path $BundleDir 'ffmpeg\ffmpeg.exe') -hide_banner -buildconf 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw 'The bundled ffmpeg.exe does not run.' }
 if ($buildconf -match '--enable-(gpl|nonfree)') { throw 'The bundled FFmpeg is GPL or nonfree.' }

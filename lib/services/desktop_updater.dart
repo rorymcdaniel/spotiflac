@@ -156,17 +156,8 @@ class DesktopUpdater {
     }
   }
 
-  /// Windows: starts the Inno Setup installer silently; it closes this app,
-  /// installs over it and relaunches it (/RELAUNCH=1). The caller quits.
   Future<void> startWindowsInstaller(File installer) async {
-    await Process.start(installer.path, const [
-      '/SILENT',
-      '/SP-',
-      '/SUPPRESSMSGBOXES',
-      '/NORESTART',
-      '/CLOSEAPPLICATIONS',
-      '/RELAUNCH=1',
-    ], mode: ProcessStartMode.detached);
+    throw const DesktopUpdateException('Install a verified SpotiFLAC CD setup manually.');
   }
 
   /// macOS: mounts the disk image and shows it in Finder. The app is not

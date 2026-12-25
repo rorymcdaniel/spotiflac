@@ -76,6 +76,7 @@ class UpdateHost {
   static const unsupported = UpdateHost(os: 'unsupported');
 
   factory UpdateHost.current() {
+    if (Platform.isWindows) return unsupported;
     if (Platform.isAndroid) return android;
     if (!isDesktopPlatform) return unsupported;
     final arch = archForAbi(Abi.current());
