@@ -251,7 +251,7 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(find.byType(SettingsGroup), findsNothing);
-      const wishlist = '1 song on your wishlist';
+      const wishlist = '1 wishlist song you do not have yet';
       expect(_fontSize(tester, wishlist), 13);
       final row = find
           .ancestor(of: find.text(wishlist), matching: find.byType(Semantics))
@@ -345,7 +345,7 @@ void main() {
           desktop: desktop,
         );
         expect(tester.takeException(), isNull);
-        expect(find.text('1 song on your wishlist'), findsOneWidget);
+        expect(find.text('1 wishlist song you do not have yet'), findsOneWidget);
         // The Material computer has its own box of rows.
         expect(
           find.byType(SettingsGroup),

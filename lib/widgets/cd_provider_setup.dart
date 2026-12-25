@@ -125,19 +125,27 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
       'api_key': '',
     };
     _password.clear();
+    final installed = ref
+        .read(extensionProvider)
+        .extensions
+        .any((e) => e.id == 'jellyfin');
     if (!await repo.installCdProvider('jellyfin')) {
       _downloads = strings.cdConflict;
       return;
     }
-    if (!mounted) return;
+    if (!mounted) {
+      if (!installed) await ext.removeExtension('jellyfin');
+      return;
+    }
     final previous = await PlatformBridge.getExtensionSettings('jellyfin');
     if (_localNetwork) {
       settings.setAllowLocalNetwork(true);
       await PlatformBridge.setAllowPrivateNetwork(true);
     }
     final connected = await _probe(() async {
-      if (!await ext.setExtensionSettings('jellyfin', credentials))
+      if (!await ext.setExtensionSettings('jellyfin', credentials)) {
         return false;
+      }
       return (await PlatformBridge.invokeExtensionAction(
             'jellyfin',
             'testConnection',
@@ -145,7 +153,11 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
           true;
     });
     if (!connected) {
-      await ext.setExtensionSettings('jellyfin', previous);
+      if (installed) {
+        await ext.setExtensionSettings('jellyfin', previous);
+      } else {
+        await ext.removeExtension('jellyfin');
+      }
       _downloads = strings.cdSignInFailed;
       return;
     }
@@ -164,8 +176,9 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
   }
 
   Future<void> _scan() async {
+    final title = context.l10n.cdScan;
     final folder = await pickDesktopDirectoryPath(
-      dialogTitle: context.l10n.cdScan,
+      dialogTitle: title,
       initialDirectory: await resolveDesktopMusicDirectory(),
     );
     if (!mounted || folder == null) return;

@@ -67,6 +67,9 @@ void main() {
         (w) => w is SettingsSegmentedRow && w.title == 'Startup tab',
       );
       final radio = find.descendant(of: row, matching: find.text('Radio'));
+      expect(radio, findsWidgets);
+      settings.setShowRadioTab(false);
+      await tester.pumpAndSettle();
       expect(radio, findsNothing);
       settings.setShowRadioTab(true);
       await tester.pumpAndSettle();

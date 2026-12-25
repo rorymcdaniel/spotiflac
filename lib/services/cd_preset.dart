@@ -56,9 +56,9 @@ class CdPreset {
     if (sha256.convert(raw).toString() != spec.manifest ||
         manifest['name'] != id ||
         manifest['version'] != spec.version ||
-        manifest['searchBehavior']['enabled'] != true ||
-        manifest['urlHandler']['enabled'] != true ||
-        manifest['capabilities']['homeFeed'] != true ||
+        (manifest['searchBehavior'] as Map)['enabled'] != true ||
+        (manifest['urlHandler'] as Map)['enabled'] != true ||
+        (manifest['capabilities'] as Map)['homeFeed'] != true ||
         (manifest['type'] as List).contains('download_provider') !=
             (id == 'jellyfin') ||
         AppInfo.version != '5.6.0') {
@@ -98,7 +98,8 @@ class CdPreset {
     if (sha256.convert(catalog).toString() != _catalogHash) {
       throw const FormatException('Changed registry');
     }
-    final entries = jsonDecode(utf8.decode(catalog))['extensions'] as List;
+    final entries =
+        (jsonDecode(utf8.decode(catalog)) as Map)['extensions'] as List;
     final entry = entries.whereType<Map<String, dynamic>>().singleWhere(
       (e) => e['id'] == id,
     );

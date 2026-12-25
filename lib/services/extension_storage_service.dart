@@ -288,6 +288,9 @@ class ExtensionStorageService {
       }
       return encoded;
     }
+    if (Platform.isWindows) {
+      throw StateError('Windows secure storage unavailable. Unlock your profile and retry.');
+    }
     _log.w('Extension storage key kept in a local file from now on');
     await _writeLocalMasterKey(dataDir, encoded);
     return encoded;

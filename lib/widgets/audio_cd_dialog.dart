@@ -174,12 +174,13 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
       }
       if (mounted) setState(() => _tracks.addAll(additions));
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = e is CdBurnException
               ? e.message
               : context.friendlyError(e),
         );
+      }
     } finally {
       if (mounted) setState(() => _adding = false);
     }
@@ -214,12 +215,13 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
       );
       if (mounted) setState(() => _done = true);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = e is CdBurnException
               ? e.message
               : context.friendlyError(e),
         );
+      }
     } finally {
       if (Platform.isWindows && widget.burner.runtimeType == AudioCdBurner) {
         await const MethodChannel(

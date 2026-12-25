@@ -925,16 +925,19 @@ class RepoNotifier extends Notifier<RepoState> {
           !ext.hasURLHandler ||
           !ext.hasHomeFeed ||
           (id == 'spotify-web' && !ext.hasRelatedTracks) ||
-          ext.hasDownloadProvider != (id == 'jellyfin'))
+          ext.hasDownloadProvider != (id == 'jellyfin')) {
         return false;
+      }
       await saveExtensionSources({id: CdPreset.registry});
       if (id == 'spotify-web') {
         final settings = ref.read(settingsProvider);
         final writer = ref.read(settingsProvider.notifier);
-        if ((settings.searchProvider ?? '').isEmpty)
+        if ((settings.searchProvider ?? '').isEmpty) {
           writer.setSearchProvider(id);
-        if ((settings.homeFeedProvider ?? '').isEmpty)
+        }
+        if ((settings.homeFeedProvider ?? '').isEmpty) {
           writer.setHomeFeedProvider(id);
+        }
         if (ref.read(extensionProvider).metadataProviderPriority.isEmpty) {
           await notifier.setMetadataProviderPriority([id]);
         }

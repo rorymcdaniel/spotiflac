@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:mornye/models/library_artist_grouping.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mornye/models/library_database_models.dart';
@@ -171,7 +172,7 @@ void main() {
       offset: 0,
       cursor: null,
       includeLocal: true,
-    ));
+    ), grouping: LibraryArtistGrouping.all);
     return [for (final entry in page.entries) entry.name]..sort();
   }
 

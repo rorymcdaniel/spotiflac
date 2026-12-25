@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
 import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/services/library_queue_store.dart';
 import 'package:mornye/services/library_schema.dart';
@@ -122,9 +123,10 @@ Future<LibraryQueueStore> createLibraryPagingFixture(
 
 Future<LibraryBrowsePage> readLibraryPagingFixture(
   LibraryQueueStore store,
-  LibraryBrowsePageRequest request,
-) async {
-  final query = libraryBrowseQuery(request);
+  LibraryBrowsePageRequest request, {
+  LibraryArtistGrouping grouping = LibraryArtistGrouping.album,
+}) async {
+  final query = libraryBrowseQuery(request, artistGrouping: grouping);
   if (request.browse.artists) {
     return LibraryBrowsePage.fromRows(
       await store.artistPage(query),

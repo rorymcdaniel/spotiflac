@@ -151,8 +151,9 @@ class AudioCdBurner {
     if (tracks.isEmpty || tracks.length > maxTracks) {
       throw const CdBurnException('Choose between 1 and 99 tracks per CD.');
     }
-    if (_burning)
+    if (_burning) {
       throw const CdBurnException('A CD is already being prepared or written.');
+    }
     _burning = true;
     try {
       await _burn(tracks, recorder, onPrepare, onWrite);

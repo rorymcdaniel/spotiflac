@@ -1,0 +1,33 @@
+app_remote_config_service_test.dart: display flags control optional goal details and reached status
+app_remote_config_service_test.dart: donate page applies a refreshed config without reopening
+app_remote_config_service_test.dart: monthly goal is hidden when active is false
+app_remote_config_service_test.dart: monthly goal is hidden when enabled is false
+app_remote_config_service_test.dart: monthly goal shows progress without counts in Brightness.dark
+app_remote_config_service_test.dart: monthly goal shows progress without counts in Brightness.light
+audio_compare_view_test.dart: Material: fits a phone width
+audio_output_button_test.dart: iOS lists Cast receivers in the app and connects to the chosen one (variant: TargetPlatform.iOS)
+cast_device_picker_test.dart: Material lists every kind, connects and stops
+cast_device_picker_test.dart: Material lists only the kinds it is asked for
+cast_device_picker_test.dart: Mornye lists every kind, connects and stops
+cast_device_picker_test.dart: Mornye lists only the kinds it is asked for
+cast_device_picker_test.dart: a Mornye computer panel searches quietly and ends in Done
+cast_device_picker_test.dart: a failed connect stays open and says so in the sheet (Material)
+cast_device_picker_test.dart: a failed connect stays open and says so in the sheet (Mornye)
+cover_viewer_test.dart: Material: a cover opens the viewer with Save and Share
+cover_viewer_test.dart: Mornye: a cover opens the viewer with Save and Share
+header_share_more_test.dart: Share sits before More and both work (Material)
+home_search_narrow_layout_test.dart: Search results on a landscape phone Material paint the base layout
+home_search_narrow_layout_test.dart: Search results on a narrow desktop window Material paint the base layout
+home_search_narrow_layout_test.dart: Search results on a phone Material paint the base layout
+home_search_narrow_layout_test.dart: Search results on a portrait tablet Material paint the base layout
+library_artist_picture_test.dart: an artist menu chooses a picture and removes it again
+link_file_lyrics_test.dart: concurrent lyric reads are bounded and disposal drops late replies
+link_metadata_update_page_test.dart: Material: the update rises in and sinks out
+listening_rewind_backdrop_test.dart: Share summary card shares mornye_rewind_card.png at 1080 x 1920
+listening_rewind_backdrop_test.dart: Share this slide shares mornye_rewind.png at 1080.0 x 2400.0
+listening_rewind_backdrop_test.dart: a failed card share says so inside the sheet
+listening_rewind_backdrop_test.dart: sharing captures the live blur at full resolution
+lyrics_editor_sheet_test.dart: Set time keeps its label 277.0 dp wide
+material_phone_selection_bar_test.dart: on a Material computer resizing the pane reuses the actions until labels change
+material_wide_prompt_test.dart: a wide update prompt puts its actions at the end with the install filled
+metadata_separator_settings_test.dart: download comment and genre switches are independent (false)

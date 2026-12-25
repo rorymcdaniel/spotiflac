@@ -205,6 +205,7 @@ fn information(entry: &Installed) -> Value {
         ("settings", "settings"),
         ("qualityOptions", "quality_options"),
         ("searchBehavior", "search_behavior"),
+        ("urlHandler", "url_handler"),
         ("trackMatching", "track_matching"),
         ("postProcessing", "post_processing"),
         ("serviceHealth", "service_health"),

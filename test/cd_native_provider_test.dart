@@ -122,8 +122,8 @@ void main() {
         );
         final tracks = data['tracks'] as List;
         return tracks.isNotEmpty &&
-            tracks.first['track_number'] == 1 &&
-            tracks.first['disc_number'] == 1;
+            (tracks.first as Map)['track_number'] == 1 &&
+            (tracks.first as Map)['disc_number'] == 1;
       });
       await probe(
         'Home',
