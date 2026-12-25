@@ -121,7 +121,7 @@ void main() {
           albumId,
         );
         debugPrint('Album fields: ${data.keys}');
-        final tracks = data['tracks'] as List;
+        final tracks = data['track_list'] as List;
         if (tracks.isNotEmpty) {
           debugPrint('Track fields: ${(tracks.first as Map).keys}');
         }
@@ -143,7 +143,7 @@ void main() {
           'artist',
           '0kbYTNQb4Pb1rPbbaF0pT4',
         );
-        return artist['name'] != null || artist['artist'] != null;
+        return (artist['artist_info'] as Map?)?['name'] != null;
       });
       await probe('playlist', () async {
         final playlist = await PlatformBridge.getProviderMetadata(
@@ -151,7 +151,7 @@ void main() {
           'playlist',
           '37i9dQZF1DXbITWG1ZJKYt',
         );
-        return (playlist['tracks'] as List?)?.isNotEmpty == true;
+        return (playlist['track_list'] as List?)?.isNotEmpty == true;
       });
       await probe('cover URL', () async {
         final album = await PlatformBridge.getProviderMetadata(

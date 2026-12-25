@@ -59,9 +59,16 @@ $null = Send-FixtureRequest 'Library/VirtualFolders?name=Fixture&collectionType=
 for ($i = 0; $i -lt 60; $i++) {
     $items = Invoke-RestMethod "$url/Items?Recursive=true&IncludeItemTypes=Audio" -Headers $headers
     if ($items.TotalRecordCount -eq 1) { break }
+    # The startup library task may already be running as the folder is
+    # registered. Request a fresh scan after that empty pass.
+    if ($i % 8 -eq 3) { $null = Send-FixtureRequest 'Library/Refresh' @{} }
     Start-Sleep 2
 }
-if ($items.TotalRecordCount -ne 1) { throw 'Fixture scan failed' }
+if ($items.TotalRecordCount -ne 1) {
+    Write-Host "Unexpected fixture count $($items.TotalRecordCount)"
+    Get-Content "$root\stdout.log" | Select-String -Pattern 'Scan Media Library|scan of|directory is inaccessible|Skipping|probe failed' | Select-Object -Last 12
+    throw 'Fixture scan failed'
+}
 Write-Host 'Authenticated and indexed one original FLAC'
 "CD_FIXTURE_PASSWORD=$password" >> $env:GITHUB_ENV
 "CD_FIXTURE_SIGNAL=$signal" >> $env:GITHUB_ENV

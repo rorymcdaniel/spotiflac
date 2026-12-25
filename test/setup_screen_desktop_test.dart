@@ -65,7 +65,9 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     debugDesktopPlatformOverride = true;
-    debugDesktopMusicDirectoryOverride = '/Users/listener/Music';
+    debugDesktopMusicDirectoryOverride = Platform.isWindows
+        ? r'C:\Users\listener\Music'
+        : '/Users/listener/Music';
   });
 
   tearDown(() {
@@ -141,7 +143,14 @@ void main() {
 
       await tester.tap(pushButton('Next'));
       await tester.pumpAndSettle();
-      expect(find.text('/Users/listener/Music/Mornye'), findsOneWidget);
+      expect(
+        find.text(
+          Platform.isWindows
+              ? r'C:\Users\listener\Music\Mornye'
+              : '/Users/listener/Music/Mornye',
+        ),
+        findsOneWidget,
+      );
       expect(pushButton('Change folder'), findsOneWidget);
       expect(pushButton('Get Started'), findsOneWidget);
       expect(
