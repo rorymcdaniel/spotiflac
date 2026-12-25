@@ -26,6 +26,7 @@ jobs:
       - run: |
           $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
           ./scripts/start_cd_fixture.ps1
+          Stop-Process -Id $env:CD_FIXTURE_PID
   comparison:
     if: ${{ !inputs.providers_only }}
     runs-on: ubuntu-latest
@@ -85,10 +86,6 @@ jobs:
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
 
-      - name: Run a private Jellyfin fixture
-        run: |
-          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
-          ./scripts/start_cd_fixture.ps1
       # rquickjs uses its prebuilt Windows MSVC bindings, so the job needs no
       # LLVM; the runner's MSVC toolchain is enough.
       - name: Activate pinned Rust toolchain
@@ -153,9 +150,16 @@ jobs:
         run: |
           $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
           $env:MORNYE_DESKTOP_LIB = (Resolve-Path rust_backend/target/desktop/windows/x64/mornye_desktop.dll).Path
-          if (!$env:CD_FIXTURE_SIGNAL) { throw 'Missing fixture' }
-          if ((Invoke-RestMethod "http://127.0.0.1:8096/health") -ne 'Healthy') { throw 'Server stopped' }
-          flutter test --reporter expanded test/cd_native_provider_test.dart
+          # Keep PowerShell alive while it owns Jellyfin's redirected pipes.
+          ./scripts/start_cd_fixture.ps1
+          try {
+            if (!$env:CD_FIXTURE_SIGNAL) { throw 'Missing fixture' }
+            if ((Invoke-RestMethod "http://127.0.0.1:8096/health") -ne 'Healthy') { throw 'Server stopped' }
+            flutter test --reporter expanded test/cd_native_provider_test.dart
+            if ($LASTEXITCODE) { throw 'Provider integration failed' }
+          } finally {
+            Stop-Process -Id $env:CD_FIXTURE_PID -ErrorAction SilentlyContinue
+          }
       - name: Build Windows app
         if: ${{ !cancelled() && !inputs.providers_only }}
         run: |

@@ -23,7 +23,6 @@ New-Item "$root\config" -ItemType Directory -Force | Out-Null
   <LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>
 </NetworkConfiguration>
 '@ | Set-Content "$root\config\network.xml"
-$env:RUNNER_TRACKING_ID = [guid]::NewGuid().ToString()
 $proc = Start-Process $exe -PassThru -ArgumentList '--nowebclient','--datadir',"$root\data",'--configdir',"$root\config",'--ffmpeg',"$env:MORNYE_FFMPEG_DIR\ffmpeg.exe" -RedirectStandardOutput "$root\stdout.log" -RedirectStandardError "$root\stderr.log"
 $url = 'http://127.0.0.1:8096'
 for ($i = 0; $i -lt 60; $i++) {
@@ -70,6 +69,6 @@ if ($items.TotalRecordCount -ne 1) {
     throw 'Fixture scan failed'
 }
 Write-Host 'Authenticated and indexed one original FLAC'
-"CD_FIXTURE_PASSWORD=$password" >> $env:GITHUB_ENV
-"CD_FIXTURE_SIGNAL=$signal" >> $env:GITHUB_ENV
-"CD_FIXTURE_PID=$($proc.Id)" >> $env:GITHUB_ENV
+$env:CD_FIXTURE_PASSWORD = $password
+$env:CD_FIXTURE_SIGNAL = $signal
+$env:CD_FIXTURE_PID = $proc.Id
