@@ -120,7 +120,11 @@ void main() {
           'album',
           albumId,
         );
+        debugPrint('Album fields: ${data.keys}');
         final tracks = data['tracks'] as List;
+        if (tracks.isNotEmpty) {
+          debugPrint('Track fields: ${(tracks.first as Map).keys}');
+        }
         return tracks.isNotEmpty &&
             (tracks.first as Map)['track_number'] == 1 &&
             (tracks.first as Map)['disc_number'] == 1;
@@ -181,6 +185,16 @@ void main() {
           'jellyfin',
           'testConnection',
         );
+        if (result['success'] != true) {
+          final message = '${result['error']}';
+          final cause = RegExp(
+            r'HTTP [0-9]{3}|private/local network|domain|not allowed|missing|invalid URL|server URL|HTTPS|scheme|required|unreachable|no response|no HTTP status|rejected|timeout|failed to connect|disabled|refused|forbidden|unauthorized',
+            caseSensitive: false,
+          );
+          debugPrint(
+            'Fixture response keys ${result.keys} categories ${cause.allMatches(message).map((m) => m[0]).join(', ')}',
+          );
+        }
         return result['success'] == true;
       }
 

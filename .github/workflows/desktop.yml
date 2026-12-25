@@ -154,6 +154,7 @@ jobs:
           $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
           $env:MORNYE_DESKTOP_LIB = (Resolve-Path rust_backend/target/desktop/windows/x64/mornye_desktop.dll).Path
           if (!$env:CD_FIXTURE_SIGNAL) { throw 'Missing fixture' }
+          if ((Invoke-RestMethod "http://127.0.0.1:8096/health") -ne 'Healthy') { throw 'Server stopped' }
           flutter test --reporter expanded test/cd_native_provider_test.dart
       - name: Build Windows app
         if: ${{ !cancelled() && !inputs.providers_only }}
