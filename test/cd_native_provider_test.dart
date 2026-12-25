@@ -208,29 +208,49 @@ void main() {
       final hit = hits.firstWhere((row) => row['name'] == 'Pulse');
       expect(hit['album_name'], 'Fixture');
       final id = hit['id'] as String;
-      final result = await PlatformBridge.downloadByStrategy(
-        payload: DownloadRequestPayload(
-          trackName: 'Pulse',
-          artistName: 'Lab',
-          albumName: 'Fixture',
-          outputDir: output.path,
-          filenameFormat: '{track}',
-          quality: 'ORIGINAL',
-          service: 'jellyfin',
-          downloadProvider: 'jellyfin',
-          source: 'jellyfin',
-          providerTrackId: id.split(':').last,
-          spotifyId: 'jellyfin:${id.split(':').last}',
-          itemId: 'fixture',
-          embedLyrics: false,
-          embedMetadata: false,
-          trackNumber: 1,
-          discNumber: 1,
-          durationMs: 5000,
-        ),
-        useExtensions: true,
-        useFallback: false,
+      final backup = await ext.exportBackup(includeSecrets: true);
+      expect(jsonEncode(backup).contains(login['password']!), isFalse);
+      Future<Map<String, dynamic>> transfer(String nativeId, String quality) =>
+          PlatformBridge.downloadByStrategy(
+            payload: DownloadRequestPayload(
+              trackName: 'Pulse',
+              artistName: 'Lab',
+              albumName: 'Fixture',
+              outputDir: output.path,
+              filenameFormat: '{track}',
+              quality: quality,
+              service: 'jellyfin',
+              downloadProvider: 'jellyfin',
+              source: 'jellyfin',
+              providerTrackId: nativeId,
+              spotifyId: 'jellyfin:$nativeId',
+              itemId: 'fixture-$nativeId-$quality',
+              embedLyrics: false,
+              embedMetadata: false,
+              trackNumber: 1,
+              discNumber: 1,
+              durationMs: 5000,
+            ),
+            useExtensions: true,
+            useFallback: false,
+          );
+      final native = id.split(':').last;
+      final refused = await transfer(native, 'LOSSLESS');
+      expect(refused['success'], isFalse);
+      expect(refused['error_type'], 'quality_unavailable');
+      final absent = await transfer(
+        '00000000000000000000000000000000',
+        'ORIGINAL',
       );
+      expect(absent['success'], isFalse);
+      expect(
+        await output.list(recursive: true).where((f) => f is File).isEmpty,
+        isTrue,
+      );
+      debugPrint(
+        'Missing item and incompatible lossless request left no output. Backup omitted password.',
+      );
+      final result = await transfer(native, 'ORIGINAL');
       expect(
         result['success'],
         isTrue,
@@ -277,6 +297,17 @@ void main() {
         'format': 'flac',
       });
       await db.close();
+      await ext.setExtensionEnabled('spotify-web', false);
+      expect(await repo.installCdProvider('spotify-web'), isFalse);
+      expect(
+        container
+            .read(extensionProvider)
+            .extensions
+            .firstWhere((e) => e.id == 'spotify-web')
+            .enabled,
+        isFalse,
+      );
+      debugPrint('Repair respected an intentional disable.');
       await PlatformBridge.setAllowPrivateNetwork(false);
       final album = await db.getAlbumTracks('Fixture', 'Lab');
       expect(album.single['filePath'], saved);
@@ -311,6 +342,21 @@ void main() {
         expect(sha256.convert(bytes), expected);
       }
       await db.close();
+      await PlatformBridge.setAllowPrivateNetwork(true);
+      final revoke = await Process.run('pwsh', [
+        '-NoProfile',
+        '-File',
+        'scripts/revoke_fixture_session.ps1',
+      ]);
+      expect(revoke.exitCode, 0);
+      final renewed = await PlatformBridge.customSearchWithExtension(
+        'jellyfin',
+        'Puls',
+      );
+      expect(renewed.any((e) => e['name'] == 'Pulse'), isTrue);
+      debugPrint(
+        'Recovered after the server revoked the synthetic client session.',
+      );
       debugPrint(
         'Verified authorized original, metadata, library reopen, album and mixtape PCM',
       );

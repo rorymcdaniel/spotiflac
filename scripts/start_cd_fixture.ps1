@@ -72,3 +72,4 @@ Write-Host 'Authenticated and indexed one original FLAC'
 $env:CD_FIXTURE_PASSWORD = $password
 $env:CD_FIXTURE_SIGNAL = $signal
 $env:CD_FIXTURE_PID = $proc.Id
+$env:CD_FIXTURE_TEST_SESSION = $auth.AccessToken
