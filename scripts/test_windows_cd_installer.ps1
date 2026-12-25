@@ -1,6 +1,7 @@
 # Install and remove only on disposable Windows runners.
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$Installer)
+param([Parameter(Mandatory = $true)][string]$Installer,
+      [Parameter(Mandatory = $true)][string]$BundleDir)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,18 @@ $links = @(
 )
 Get-FileHash -LiteralPath $Installer -Algorithm SHA256 | Format-List
 Invoke-SilentSetup $Installer
-& "$PSScriptRoot\check_windows_bundle.ps1" -BundleDir $folder -Arch x64
+# The native bundle was architecture-checked before packaging. Inno adds
+# its own uninstaller, which may use a different architecture from the app.
+$source = (Resolve-Path -LiteralPath $BundleDir).Path
+$files = Get-ChildItem -LiteralPath $source -Recurse -File
+foreach ($file in $files) {
+    $relative = [IO.Path]::GetRelativePath($source, $file.FullName)
+    $installed = Join-Path $folder $relative
+    if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
+        throw "Installed file differs from the verified bundle: $relative"
+    }
+}
+Write-Host "Verified all $($files.Count) installed payload files against the x64 bundle"
 $shell = New-Object -ComObject WScript.Shell
 foreach ($link in $links) {
     if (-not (Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {

@@ -82,7 +82,11 @@ SetupIconFile=..\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 WizardStyle=modern
+#ifdef CdEdition
+Compression=lzma2/fast
+#else
 Compression=lzma2/max
+#endif
 SolidCompression=yes
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseName}
