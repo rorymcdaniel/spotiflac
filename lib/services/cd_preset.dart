@@ -71,10 +71,22 @@ class CdPreset {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     try {
-      final request = await client.getUrl(uri);
-      request.followRedirects = false;
-      final response = await request.close();
-      if (response.statusCode != 200) throw const HttpException('Unavailable');
+      late HttpClientResponse response;
+      for (var attempt = 0; ; attempt++) {
+        final request = await client.getUrl(uri);
+        request.followRedirects = false;
+        response = await request.close();
+        final code = response.statusCode;
+        if (code == 200) break;
+        if (attempt == 2 ||
+            !const {408, 429, 500, 502, 503, 504}.contains(code)) {
+          throw HttpException(
+            'HTTP $code for reviewed ${uri.pathSegments.last}',
+          );
+        }
+        await response.drain<void>();
+        await Future<void>.delayed(Duration(seconds: 1 << attempt));
+      }
       final bytes = <int>[];
       await for (final chunk in response) {
         if (bytes.length + chunk.length > 1024 * 1024) {
