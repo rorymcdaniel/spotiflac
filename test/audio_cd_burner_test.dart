@@ -6,15 +6,25 @@ import 'package:mornye/models/ffmpeg_models.dart';
 import 'package:mornye/services/audio_cd_burner.dart';
 import 'package:mornye/services/ffmpeg_desktop.dart';
 
-class _OversizeEncoder extends Fake implements DesktopFFmpegRunner {
+class _SizedEncoder extends Fake implements DesktopFFmpegRunner {
+  _SizedEncoder({this.sectors = 80 * 60 * 75 + 1, this.full = false});
+  final int sectors;
+  final bool full;
   late File staged;
   @override
   Future<FFmpegResult> run(List<String> arguments) async {
     staged = File(arguments.last);
+    if (full) {
+      return FFmpegResult(
+        success: false,
+        returnCode: 1,
+        output: 'No space left on device',
+      );
+    }
     final handle = await staged.open(mode: FileMode.write);
     try {
-      // Sparse output stands in for an 80-minute program plus one sector.
-      await handle.setPosition((80 * 60 * 75 + 1) * 2352 - 1);
+      // Seek to the end instead of encoding a full disc.
+      await handle.setPosition(sectors * 2352 - 1);
       await handle.writeByte(0);
     } finally {
       await handle.close();
@@ -55,7 +65,7 @@ void main() {
         '${(await Directory.systemTemp.createTemp()).path}/short.flac',
       ).create();
       addTearDown(() => source.parent.delete(recursive: true));
-      final encoder = _OversizeEncoder();
+      final encoder = _SizedEncoder();
       DesktopFFmpegRunner.debugShared = encoder;
       addTearDown(() => DesktopFFmpegRunner.debugShared = null);
       await expectLater(
@@ -78,10 +88,98 @@ void main() {
     },
   );
 
+  test('accepts 99 tracks and exactly 80 minutes', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => DesktopFFmpegRunner.debugShared = null);
+    final source = await File('${dir.path}/source').create();
+    for (final (count, sectors) in [(99, 300), (1, 80 * 60 * 75)]) {
+      DesktopFFmpegRunner.debugShared = _SizedEncoder(sectors: sectors);
+      final names = await burner.prepare(
+        List.filled(count, AudioCdTrack('Signal', source.path)),
+        dir,
+        raw: true,
+        onPrepare: (_) {},
+      );
+      expect(names, hasLength(count));
+      expect(names.last, '${count.toString().padLeft(2, '0')}.pcm');
+    }
+  });
+
+  test(
+    'disk full and a second burn cannot start a writer or leak a lock',
+    () async {
+      final source = await File(
+        '${(await Directory.systemTemp.createTemp()).path}/input',
+      ).create();
+      addTearDown(() => source.parent.delete(recursive: true));
+      final encoder = _SizedEncoder(full: true);
+      DesktopFFmpegRunner.debugShared = encoder;
+      addTearDown(() => DesktopFFmpegRunner.debugShared = null);
+      Future<void> attempt() => burner.burn(
+        [AudioCdTrack('Signal', source.path)],
+        (id: 'unused', label: ''),
+        onPrepare: (_) {},
+        onWrite: () => fail('Write on incomplete disc'),
+      );
+      final first = attempt();
+      expect(AudioCdBurner.burning, isTrue);
+      await expectLater(
+        attempt(),
+        throwsA(
+          isA<CdBurnException>().having(
+            (e) => e.message,
+            'reason',
+            contains('already'),
+          ),
+        ),
+      );
+      await expectLater(
+        first,
+        throwsA(
+          isA<CdBurnException>().having(
+            (e) => e.message,
+            'reason',
+            contains('No space'),
+          ),
+        ),
+      );
+      expect(AudioCdBurner.burning, isFalse);
+      expect(await encoder.staged.parent.exists(), isFalse);
+    },
+  );
+
+  if (Platform.isWindows) {
+    test(
+      'missing writer is distinct from no recorder in flutter_tester',
+      () async {
+        await expectLater(
+          burner.recorders(),
+          throwsA(
+            isA<CdBurnException>().having(
+              (e) => e.message,
+              'reason',
+              contains('Reinstall'),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   test(
     'prepares ordered 16-bit stereo tracks and a layout drutil can size',
     () async {
       final tools = await DesktopFFmpegTools.shared;
+      if (Platform.isWindows &&
+          Platform.environment.containsKey('MORNYE_FFMPEG_DIR')) {
+        for (final path in [tools.ffmpegPath, tools.ffprobePath]) {
+          expect(
+            File(path!).parent.path,
+            Platform.environment['MORNYE_FFMPEG_DIR'],
+          );
+        }
+      }
       if (tools.ffmpegPath == null || tools.ffprobePath == null) {
         markTestSkipped('Requires ffmpeg and ffprobe on PATH');
         return;
@@ -159,6 +257,18 @@ void main() {
         }
       }
 
+      final corrupt = await File(
+        '${dir.path}/corrupt.flac',
+      ).writeAsString('broken');
+      await expectLater(
+        burner.burn(
+          [tracks.first, AudioCdTrack('Broken', corrupt.path)],
+          (id: 'unused', label: ''),
+          onPrepare: (_) {},
+          onWrite: () => fail('Corrupt program reached writer'),
+        ),
+        throwsA(isA<CdBurnException>()),
+      );
       final empty = '${dir.path}/empty.wav';
       await Process.run(tools.ffmpegPath!, [
         '-v',

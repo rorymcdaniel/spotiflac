@@ -52,7 +52,7 @@ jobs:
 
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Exercise CD and setup
-        run: flutter test --reporter expanded test/cd_preset_test.dart test/audio_cd* test/library_source_filter_test.dart test/home_mornye_desktop_blocks_test.dart test/extension_auto_update_settings_test.dart test/source_contracts_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart
+        run: flutter test --reporter expanded test/cd_preset_test.dart test/cd_provider_setup_test.dart test/audio_cd* test/library_source_filter_test.dart test/home_mornye_desktop_blocks_test.dart test/extension_auto_update_settings_test.dart test/source_contracts_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart
       - name: Analyze the port
         if: always()
         run: flutter analyze
@@ -162,7 +162,7 @@ jobs:
       - name: Windows tests with the packaged media tools
         if: ${{ !cancelled() && env.BUNDLE }}
         run: |
-          flutter test --reporter expanded test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart test/audio_cd_burner_test.dart test/audio_cd_dialog_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart test/repo_multi_source_test.dart test/repo_multi_source_ui_test.dart test/extension_auto_update_test.dart test/extension_backup_restore_test.dart test/desktop_deep_links_test.dart test/startup_preferences_test.dart
+          flutter test --reporter expanded test/cd_preset_test.dart test/cd_provider_setup_test.dart test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart test/audio_cd_burner_test.dart test/audio_cd_dialog_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart test/repo_multi_source_test.dart test/repo_multi_source_ui_test.dart test/extension_auto_update_test.dart test/extension_backup_restore_test.dart test/desktop_deep_links_test.dart test/startup_preferences_test.dart
       - name: Reject incomplete bundles and compile setup
         if: ${{ !cancelled() && env.BUNDLE }}
         run: |

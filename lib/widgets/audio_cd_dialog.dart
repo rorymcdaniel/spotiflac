@@ -188,18 +188,22 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
 
   Future<void> _burn() async {
     final drive = _recorder;
-    if (drive == null || _progress != null || _done) return;
+    if (drive == null || _progress != null || _done || AudioCdBurner.burning) {
+      return;
+    }
     final tracks = _program.toList();
     final l10n = context.l10n;
     setState(() {
       _error = null;
       _progress = l10n.cdPreparing(1, tracks.length);
     });
+    var protected = false;
     try {
       if (Platform.isWindows && widget.burner.runtimeType == AudioCdBurner) {
         await const MethodChannel(
           'com.zarz.mornye/window',
         ).invokeMethod<void>('beginCd');
+        protected = true;
       }
       await widget.burner.burn(
         tracks,
@@ -223,7 +227,7 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
         );
       }
     } finally {
-      if (Platform.isWindows && widget.burner.runtimeType == AudioCdBurner) {
+      if (protected) {
         await const MethodChannel(
           'com.zarz.mornye/window',
         ).invokeMethod<void>('endCd');
