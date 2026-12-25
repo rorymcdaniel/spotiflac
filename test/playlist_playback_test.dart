@@ -135,7 +135,7 @@ class _Playback extends PlaybackController {
   };
 
   @override
-  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks) async {
+  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks, {bool pruneMissingHistory = true}) async {
     final names = tracks.map((track) => track.id).toList();
     resolvedRequests.add(names);
     await held[names.join(' ')]?.future;

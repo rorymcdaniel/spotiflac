@@ -357,10 +357,10 @@ class PlaybackController extends Notifier<PlaybackState> {
 
   /// Public wrapper so non-playback features (e.g. M3U export) reuse the
   /// same library+history file resolution.
-  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks) =>
-      _resolveTrackPaths(tracks);
-
-  Future<List<String?>> _resolveTrackPaths(List<Track> tracks) async {
+  Future<List<String?>> resolveTrackFilePaths(
+    List<Track> tracks, {
+    bool pruneMissingHistory = true,
+  }) async {
     if (tracks.isEmpty) return const [];
     final recovery = DownloadFileRecovery(history: _history);
     final (:paths, :missingHistoryIds) = await resolveTrackFiles(
@@ -368,15 +368,16 @@ class PlaybackController extends Notifier<PlaybackState> {
       library: _library,
       history: _history,
       includeLocal: ref.read(settingsProvider).localLibraryEnabled,
-      recoverDownload: (source, id) => recovery.recover(
+      recoverDownload: !pruneMissingHistory ? (_, _) async => null : (source, id) => recovery.recover(
         source,
         historyId: id,
         settings: ref.read(settingsProvider),
         knownMissing: true,
       ),
     );
-    final historyNotifier = ref.read(downloadHistoryProvider.notifier);
-    await historyNotifier.removeManyFromHistory(missingHistoryIds);
+    if (pruneMissingHistory && missingHistoryIds.isNotEmpty) {
+      await ref.read(downloadHistoryProvider.notifier).removeManyFromHistory(missingHistoryIds);
+    }
     return paths;
   }
 }

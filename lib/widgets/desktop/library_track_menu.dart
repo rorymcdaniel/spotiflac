@@ -7,6 +7,7 @@ import 'package:mornye/services/link/link_protocol.dart'
     show isLinkPhoneSourceId;
 import 'package:mornye/services/local_track_redownload_service.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/widgets/audio_cd_dialog.dart';
 import 'package:mornye/models/album_track_time.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
@@ -46,6 +47,7 @@ List<List<ContextMenuAction>> libraryTrackMenuGroups(
   BuildContext context,
   WidgetRef ref, {
   required List<UnifiedLibraryItem> items,
+  String? albumName,
   VoidCallback? onPlay,
   VoidCallback? onOpenDetails,
   VoidCallback? onDone,
@@ -89,6 +91,28 @@ List<List<ContextMenuAction>> libraryTrackMenuGroups(
 
   return [
     [
+      if (AudioCdBurner.supported)
+        ContextMenuAction(
+          icon: Icons.album_outlined,
+          label: albumName == null ? l10n.cdCreateMixtape : l10n.cdBurnAlbum,
+          onSelected: () {
+            onDone?.call();
+            showAudioCdDialog(
+              root,
+              albumName: albumName,
+              tracks: [
+                for (final item in items)
+                  AudioCdTrack(
+                    item.trackName,
+                    item.filePath,
+                    seconds:
+                        item.historyItem?.duration ?? item.localItem?.duration,
+                    disc: item.discNumber,
+                  ),
+              ],
+            );
+          },
+        ),
       if (onPlay != null)
         ContextMenuAction(
           icon: Icons.play_arrow_rounded,

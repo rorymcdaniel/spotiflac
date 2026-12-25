@@ -18695,5 +18695,24 @@
   "liveActivityWaiting": "Open Mornye to go on",
   "@liveActivityWaiting": {
     "description": "Live Activity on the iPhone's Lock Screen: iOS put the app to sleep, so downloads, an action on many songs or a transfer wait until the app is opened"
+  },
+  "cdBurnAlbum": "Burn this album to CD",
+  "cdCreateMixtape": "Create a mixtape CD",
+  "cdBurn": "Burn CD",
+  "cdAddFiles": "Add audio files",
+  "cdChooseTracks": "Add songs in the order you want to hear them.",
+  "cdTrackLimit": "An audio CD holds up to 99 tracks.",
+  "cdLocalFileRequired": "Download this track or locate its audio file first.",
+  "cdInsertBlank": "Insert a blank CD-R or CD-RW in the selected recorder.",
+  "cdFindingRecorders": "Looking for CD recorders…",
+  "cdNoRecorder": "Connect a CD recorder, then refresh.",
+  "cdWriting": "Writing and finalizing the audio CD…",
+  "cdComplete": "Audio CD burned successfully.",
+  "cdPreparing": "Preparing track {current} of {total}…",
+  "@cdPreparing": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
   }
 }

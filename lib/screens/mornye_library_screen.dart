@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/open_audio_controller.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/widgets/audio_cd_dialog.dart';
 import 'package:mornye/models/home_pin.dart';
 import 'package:mornye/models/library_layout.dart';
 import 'package:mornye/models/unified_library_item.dart';
@@ -1191,6 +1192,7 @@ class _MornyeLibraryScreenState extends ConsumerState<MornyeLibraryScreen>
             : context.l10n.searchAlbums);
     final toolbarHint = _toolbarSearchHint(context);
     final actions = <Widget>[
+      if (_overview && AudioCdBurner.supported) const CreateMixtapeButton(),
       if (_overview) const OpenAudioButton(),
       // Desktop has the room for the field itself, ready to type in. It
       // never takes focus on its own: Space must keep playing and pausing.

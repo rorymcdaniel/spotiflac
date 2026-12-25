@@ -7,6 +7,8 @@ import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/widgets/collection_scaffold.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/widgets/audio_cd_dialog.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/utils/album_track_metadata.dart';
@@ -779,6 +781,12 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
               if (isDesktopPlatform)
                 HeaderToolbarActions(
                   actions: (toolbar, ref) => [
+                    if (AudioCdBurner.supported && tracks.isNotEmpty)
+                      ContextMenuAction(
+                        icon: Icons.album_outlined,
+                        label: context.l10n.cdBurnAlbum,
+                        onSelected: () => _burnAlbum(tracks),
+                      ),
                     ?_transferAlbum(tracks, artistName),
                     ?linkDownloadOnDesktopAction(
                       toolbar,
@@ -817,6 +825,30 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen>
                 ),
             ],
     );
+  }
+
+  Future<void> _burnAlbum(List<Track> tracks) async {
+    try {
+      final paths = await ref
+          .read(playbackProvider.notifier)
+          .resolveTrackFilePaths(tracks, pruneMissingHistory: false);
+      if (!mounted) return;
+      await showAudioCdDialog(
+        context,
+        albumName: widget.albumName,
+        tracks: [
+          for (var i = 0; i < tracks.length; i++)
+            AudioCdTrack(
+              tracks[i].name,
+              paths[i],
+              seconds: tracks[i].duration,
+              disc: tracks[i].discNumber,
+            ),
+        ],
+      );
+    } catch (e) {
+      if (mounted) showCannotOpenFileSnackBar(context, e);
+    }
   }
 
   Widget _buildAlbumFooter(

@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/widgets/audio_cd_dialog.dart';
 import 'package:mornye/providers/library_album_artwork_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
@@ -187,6 +188,36 @@ void main() {
   });
 
   for (final mornye in [false, true]) {
+    testWidgets(
+      'album menu opens its ordered CD preview (mornye: $mornye)',
+      (tester) async {
+        debugDesktopPlatformOverride = true;
+        await _pumpAlbum(tester, mornye: mornye);
+        await tester.tap(
+          findByTooltip(const DefaultMaterialLocalizations().showMenuTooltip)
+              .first,
+        );
+        await tester.pumpAndSettle();
+        final action = find.text('Burn this album to CD');
+        if (!AudioCdBurner.supported) {
+          expect(action, findsNothing);
+          return;
+        }
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        final dialog = tester.widget<AudioCdDialog>(find.byType(AudioCdDialog));
+        expect(dialog.albumName, 'Album');
+        expect(dialog.tracks.map((t) => t.title), [
+          'Bravo',
+          'Alpha',
+          'Charlie',
+        ]);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AudioCdDialog), findsNothing);
+      },
+    );
+
     testWidgets('Find Artwork shows that it runs (mornye: $mornye)', (
       tester,
     ) async {

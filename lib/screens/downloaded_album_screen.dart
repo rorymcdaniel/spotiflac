@@ -612,6 +612,7 @@ class _DownloadedAlbumScreenState extends ConsumerState<DownloadedAlbumScreen>
                     ...libraryTrackMenuGroups(
                       context,
                       ref,
+                      albumName: widget.albumName,
                       items: albumItems(),
                       playlistName: albumPlaylistName(
                         album: widget.albumName,
@@ -653,6 +654,7 @@ class _DownloadedAlbumScreenState extends ConsumerState<DownloadedAlbumScreen>
               ...libraryTrackMenuGroups(
                 context,
                 ref,
+                albumName: widget.albumName,
                 items: albumItems(),
                 onPlay: () => _playAll(tracks),
                 playlistName: albumPlaylistName(

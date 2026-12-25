@@ -559,6 +559,7 @@ class _LocalAlbumScreenState extends ConsumerState<LocalAlbumScreen>
         libraryTrackMenuGroups(
           context,
           ref,
+          albumName: widget.albumName,
           items: _albumItems(),
           onPlay: play ? _playAll : null,
           playlistName: albumPlaylistName(

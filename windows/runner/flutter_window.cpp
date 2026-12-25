@@ -37,6 +37,7 @@ constexpr int kStartupRedraws = 8;
 constexpr UINT kTrayMessage = WM_APP + 0x0D49;
 const UINT kTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
+bool cd_active = false;
 constexpr wchar_t kSettingsKey[] = L"Software\\Mornye";
 constexpr wchar_t kPlacementValue[] = L"WindowPlacement";
 
@@ -590,6 +591,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE && cd_active) {
+    MessageBeep(MB_ICONWARNING);
+    return 0;
+  }
   if (message == WM_CLOSE || message == WM_EXITSIZEMOVE ||
       (message == WM_ENDSESSION && wparam)) {
     SavePlacement();
@@ -797,7 +802,10 @@ void FlutterWindow::HandleWindowCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& method = call.method_name();
-  if (method == "setTrayMenu") {
+  if (method == "beginCd" || method == "endCd") {
+    cd_active = method == "beginCd";
+    result->Success();
+  } else if (method == "setTrayMenu") {
     if (TaskbarLabel(call.arguments(), "show").empty()) {
       if (tray_menu_ && !IsWindowVisible(GetHandle())) {
         RestoreTrayWindow(GetHandle());

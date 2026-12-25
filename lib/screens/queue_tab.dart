@@ -81,6 +81,7 @@ import 'package:mornye/widgets/app_shape.dart';
 import 'package:mornye/widgets/library_fast_scroller.dart';
 import 'package:mornye/widgets/player_artwork.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/widgets/audio_cd_dialog.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/audio_quality_badge_policy.dart';
 import 'package:mornye/utils/nav_bar_inset.dart';
@@ -1499,6 +1500,7 @@ class _QueueTabState extends ConsumerState<QueueTab> {
                         )
                       else if (showSearchField)
                         _buildSearchAction(),
+                      if (AudioCdBurner.supported) const CreateMixtapeButton(),
                       const OpenAudioButton(),
                     ],
                   )

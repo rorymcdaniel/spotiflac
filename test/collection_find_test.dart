@@ -117,7 +117,7 @@ class _Playback extends PlaybackController {
   }) async => started.add(([for (final item in queue) item.id], startIndex));
 
   @override
-  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks) async => [
+  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks, {bool pruneMissingHistory = true}) async => [
     for (final _ in tracks) null,
   ];
 }
