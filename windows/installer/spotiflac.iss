@@ -33,10 +33,15 @@
   #define OutputBaseName "SpotiFLAC-setup"
 #endif
 
-#define AppName "SpotiFLAC"
+#ifdef CdEdition
+  #define AppName "SpotiFLAC CD"
+  #define AppUrl "https://github.com/rorymcdaniel/spotiflac"
+#else
+  #define AppName "SpotiFLAC"
+  #define AppUrl "https://github.com/spotiflac-app/spotiflac"
+#endif
 #define AppExe "spotiflac.exe"
 #define AppUserModelId "com.spotiflac.app"
-#define AppUrl "https://github.com/spotiflac-app/spotiflac"
 
 #if Arch == "arm64"
   #define AllowedArchitectures "arm64"
@@ -45,14 +50,20 @@
 #endif
 
 [Setup]
+#ifdef CdEdition
+AppId={{A4CCBB4D-D941-4BD5-A405-B6D60AC8D428}
+AppPublisher=SpotiFLAC CD fork
+AppPublisherURL={#AppUrl}
+#else
 AppId={{AC323FF9-75C2-4AA6-B343-42C45A389323}
+AppPublisher=SpotiFLAC
+AppPublisherURL=https://spotiflac.com
+#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=SpotiFLAC
-AppPublisherURL=https://spotiflac.com
 AppSupportURL={#AppUrl}/issues
-AppUpdatesURL=https://github.com/spotiflac-app/spotiflac/releases
+AppUpdatesURL={#AppUrl}/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup
@@ -79,8 +90,14 @@ OutputBaseFilename={#OutputBaseName}
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+#ifdef CdEdition
+  #define DesktopFlags "checkedonce"
+#else
+  #define DesktopFlags "unchecked"
+#endif
+
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: {#DesktopFlags}
 
 [InstallDelete]
 ; Remove files of the previous version so stale plugins and assets do not

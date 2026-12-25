@@ -2,6 +2,11 @@ name: Desktop
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_run:
+        description: "Optional Desktop run ID from main to package just its Windows x64 CD installer"
+        type: string
+        required: false
   pull_request:
     paths:
       - "macos/**"
@@ -42,6 +47,7 @@ concurrency:
 
 jobs:
   build-macos:
+    if: ${{ !inputs.windows_run }}
     name: macOS app (universal)
     runs-on: macos-15-intel
 
@@ -151,6 +157,7 @@ jobs:
           path: build/desktop/SpotiFLAC-macos-universal.zip
 
   build-linux:
+    if: ${{ !inputs.windows_run }}
     name: Linux bundle (${{ matrix.flutter_arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -301,6 +308,7 @@ jobs:
           path: build/desktop/SpotiFLAC-linux-${{ matrix.flutter_arch }}.zip
 
   build-windows:
+    if: ${{ !inputs.windows_run }}
     name: Windows app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -421,3 +429,50 @@ jobs:
           name: desktop-windows-${{ matrix.arch }}
           if-no-files-found: error
           path: build/desktop/SpotiFLAC-windows-${{ matrix.arch }}.zip
+
+  windows-cd-installer:
+    name: Build and test Windows x64 CD installer
+    needs: build-windows
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check source of previous Windows build
+        if: inputs.windows_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.windows_run }}
+        run: |
+          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Expected numeric run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/desktop.yml' -or $run.event -ne 'workflow_dispatch' -or
+              $run.head_branch -ne 'main' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {
+            throw 'Only manual Desktop builds from this repository main branch can be repackaged'
+          }
+          Write-Host "Packaging x64 app from $($run.head_sha)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.windows_run || github.run_id }}
+          name: desktop-windows-x64
+          path: package
+      - name: Package Windows CD edition
+        run: |
+          Expand-Archive -LiteralPath package/SpotiFLAC-windows-x64.zip -DestinationPath bundle
+          ./scripts/check_windows_bundle.ps1 -BundleDir bundle -Arch x64
+          $version = (Get-Item bundle/spotiflac.exe).VersionInfo.ProductVersion.Split('+')[0]
+          ./scripts/package_windows.ps1 -Version "v$version" -Arch x64 -BundleDir bundle -Only installer -CdEdition
+      - name: Verify installed app, shortcuts, CD recorder discovery and uninstall
+        run: ./scripts/test_windows_cd_installer.ps1 -Installer (Get-Item build/desktop/*-setup.exe).FullName
+      - name: Upload standalone setup EXE
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          archive: false
+          if-no-files-found: error
+          path: build/desktop/*-setup.exe

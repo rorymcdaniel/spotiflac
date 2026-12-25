@@ -21,7 +21,8 @@ param(
     [string]$BundleDir = '',
     [string]$OutputDir = 'build\desktop',
     [ValidateSet('all', 'portable', 'installer')]
-    [string]$Only = 'all'
+    [string]$Only = 'all',
+    [switch]$CdEdition
 )
 
 Set-StrictMode -Version Latest
@@ -70,8 +71,18 @@ if ($Only -in 'all', 'installer') {
         $iscc = $default
     }
 
+    $defines = @()
+    if ($CdEdition) {
+        foreach ($file in 'spotiflac_cd.exe', 'connectivity_plus_plugin.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $BundleDir $file) -PathType Leaf)) {
+                throw "Missing $file in CD bundle"
+            }
+        }
+        $defines += '/DCdEdition=1'
+        $baseName = "SpotiFLAC-CD-$Version-windows-$Arch"
+    }
     $script = Join-Path $projectDir 'windows\installer\spotiflac.iss'
-    & $iscc `
+    & $iscc @defines `
         "/DAppVersion=$upstream" `
         "/DNumericVersion=$numericVersion" `
         "/DBundleDir=$BundleDir" `
