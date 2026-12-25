@@ -138,7 +138,18 @@ jobs:
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
+      - name: Run a private Jellyfin fixture
+        run: |
+          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
+          ./scripts/start_cd_fixture.ps1
+      - name: Exercise reviewed providers with the release backend
+        run: |
+          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
+          $env:MORNYE_DESKTOP_LIB = (Resolve-Path rust_backend/target/desktop/windows/x64/mornye_desktop.dll).Path
+          if (!$env:CD_FIXTURE_SIGNAL) { throw 'Missing fixture' }
+          flutter test --reporter expanded test/cd_native_provider_test.dart
       - name: Build Windows app
+        if: ${{ !cancelled() }}
         run: |
           flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=${{ github.sha }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -148,9 +159,11 @@ jobs:
           "BUNDLE=$((Resolve-Path $bundle).Path)" >> $env:GITHUB_ENV
           "MORNYE_FFMPEG_DIR=$((Resolve-Path $bundle).Path)\ffmpeg" >> $env:GITHUB_ENV
       - name: Windows tests with the packaged media tools
+        if: ${{ !cancelled() && env.BUNDLE }}
         run: |
           flutter test --reporter expanded test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart test/audio_cd_burner_test.dart test/audio_cd_dialog_test.dart test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart test/repo_multi_source_test.dart test/repo_multi_source_ui_test.dart test/extension_auto_update_test.dart test/extension_backup_restore_test.dart test/desktop_deep_links_test.dart test/startup_preferences_test.dart
       - name: Reject incomplete bundles and compile setup
+        if: ${{ !cancelled() && env.BUNDLE }}
         run: |
           foreach ($file in 'data\app.so','spotiflac_cd.exe','connectivity_plus_plugin.dll','ffmpeg\ffmpeg.exe') {
             $path = Join-Path $env:BUNDLE $file
@@ -164,10 +177,12 @@ jobs:
           }
           ./scripts/package_windows.ps1 -Version v5.6.0 -Arch x64 -BundleDir $env:BUNDLE -Only installer
       - name: Fetch verified rollback installer
+        if: ${{ !cancelled() && env.BUNDLE }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17854084809/zip" > "$env:RUNNER_TEMP\legacy.exe"
+          gh api --allow-escape-sequences "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17854084809/zip" > "$env:RUNNER_TEMP\legacy.exe"
           if ($LASTEXITCODE) { throw 'Legacy installer unavailable' }
       - name: Test installed application
+        if: ${{ !cancelled() && env.BUNDLE }}
         run: ./scripts/test_windows_cd_installer.ps1 -LegacyInstaller "$env:RUNNER_TEMP\legacy.exe" -BundleDir $env:BUNDLE -Installer (Get-Item build/desktop/*-setup.exe).FullName

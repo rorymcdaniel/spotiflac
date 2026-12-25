@@ -19,6 +19,7 @@ void main() {
 
     test('current schema retains v4 playback queue and scalar state', () {
       expect(source, contains('const _dbVersion = 6;'));
+      expect(source, contains('await PlaybackResumeStore.createSchema(db);'));
       expect(source, contains('await _migratePlaybackSessionToV4(db);'));
       expect(source, contains('media_json TEXT NOT NULL'));
       expect(source, contains('position_ms INTEGER NOT NULL DEFAULT 0'));

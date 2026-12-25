@@ -52,7 +52,7 @@ $null = Send-FixtureRequest 'Startup/Complete' @{}
 $auth = Send-FixtureRequest 'Users/AuthenticateByName' @{Username='fixture';Pw=$password}
 if (!$auth.AccessToken) { throw 'Login failed' }
 Write-Host "::add-mask::$($auth.AccessToken)"
-$headers['X-Emby-Token'] = $auth.AccessToken
+$headers['Authorization'] += ', Token="' + $auth.AccessToken + '"'
 $null = Send-FixtureRequest 'Library/VirtualFolders?name=Fixture&collectionType=music&refreshLibrary=true' @{
     LibraryOptions=@{PathInfos=@(@{Path=$music});EnableInternetProviders=$false;EnableRealtimeMonitor=$false;EnableChapterImageExtraction=$false}
 }
