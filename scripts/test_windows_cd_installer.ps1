@@ -1,7 +1,8 @@
 # Install and remove only on disposable Windows runners.
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$Installer,
-      [Parameter(Mandatory = $true)][string]$BundleDir)
+      [Parameter(Mandatory = $true)][string]$BundleDir,
+      [Parameter(Mandatory = $true)][string]$LegacyInstaller)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -9,8 +10,8 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
     throw 'This test requires a disposable GitHub-hosted runner'
 }
 
-function Invoke-SilentSetup([string]$Path) {
-    $process = Start-Process -FilePath $Path -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+function Invoke-SilentSetup([string]$Path, [string]$Extra = '/SP-') {
+    $process = Start-Process -FilePath $Path -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',$Extra -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode)): $Path" }
 }
 
@@ -21,6 +22,16 @@ $links = @(
     Join-Path ([Environment]::GetFolderPath('Programs')) 'SpotiFLAC CD.lnk'
     Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'SpotiFLAC CD.lnk'
 )
+$profileRoot = Join-Path $env:APPDATA 'SpotiFLAC'
+$cd = Join-Path $profileRoot 'SpotiFLAC CD'
+$old = Join-Path $profileRoot 'SpotiFLAC'
+$scheme = 'HKCU:\Software\Classes\spotiflac-cd\shell\open\command'
+$stock = 'HKCU:\Software\Classes\mornye\shell\open\command'
+New-Item $stock -Force | Out-Null
+Set-Item $stock -Value 'stock sentinel'
+if ((Get-FileHash $LegacyInstaller).Hash -ne '6a1cd1012eebcb96390b8fb9364a0b0ad8dcbfd1b701818ff3864e9039bcb914') {
+    throw 'Wrong 5.2.7 installer'
+}
 Get-FileHash -LiteralPath $Installer -Algorithm SHA256 | Format-List
 Invoke-SilentSetup $Installer
 # The native bundle was architecture-checked before packaging. Inno adds
@@ -45,7 +56,21 @@ foreach ($link in $links) {
 & (Join-Path $folder 'spotiflac_cd.exe') list
 if ($LASTEXITCODE -ne 0) { throw 'Installed recorder discovery failed' }
 Write-Host 'Installed CD helper completed recorder discovery'
-$app = Start-Process -FilePath $exe -WorkingDirectory $folder -PassThru
+function Start-Cd([string]$target) {
+    Start-Process -FilePath $target -WorkingDirectory $env:TEMP
+    Start-Sleep 4
+    $app = Get-Process spotiflac -ErrorAction Stop
+    if (@($app).Count -ne 1 -or $app.Path -ne $exe) { throw 'Wrong CD process' }
+    return $app
+}
+function Stop-Cd($app) {
+    if (!$app.HasExited) {
+        $null = $app.CloseMainWindow()
+        if (!$app.WaitForExit(10000)) { throw 'Application did not close gracefully' }
+    }
+}
+if ((Get-Item $scheme).GetValue('') -ne ('"' + $exe + '" "%1"')) { throw 'Wrong protocol owner' }
+$app = Start-Cd $links[0]
 try {
     Start-Sleep -Seconds 20
     $app.Refresh()
@@ -56,7 +81,7 @@ try {
     if ($app.MainWindowHandle -eq 0 -or -not $app.Responding) { throw 'No responsive application window' }
     Write-Host 'SpotiFLAC loaded connectivity_plus_plugin.dll and showed a responsive window for the startup check'
 } finally {
-    if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+    Stop-Cd $app
 }
 
 Invoke-SilentSetup (Join-Path $folder 'unins000.exe')
@@ -64,3 +89,82 @@ foreach ($path in ($links + @($exe, (Join-Path $folder 'spotiflac_cd.exe')))) {
     if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
 }
 Write-Host 'Uninstall removed the application and both shortcuts'
+
+if ((Test-Path $scheme) -or (Get-Item $stock).GetValue('') -ne 'stock sentinel') {
+    throw 'Uninstall damaged protocol ownership'
+}
+if (!(Test-Path $cd)) { throw 'Expected an isolated profile after uninstall' }
+Move-Item $cd (Join-Path $env:TEMP 'retained-first-profile')
+Invoke-SilentSetup $LegacyInstaller '/TASKS="!desktopicon"'
+if (Test-Path $links[1]) { throw 'Legacy shortcut opt-out failed' }
+$music = Join-Path $env:TEMP 'Test album'
+New-Item $music -ItemType Directory | Out-Null
+$signal = Join-Path $music 'Pulse.flac'
+& "$source\ffmpeg\ffmpeg.exe" -v error -f lavfi -i 'sine=frequency=329:duration=5' $signal
+if ($LASTEXITCODE) { throw 'Fixture generation failed' }
+New-Item $old -ItemType Directory -Force | Out-Null
+$settings = @{downloadDirectory=$music; locale='en'; isFirstLaunch=$false; checkForUpdates=$false} | ConvertTo-Json -Compress
+@{'flutter.app_settings'=$settings; 'flutter.store_registry_url'='https://example.invalid/registry.json'; 'flutter.cd_test'='legacy'} |
+    ConvertTo-Json | Set-Content "$old\shared_preferences.json" -Encoding utf8NoBOM
+$app = Start-Cd $links[0]
+Start-Sleep 15
+Stop-Cd $app
+# Seed the actual old schema, including a committed but uncheckpointed WAL.
+@'
+import sqlite3, sys, os
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("pragma user_version").fetchone()[0] == 15
+db.execute("pragma journal_mode=wal")
+db.execute("pragma wal_autocheckpoint=0")
+db.execute("""insert into history(id,track_name,artist_name,album_name,file_path,service,downloaded_at,disc_number,track_number)
+ values('cd-test','Pulse','Lab','Fixture',?,'local','2026-01-01T00:00:00',1,1)""", (sys.argv[2],))
+db.commit()
+os._exit(0)
+'@ | python - "$old\history.db" $signal
+if ($LASTEXITCODE) { throw 'Cannot seed old database' }
+$oldHashes = Get-ChildItem $old -File -Recurse | Get-FileHash
+New-Item "$profileRoot\.cd-560-import" -ItemType Directory | Out-Null
+New-Item "$profileRoot\.cd-560-import\.incomplete" -ItemType File | Out-Null
+Invoke-SilentSetup $Installer
+if (Test-Path $links[1]) { throw 'Desktop choice was lost during upgrade' }
+$entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'SpotiFLAC CD' })
+if ($entries.Count -ne 1) { throw 'Wrong number of installed CD editions' }
+$app = Start-Cd 'spotiflac-cd://search?q=Fixture'
+Start-Sleep 20
+if ($app.MainWindowTitle -ne 'SpotiFLAC CD' -or !$app.Responding) { throw 'Cold URL launch failed' }
+Start-Process 'spotiflac-cd://search?q=Pulse'
+Start-Sleep 4
+if ((Get-Process spotiflac).Id -ne $app.Id) { throw 'Running URL launch failed' }
+if ($app.Modules | Where-Object ModuleName -eq 'spotiflac_desktop.dll') { throw 'Loaded legacy backend' }
+Stop-Cd $app
+if (!(Test-Path "$cd\history.db") -or !(Test-Path "$cd\shared_preferences.json")) { throw 'Profile copy missing' }
+$state = Get-Content "$cd\shared_preferences.json" -Raw | ConvertFrom-Json
+if ($state.'flutter.cd_test' -ne 'legacy' -or ($state.'flutter.app_settings' | ConvertFrom-Json).downloadDirectory -ne $music) {
+    throw 'Preferences were lost'
+}
+Set-Content "$cd\second-launch" 'kept'
+Invoke-SilentSetup $Installer
+if (Test-Path $links[1]) { throw 'Desktop choice lost on reinstall' }
+$app = Start-Cd $links[0]
+Start-Sleep 12
+Stop-Cd $app
+@'
+import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+assert db.execute("pragma integrity_check").fetchone()[0]=='ok'
+assert db.execute("select file_path from history where id='cd-test'").fetchall()==[(sys.argv[2],)]
+'@ | python - "$cd\history.db" $signal
+if ($LASTEXITCODE -or !(Test-Path "$cd\second-launch")) { throw 'Upgrade was not repeatable' }
+foreach ($file in $oldHashes) {
+    if ((Get-FileHash $file.Path).Hash -ne $file.Hash) { throw 'Old profile changed' }
+}
+Invoke-SilentSetup "$folder\unins000.exe"
+if (!(Test-Path $signal) -or !(Test-Path "$cd\second-launch")) { throw 'User data lost' }
+Invoke-SilentSetup $LegacyInstaller
+$app = Start-Cd $links[0]
+Start-Sleep 12
+if (!$app.Responding -or $app.HasExited) { throw 'Rollback startup failed' }
+Stop-Cd $app
+Invoke-SilentSetup "$folder\unins000.exe"
+Write-Host 'Verified legacy upgrade, interrupted staging, WAL, second run, shortcut opt-out, URI launches, coexistence and rollback'

@@ -10,6 +10,18 @@ permissions:
   contents: read
   actions: read
 jobs:
+  fixture:
+    if: inputs.checks_only
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: bash scripts/fetch_desktop_ffmpeg.sh windows-x64
+      - run: |
+          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
+          ./scripts/start_cd_fixture.ps1
   comparison:
     runs-on: ubuntu-latest
     steps:
@@ -151,5 +163,11 @@ jobs:
             } finally { Move-Item "$path.hidden" $path }
           }
           ./scripts/package_windows.ps1 -Version v5.6.0 -Arch x64 -BundleDir $env:BUNDLE -Only installer
+      - name: Fetch verified rollback installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17854084809/zip" > "$env:RUNNER_TEMP\legacy.exe"
+          if ($LASTEXITCODE) { throw 'Legacy installer unavailable' }
       - name: Test installed application
-        run: ./scripts/test_windows_cd_installer.ps1 -BundleDir $env:BUNDLE -Installer (Get-Item build/desktop/*-setup.exe).FullName
+        run: ./scripts/test_windows_cd_installer.ps1 -LegacyInstaller "$env:RUNNER_TEMP\legacy.exe" -BundleDir $env:BUNDLE -Installer (Get-Item build/desktop/*-setup.exe).FullName
