@@ -135,6 +135,30 @@ db.commit()
 os._exit(0)
 '@ | python - "$old\history.db" $signal
 if ($LASTEXITCODE) { throw 'Cannot seed old database' }
+# Use the unchanged v2 collection columns. The old app may open this
+# database lazily, so make an empty v2 database when needed.
+@'
+import json,sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+if db.execute('pragma user_version').fetchone()[0]==0:
+    db.executescript("""
+    CREATE TABLE playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,cover_image_path TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+    CREATE TABLE playlist_tracks(playlist_id TEXT NOT NULL,track_key TEXT NOT NULL,track_json TEXT NOT NULL,added_at TEXT NOT NULL,PRIMARY KEY(playlist_id,track_key),FOREIGN KEY(playlist_id) REFERENCES playlists(id) ON DELETE CASCADE);
+    CREATE TABLE loved_tracks(track_key TEXT PRIMARY KEY,track_json TEXT NOT NULL,added_at TEXT NOT NULL);
+    CREATE TABLE wishlist_tracks(track_key TEXT PRIMARY KEY,track_json TEXT NOT NULL,added_at TEXT NOT NULL);
+    CREATE TABLE favorite_artists(artist_key TEXT PRIMARY KEY,artist_json TEXT NOT NULL,added_at TEXT NOT NULL);
+    PRAGMA user_version=2;
+    """)
+assert db.execute('pragma user_version').fetchone()[0]==2
+stamp='2026-01-01T00:00:00'
+track=json.dumps(dict(id='cd-test',name='Pulse',artistName='Lab',albumName='Fixture',duration=5))
+db.execute("insert into playlists(id,name,created_at,updated_at) values('mix','Test mix',?,?)",(stamp,stamp))
+db.execute("insert into playlist_tracks values('mix','cd-test',?,?)",(track,stamp))
+db.execute("insert into loved_tracks values('cd-test',?,?)",(track,stamp))
+db.commit()
+db.close()
+'@ | python - "$old\library_collections.db"
+if ($LASTEXITCODE) { throw 'Cannot seed old collection' }
 $oldHashes = Get-ChildItem $old -File -Recurse | Get-FileHash
 New-Item "$profileRoot\.cd-560-import" -ItemType Directory | Out-Null
 New-Item "$profileRoot\.cd-560-import\.incomplete" -ItemType File | Out-Null
@@ -169,6 +193,14 @@ db=sqlite3.connect(sys.argv[1])
 assert db.execute("pragma integrity_check").fetchone()[0]=='ok'
 assert db.execute("select file_path from history where id='cd-test'").fetchall()==[(sys.argv[2],)]
 '@ | python - "$cd\history.db" $signal
+if ($LASTEXITCODE) { throw 'History migration failed' }
+@'
+import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+assert db.execute("pragma integrity_check").fetchone()[0]=='ok'
+assert db.execute("select name from playlists join playlist_tracks on playlists.id=playlist_id where track_key='cd-test'").fetchall()==[('Test mix',)]
+assert db.execute("select count(*) from loved_tracks where track_key='cd-test'").fetchone()[0]==1
+'@ | python - "$cd\library_collections.db"
 if ($LASTEXITCODE -or !(Test-Path "$cd\second-launch")) { throw 'Upgrade was not repeatable' }
 foreach ($file in $oldHashes) {
     if ((Get-FileHash $file.Path).Hash -ne $file.Hash) { throw 'Old profile changed' }
@@ -181,4 +213,4 @@ Start-Sleep 12
 if (!$app.Responding -or $app.HasExited) { throw 'Rollback startup failed' }
 Stop-Cd $app
 Invoke-SilentSetup "$folder\unins000.exe"
-Write-Host 'Verified legacy upgrade, interrupted staging, WAL, second run, shortcut opt-out, URI launches, coexistence and rollback'
+Write-Host 'Verified legacy upgrade, interrupted staging, WAL, playlists and loved tracks, second run, shortcut opt-out, URI launches, coexistence and rollback'
