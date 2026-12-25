@@ -104,59 +104,61 @@ void main() {
     matching: find.byType(CupertinoButton),
   );
 
-  testWidgets('a Mornye computer shows setup as a small centered panel', (
-    tester,
-  ) async {
-    await pumpSetup(tester, mornye: true);
-    expect(find.byType(FloatingActionButton), findsNothing);
-    expect(find.byType(AppProgressIndicator), findsNothing);
-    expect(find.text('1/3'), findsNothing);
+  testWidgets(
+    'a Mornye computer shows setup as a small centered panel',
+    (tester) async {
+      await pumpSetup(tester, mornye: true);
+      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byType(AppProgressIndicator), findsNothing);
+      expect(find.text('1/3'), findsNothing);
 
-    // Next is one 28 pt accent capsule, at the panel's bottom right.
-    final next = pushButton('Next');
-    expect(tester.getSize(next).height, 28);
-    expect(
-      tester.widget<CupertinoButton>(next).color,
-      MornyeTheme.build(Brightness.dark).colorScheme.primary,
-    );
-    expect(tester.getTopRight(next).dx, lessThanOrEqualTo(700 + 220));
-    final title = tester.widget<Text>(find.text('SpotiFLAC CD'));
-    expect(title.style?.fontSize, 26);
+      // Next is one 28 pt accent capsule, at the panel's bottom right.
+      final next = pushButton('Next');
+      expect(tester.getSize(next).height, 28);
+      expect(
+        tester.widget<CupertinoButton>(next).color,
+        MornyeTheme.build(Brightness.dark).colorScheme.primary,
+      );
+      expect(tester.getTopRight(next).dx, lessThanOrEqualTo(700 + 220));
+      final title = tester.widget<Text>(find.text('SpotiFLAC CD'));
+      expect(title.style?.fontSize, 26);
 
-    await tester.tap(next);
-    await tester.pumpAndSettle();
-    final heading = tester.widget<Text>(find.text('Choose Language'));
-    expect(heading.style?.fontSize, 17);
-    expect(pushButton('Back'), findsOneWidget);
-    // The languages sit behind one pop-up instead of a list of filled rows.
-    expect(find.text('English'), findsNothing);
-    await tester.tap(find.text('System Default'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Deutsch'));
-    await tester.pumpAndSettle();
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(SetupScreen)),
-    );
-    expect(container.read(settingsProvider).locale, 'de');
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      final heading = tester.widget<Text>(find.text('Choose Language'));
+      expect(heading.style?.fontSize, 17);
+      expect(pushButton('Back'), findsOneWidget);
+      // The languages sit behind one pop-up instead of a list of filled rows.
+      expect(find.text('English'), findsNothing);
+      await tester.tap(find.text('System Default'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Deutsch'));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SetupScreen)),
+      );
+      expect(container.read(settingsProvider).locale, 'de');
 
-    await tester.tap(pushButton('Next'));
-    await tester.pumpAndSettle();
-    expect(find.text('/Users/listener/Music/Mornye'), findsOneWidget);
-    expect(pushButton('Change folder'), findsOneWidget);
-    expect(pushButton('Get Started'), findsOneWidget);
-    expect(
-      tester.widget<CupertinoButton>(pushButton('Get Started')).onPressed,
-      isNotNull,
-    );
-    // No filled card around the chosen folder.
-    expect(find.byType(ListTile), findsNothing);
-    // The offered folder holds no music yet, so nothing is said of a scan.
-    expect(find.text(_libraryNote), findsNothing);
+      await tester.tap(pushButton('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('/Users/listener/Music/Mornye'), findsOneWidget);
+      expect(pushButton('Change folder'), findsOneWidget);
+      expect(pushButton('Get Started'), findsOneWidget);
+      expect(
+        tester.widget<CupertinoButton>(pushButton('Get Started')).onPressed,
+        isNotNull,
+      );
+      // No filled card around the chosen folder.
+      expect(find.byType(ListTile), findsNothing);
+      // The offered folder holds no music yet, so nothing is said of a scan.
+      expect(find.text(_libraryNote), findsNothing);
 
-    await tester.tap(pushButton('Back'));
-    await tester.pumpAndSettle();
-    expect(find.text('Choose Language'), findsOneWidget);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+      await tester.tap(pushButton('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose Language'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 
   for (final mornye in [true, false]) {
     testWidgets('a computer adds a folder the person chose to the Library '
@@ -189,35 +191,41 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
   }
 
-  testWidgets('Material computer setup keeps its wizard', (tester) async {
-    await pumpSetup(tester, mornye: false);
-    expect(find.text('1/3'), findsOneWidget);
-    expect(find.byType(AppProgressIndicator), findsOneWidget);
-    expect(
-      FloatingActionButtonTheme.variantOf(
-        tester.element(find.byType(FloatingActionButton)),
-      ),
-      StyleVariant.material3Expressive,
-    );
-    expect(find.byType(CupertinoButton), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+  testWidgets(
+    'Material computer setup keeps its wizard',
+    (tester) async {
+      await pumpSetup(tester, mornye: false);
+      expect(find.text('1/3'), findsOneWidget);
+      expect(find.byType(AppProgressIndicator), findsOneWidget);
+      expect(
+        FloatingActionButtonTheme.variantOf(
+          tester.element(find.byType(FloatingActionButton)),
+        ),
+        StyleVariant.material3Expressive,
+      );
+      expect(find.byType(CupertinoButton), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 
-  testWidgets('phone setup keeps its wizard in the Mornye style', (
-    tester,
-  ) async {
-    debugDesktopPlatformOverride = false;
-    const permissions = MethodChannel(
-      'flutter.baseflow.com/permissions/methods',
-    );
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      permissions,
-      (_) async => PermissionStatus.granted.index,
-    );
-    addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
-    await pumpSetup(tester, mornye: true);
-    expect(find.text('1/4'), findsOneWidget);
-    expect(find.byType(AppProgressIndicator), findsOneWidget);
-    expect(find.text('Back'), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'phone setup keeps its wizard in the Mornye style',
+    (tester) async {
+      debugDesktopPlatformOverride = false;
+      const permissions = MethodChannel(
+        'flutter.baseflow.com/permissions/methods',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        permissions,
+        (_) async => PermissionStatus.granted.index,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
+      await pumpSetup(tester, mornye: true);
+      expect(find.text('1/4'), findsOneWidget);
+      expect(find.byType(AppProgressIndicator), findsOneWidget);
+      expect(find.text('Back'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 }
