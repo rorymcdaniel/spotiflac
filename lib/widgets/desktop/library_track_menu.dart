@@ -107,7 +107,7 @@ List<List<ContextMenuAction>> libraryTrackMenuGroups(
                     item.filePath,
                     seconds:
                         item.historyItem?.duration ?? item.localItem?.duration,
-                    disc: item.discNumber,
+                    disc: item.historyItem?.discNumber ?? item.localItem?.discNumber,
                   ),
               ],
             );

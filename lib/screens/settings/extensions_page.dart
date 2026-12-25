@@ -1,3 +1,5 @@
+import 'package:mornye/widgets/cd_provider_setup.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
@@ -108,6 +110,16 @@ class _ExtensionsPageState extends ConsumerState<ExtensionsPage> {
             slivers: [
               AppSliverHeader.page(title: context.l10n.extensionsTitle),
 
+              if (isDesktopPlatform)
+                SliverToBoxAdapter(
+                  child: ListTile(
+                    leading: const Icon(Icons.extension_outlined),
+                    title: Text(context.l10n.cdSetup),
+                    subtitle: extState.extensions.any((e) => e.id == 'spotify-web')
+                        ? Text(context.l10n.cdRepair) : null,
+                    onTap: () => showCdProviderSetup(context),
+                  ),
+                ),
               const SliverToBoxAdapter(child: ExtensionStorageRecoveryNotice()),
               const SliverToBoxAdapter(child: ExtensionStorageSetting()),
 

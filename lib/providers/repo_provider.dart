@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/services/cd_preset.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/extension_storage_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/utils/logger.dart';
@@ -887,6 +889,60 @@ class RepoNotifier extends Notifier<RepoState> {
     state = state.copyWith(searchQuery: '', clearCategory: true);
   }
 
+  /// Uses the same queue as store updates. Never adopt or replace an
+  /// extension already installed by the user, even when versions match.
+  Future<bool> installCdProvider(String id) async {
+    if (!CdPreset.packages.containsKey(id)) return false;
+    await appendRegistryUrls([CdPreset.registry]);
+    return _runBusy(id, () async {
+      if (!state.registryUrls.contains(CdPreset.registry)) return false;
+      final notifier = ref.read(extensionProvider.notifier);
+      await notifier.ensureInitialized();
+      final pin = (await _loadPins())[id];
+      if (pin != null && pin != CdPreset.registry) return false;
+      final current = ref
+          .read(extensionProvider)
+          .extensions
+          .where((e) => e.id.toLowerCase() == id)
+          .firstOrNull;
+      if (current != null && (pin != CdPreset.registry || !current.enabled)) {
+        return false;
+      }
+      if (current == null) {
+        await CdPreset.install(id, notifier.installExtension);
+        await notifier.setExtensionEnabled(id, true);
+      }
+      final ext = ref
+          .read(extensionProvider)
+          .extensions
+          .where((e) => e.id == id)
+          .firstOrNull;
+      if (ext == null ||
+          ext.version != CdPreset.packages[id]!.version ||
+          !ext.enabled ||
+          !ext.hasCustomSearch ||
+          !ext.hasMetadataProvider ||
+          !ext.hasURLHandler ||
+          !ext.hasHomeFeed ||
+          (id == 'spotify-web' && !ext.hasRelatedTracks) ||
+          ext.hasDownloadProvider != (id == 'jellyfin'))
+        return false;
+      await saveExtensionSources({id: CdPreset.registry});
+      if (id == 'spotify-web') {
+        final settings = ref.read(settingsProvider);
+        final writer = ref.read(settingsProvider.notifier);
+        if ((settings.searchProvider ?? '').isEmpty)
+          writer.setSearchProvider(id);
+        if ((settings.homeFeedProvider ?? '').isEmpty)
+          writer.setHomeFeedProvider(id);
+        if (ref.read(extensionProvider).metadataProviderPriority.isEmpty) {
+          await notifier.setMetadataProviderPriority([id]);
+        }
+      }
+      return true;
+    });
+  }
+
   /// Installs [extensionId] from [registryUrl], by default its primary
   /// repository, and pins it there on success.
   Future<bool> installExtension(
@@ -961,6 +1017,16 @@ class RepoNotifier extends Notifier<RepoState> {
     apply,
     bool quiet = false,
   }) async {
+    if (registryUrl == CdPreset.registry &&
+        CdPreset.packages.containsKey(extensionId.toLowerCase())) {
+      if (action == 'update') return false;
+      await CdPreset.install(
+        extensionId,
+        ref.read(extensionProvider.notifier).installExtension,
+      );
+      await saveExtensionSources({extensionId: registryUrl});
+      return true;
+    }
     state = state.copyWith(clearError: !quiet);
 
     try {

@@ -368,15 +368,19 @@ class PlaybackController extends Notifier<PlaybackState> {
       library: _library,
       history: _history,
       includeLocal: ref.read(settingsProvider).localLibraryEnabled,
-      recoverDownload: !pruneMissingHistory ? (_, _) async => null : (source, id) => recovery.recover(
-        source,
-        historyId: id,
-        settings: ref.read(settingsProvider),
-        knownMissing: true,
-      ),
+      recoverDownload: !pruneMissingHistory
+          ? (_, _) async => null
+          : (source, id) => recovery.recover(
+              source,
+              historyId: id,
+              settings: ref.read(settingsProvider),
+              knownMissing: true,
+            ),
     );
     if (pruneMissingHistory && missingHistoryIds.isNotEmpty) {
-      await ref.read(downloadHistoryProvider.notifier).removeManyFromHistory(missingHistoryIds);
+      await ref
+          .read(downloadHistoryProvider.notifier)
+          .removeManyFromHistory(missingHistoryIds);
     }
     return paths;
   }

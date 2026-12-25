@@ -1,3 +1,4 @@
+import 'package:mornye/widgets/cd_provider_setup.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -734,6 +735,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         await const SafMigrationPromptStore().markShown();
       }
       await _addChosenFolderToLibrary();
+      if (_isDesktop && Platform.isWindows && !_backupRestored && mounted) {
+        await showCdProviderSetup(context);
+      }
       await ref
           .read(settingsProvider.notifier)
           .setFirstLaunchComplete(skipTutorial: _backupRestored);

@@ -67,7 +67,9 @@ class AudioCdBurner {
   Future<List<CdRecorder>> recorders() async {
     if (Platform.isWindows) {
       if (!await File(_windowsWriter).exists()) {
-        throw const CdBurnException('CD writer is missing. Reinstall SpotiFLAC CD.');
+        throw const CdBurnException(
+          'CD writer is missing. Reinstall SpotiFLAC CD.',
+        );
       }
       final output = await _run(_windowsWriter, ['list']);
       return [
@@ -149,7 +151,8 @@ class AudioCdBurner {
     if (tracks.isEmpty || tracks.length > maxTracks) {
       throw const CdBurnException('Choose between 1 and 99 tracks per CD.');
     }
-    if (_burning) throw const CdBurnException('A CD is already being prepared or written.');
+    if (_burning)
+      throw const CdBurnException('A CD is already being prepared or written.');
     _burning = true;
     try {
       await _burn(tracks, recorder, onPrepare, onWrite);
@@ -158,8 +161,12 @@ class AudioCdBurner {
     }
   }
 
-  Future<void> _burn(List<AudioCdTrack> tracks, CdRecorder recorder,
-      void Function(int) onPrepare, void Function() onWrite) async {
+  Future<void> _burn(
+    List<AudioCdTrack> tracks,
+    CdRecorder recorder,
+    void Function(int) onPrepare,
+    void Function() onWrite,
+  ) async {
     final scratch = await Directory.systemTemp.createTemp('spotiflac-cd-');
     try {
       final files = await prepare(
@@ -261,8 +268,11 @@ class AudioCdBurner {
       // Pad only after decoding real audio. Padding an empty stream directly
       // would turn a broken download into a four-second silent track.
       if (trackSectors < 300) trackSectors = await decode(padShortTrack: true);
-      if (trackSectors < 300 || (raw && await output.length() % _sectorBytes != 0)) {
-        throw const CdBurnException('Incomplete track. Check free space and try again.');
+      if (trackSectors < 300 ||
+          (raw && await output.length() % _sectorBytes != 0)) {
+        throw const CdBurnException(
+          'Incomplete track. Check free space and try again.',
+        );
       }
       sectors += trackSectors;
       if (sectors > _maxSectors) {

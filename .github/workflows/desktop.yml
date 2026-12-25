@@ -1,5 +1,11 @@
 name: Desktop
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      checks_only:
+        type: boolean
+        default: false
+        description: Run analysis and Flutter tests without a Windows build
 permissions:
   contents: read
   actions: read
@@ -32,14 +38,16 @@ jobs:
           flutter pub get
           dart scripts/gen_l10n.dart
 
-      - name: Analyze the port
-        run: flutter analyze
       - name: Exercise CD and setup
         run: flutter test --reporter expanded test/audio_cd* test/desktop_list_screens_test.dart test/playback_path_resolution_test.dart test/playlist_playback_test.dart test/setup_screen_desktop_test.dart test/setup_restore_backup_test.dart
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Analyze the port
+        if: always()
+        run: flutter analyze
       - name: Compare upstream suites
         run: flutter test --reporter expanded $(cat specs/windows-cd/upstream-suites.txt)
   build-windows:
+    if: ${{ !inputs.checks_only }}
     name: Windows app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:

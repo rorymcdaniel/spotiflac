@@ -1,3 +1,4 @@
+import 'package:mornye/widgets/cd_provider_setup.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -1885,6 +1886,15 @@ class _HomeTabState extends ConsumerState<HomeTab>
   /// "No search providers yet" with a way to the Extensions page; also
   /// stands in for an empty result that nothing could have searched.
   Widget _buildNoSearchProviderMessage(ColorScheme colorScheme) {
+    if (isDesktopPlatform) {
+      return _SearchDesktopNotice(
+        title: context.l10n.homeEmptyTitle,
+        message: context.l10n.homeEmptySubtitle,
+        actionIcon: Icons.extension_outlined,
+        actionLabel: context.l10n.cdSetup,
+        onAction: () => showCdProviderSetup(context),
+      );
+    }
     if (searchMornyeDesktop(context)) {
       return _SearchDesktopNotice(
         title: context.l10n.homeEmptyTitle,

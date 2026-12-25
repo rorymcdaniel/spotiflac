@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:mornye/services/cd_preset.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -657,6 +658,10 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
       final filtered = <String, dynamic>{};
       var omittedSecret = false;
       settings.forEach((key, value) {
+        if (id == 'jellyfin' && (key == 'password' || key == 'api_key')) {
+          omittedSecret = true;
+          return;
+        }
         if (secretKeys.contains(key)) {
           if (!includeSecrets) {
             omittedSecret = true;
@@ -758,12 +763,19 @@ class ExtensionNotifier extends Notifier<ExtensionState> {
           continue;
         }
         try {
-          final path = await PlatformBridge.downloadRepoExtension(
-            id,
-            destDir.path,
-            registryUrl: pinConfigured ? pin : '',
-          );
-          final ok = await installExtension(path);
+          final bool ok;
+          if (CdPreset.packages.containsKey(id.toLowerCase()) &&
+              (pin == CdPreset.registry || (pin.isEmpty && configuredUrls.first == CdPreset.registry))) {
+            if (item['version'] != CdPreset.packages[id]?.version) {
+              throw const FormatException('Use Repair setup to review a different version.');
+            }
+            ok = await repo.installCdProvider(id);
+          } else {
+            final path = await PlatformBridge.downloadRepoExtension(
+              id, destDir.path, registryUrl: pinConfigured ? pin : '',
+            );
+            ok = await installExtension(path);
+          }
           if (ok) {
             installedCount++;
             present = true;

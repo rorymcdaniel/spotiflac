@@ -17,19 +17,28 @@ Future<void> showAudioCdDialog(
   String? albumName,
   List<AudioCdTrack> tracks = const [],
 }) async {
-  final checked = await Future.wait(tracks.map((track) async {
-    final path = track.path;
-    if (path != null && !isCueVirtualPath(path) && await FileSystemEntity.isFile(path)) {
-      return track;
-    }
-    return AudioCdTrack(track.title, null, seconds: track.seconds, disc: track.disc);
-  }));
+  final checked = await Future.wait(
+    tracks.map((track) async {
+      final path = track.path;
+      if (path != null &&
+          !isCueVirtualPath(path) &&
+          await FileSystemEntity.isFile(path)) {
+        return track;
+      }
+      return AudioCdTrack(
+        track.title,
+        null,
+        seconds: track.seconds,
+        disc: track.disc,
+      );
+    }),
+  );
   if (!context.mounted) return;
   await showAppDialog<void>(
-  context: context,
-  barrierDismissible: false,
-  builder: (_) => AudioCdDialog(albumName: albumName, tracks: checked),
-);
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => AudioCdDialog(albumName: albumName, tracks: checked),
+  );
 }
 
 class CreateMixtapeButton extends StatelessWidget {
@@ -165,7 +174,12 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
       }
       if (mounted) setState(() => _tracks.addAll(additions));
     } catch (e) {
-      if (mounted) setState(() => _error = e is CdBurnException ? e.message : context.friendlyError(e));
+      if (mounted)
+        setState(
+          () => _error = e is CdBurnException
+              ? e.message
+              : context.friendlyError(e),
+        );
     } finally {
       if (mounted) setState(() => _adding = false);
     }
@@ -182,7 +196,9 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
     });
     try {
       if (Platform.isWindows && widget.burner.runtimeType == AudioCdBurner) {
-        await const MethodChannel('com.zarz.mornye/window').invokeMethod<void>('beginCd');
+        await const MethodChannel(
+          'com.zarz.mornye/window',
+        ).invokeMethod<void>('beginCd');
       }
       await widget.burner.burn(
         tracks,
@@ -198,10 +214,17 @@ class _AudioCdDialogState extends State<AudioCdDialog> {
       );
       if (mounted) setState(() => _done = true);
     } catch (e) {
-      if (mounted) setState(() => _error = e is CdBurnException ? e.message : context.friendlyError(e));
+      if (mounted)
+        setState(
+          () => _error = e is CdBurnException
+              ? e.message
+              : context.friendlyError(e),
+        );
     } finally {
       if (Platform.isWindows && widget.burner.runtimeType == AudioCdBurner) {
-        await const MethodChannel('com.zarz.mornye/window').invokeMethod<void>('endCd');
+        await const MethodChannel(
+          'com.zarz.mornye/window',
+        ).invokeMethod<void>('endCd');
       }
       if (mounted) setState(() => _progress = null);
     }
