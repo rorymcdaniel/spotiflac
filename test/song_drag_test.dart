@@ -70,6 +70,9 @@ void main() {
   late List<String> activated;
 
   setUp(() {
+    // Both styles click the same song. A fast run must not treat clicks
+    // in separate widget tests as a double click on that row.
+    DesktopDoubleClick.reset();
     SharedPreferences.setMockInitialValues({});
     debugDesktopPlatformOverride = true;
     collections = _Collections();

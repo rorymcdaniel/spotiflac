@@ -31,6 +31,8 @@ Windows app replacement and remote release announcements are disabled. Close the
 
 Upstream job 159387963305 had 14,205 passes, 42 failures and 32 skips. See upstream-skips.txt for the skipped cases. The clean-tag reproduction used run 51804857254, job 160156243532, Flutter 3.50.4 on Ubuntu, expanded reporter and the 21 paths in upstream-suites.txt. It passed 262 cases and failed 40. The unsteady mouse click and per-song playback speed/pitch cases did not reproduce. Windows job 160156243116 exercised the original Rust core/extensions and desktop build.
 
+A second clean-tag comparison (job 160185461882) also passed 262 and failed 40. The unsteady-click failure in upstream job 159387963305 recurred in candidate runs 51812105551 and 51814034511. Both styles click Second song, and DesktopDoubleClick remembers its target across tests for 500 ms of wall time. Resetting it in the song-drag fixture isolates the tests exactly as in desktop_list_screens_test.dart. The production gesture code and click assertion are unchanged.
+
 The seven corrected expectations cover the app-state schema (6 with resume state), multi-artist source filtering with explicit grouping, the missing-wishlist lookup and copy in three Home layouts, and Radio visibility in two startup layouts. The other 33 individual names are recorded in upstream-failures.txt. These are upstream defects or stale fixtures. Comparison logs retain their full failure output.
 
 | Family | Reproduced signature |
