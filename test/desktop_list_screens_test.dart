@@ -212,8 +212,9 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 30)),
         );
         if (find.byType(AudioCdDialog).evaluate().isNotEmpty &&
-            !tester.binding.hasScheduledFrame)
+            !tester.binding.hasScheduledFrame) {
           break;
+        }
       }
       await tester.pumpAndSettle();
       final dialog = tester.widget<AudioCdDialog>(find.byType(AudioCdDialog));

@@ -2,6 +2,10 @@ name: Desktop
 on:
   workflow_dispatch:
     inputs:
+      providers_only:
+        type: boolean
+        default: false
+        description: Run only the Windows native provider integration test
       checks_only:
         type: boolean
         default: false
@@ -23,6 +27,7 @@ jobs:
           $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
           ./scripts/start_cd_fixture.ps1
   comparison:
+    if: ${{ !inputs.providers_only }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -74,6 +79,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Git Bash provides curl and sha256sum, and PowerShell unzips, for the
+      # fetch script.
+      - name: Fetch LGPL FFmpeg
+        shell: bash
+        run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
+
+      - name: Run a private Jellyfin fixture
+        run: |
+          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
+          ./scripts/start_cd_fixture.ps1
       # rquickjs uses its prebuilt Windows MSVC bindings, so the job needs no
       # LLVM; the runner's MSVC toolchain is enough.
       - name: Activate pinned Rust toolchain
@@ -95,17 +110,12 @@ jobs:
 
       # Runs the Windows-only extension sandbox and junction tests.
       - name: Test Rust core and extensions
+        if: ${{ !inputs.providers_only }}
         working-directory: rust_backend
         run: cargo test -p mornye-extensions -p mornye-core --target ${{ matrix.rust_target }}
 
       - name: Build Rust desktop library
         run: ./scripts/build_rust_backend_windows.ps1 -Target ${{ matrix.rust_target }}
-
-      # Git Bash provides curl and sha256sum, and PowerShell unzips, for the
-      # fetch script.
-      - name: Fetch LGPL FFmpeg
-        shell: bash
-        run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
 
       # A version file pins a newer stable-branch engine only while the pinned
       # SDK lacks a desktop fix; otherwise Flutter uses its own engine.
@@ -139,10 +149,6 @@ jobs:
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
-      - name: Run a private Jellyfin fixture
-        run: |
-          $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
-          ./scripts/start_cd_fixture.ps1
       - name: Exercise reviewed providers with the release backend
         run: |
           $env:MORNYE_FFMPEG_DIR = (Resolve-Path build/ffmpeg/windows-x64).Path
@@ -150,7 +156,7 @@ jobs:
           if (!$env:CD_FIXTURE_SIGNAL) { throw 'Missing fixture' }
           flutter test --reporter expanded test/cd_native_provider_test.dart
       - name: Build Windows app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.providers_only }}
         run: |
           flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=${{ github.sha }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -188,6 +194,7 @@ jobs:
         if: ${{ !cancelled() && env.BUNDLE }}
         run: ./scripts/test_windows_cd_installer.ps1 -LegacyInstaller "$env:RUNNER_TEMP\legacy.exe" -BundleDir $env:BUNDLE -Installer (Get-Item build/desktop/*-setup.exe).FullName
       - name: Require comparison success and record the tested installer
+        if: ${{ success() && !inputs.providers_only }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -202,6 +209,7 @@ jobs:
           $installer = Get-Item build/desktop/SpotiFLAC-CD-v5.6.0-windows-x64-setup.exe
           Write-Host "Tested $($installer.Name) $($installer.Length) bytes SHA256 $((Get-FileHash $installer).Hash)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && !inputs.providers_only }}
         with:
           path: build/desktop/SpotiFLAC-CD-v5.6.0-windows-x64-setup.exe
           if-no-files-found: error
