@@ -71,6 +71,15 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
     );
+    expect(
+      tester
+          .widget<PopScope>(
+            find.byWidgetPredicate((widget) => widget is PopScope),
+          )
+          .canPop,
+      isFalse,
+    );
+    expect(find.text('Audio CD burned successfully.'), findsNothing);
     writer.finished.complete();
     await tester.pumpAndSettle();
     expect(find.text('Audio CD burned successfully.'), findsOneWidget);
@@ -100,6 +109,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Insert a blank CD.'), findsOneWidget);
+      writer.drives = [];
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      writer.drives = [(id: '2', label: 'Replacement recorder')];
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
       writer.finished = Completer<void>()..complete();
       await tester.tap(find.text('Burn CD'));
       await tester.pumpAndSettle();

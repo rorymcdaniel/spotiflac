@@ -13,6 +13,16 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+// Both values are measured by IMAPI in CD sectors including the layout.
+// An unreadable or zero capacity must never be treated as unlimited.
+constexpr bool FitsDisc(LONG required, LONG capacity) {
+  return required > 0 && required <= capacity;
+}
+static_assert(FitsDisc(333000, 333000));
+static_assert(!FitsDisc(333001, 333000));
+static_assert(!FitsDisc(300, 0));
+static_assert(!FitsDisc(0, 360000));
+
 struct Failure {
   const char* message;
   HRESULT code;
@@ -133,7 +143,7 @@ void Burn(const wchar_t* device, const std::wstring& directory, int count,
           "Could not measure the audio CD.");
     Check(writer->get_LastPossibleStartOfLeadout(&capacity),
           "Could not read disc capacity.");
-    if (required > capacity)
+    if (!FitsDisc(required, capacity))
       throw Failure{"The tracks exceed the capacity of this CD.", S_OK};
 
     ComPtr<IStream> sectors;

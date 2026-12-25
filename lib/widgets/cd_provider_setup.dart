@@ -69,9 +69,15 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
       _discovery = strings.cdConflict;
       return;
     }
-    _discovery = strings.cdInstalled;
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() => _discovery = strings.cdInstalled);
     // These are independent probes. A working search says nothing about Home.
+    const albumId = '1weenld61qoidwYuZ1GESA';
+    final album = PlatformBridge.getProviderMetadata(
+      'spotify-web',
+      'album',
+      albumId,
+    );
     final results = await Future.wait([
       _probe(
         () async => (await PlatformBridge.customSearchWithExtension(
@@ -87,10 +93,32 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
             ))?.isNotEmpty ==
             true,
       ),
+      _probe(
+        () async => ((await album)['track_list'] as List?)?.isNotEmpty == true,
+      ),
+      _probe(() async {
+        final info = (await album)['album_info'] as Map?;
+        return (info?['cover_url'] as String?)?.startsWith('https://') == true;
+      }),
+      _probe(() async {
+        final link = await PlatformBridge.handleURLWithExtension(
+          'https://open.spotify.com/album/$albumId',
+        );
+        return link?['extension_id'] == 'spotify-web' &&
+            link?['type'] == 'album';
+      }),
     ]);
-    _discovery =
-        '${strings.cdSearch} · ${results[0] ? strings.cdReady : strings.cdUnavailable}\n'
-        'Home · ${results[1] ? strings.cdReady : strings.cdUnavailable}\n${strings.cdInstalled}';
+    final labels = [
+      strings.cdSearch,
+      strings.navHome,
+      strings.trackMetadata,
+      strings.cdArtwork,
+      strings.aboutLinks,
+    ];
+    _discovery = [
+      for (final (i, ready) in results.indexed)
+        '${labels[i]} · ${ready ? strings.cdReady : strings.cdUnavailable}',
+    ].join('\n');
   }
 
   Future<bool> _probe(Future<bool> Function() call) async {
@@ -117,6 +145,7 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
     }
     final ext = ref.read(extensionProvider.notifier);
     final settings = ref.read(settingsProvider.notifier);
+    final before = ref.read(settingsProvider);
     final repo = ref.read(repoProvider.notifier);
     final credentials = {
       'server_url': server.toString(),
@@ -153,6 +182,9 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
           true;
     });
     if (!connected) {
+      if (_localNetwork && !before.allowLocalNetwork) {
+        settings.setAllowLocalNetwork(false);
+      }
       if (installed) {
         await ext.setExtensionSettings('jellyfin', previous);
       } else {
@@ -166,7 +198,9 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
     if (current.defaultService.isEmpty ||
         current.defaultService == 'jellyfin') {
       settings.setDefaultService('jellyfin');
-      settings.setAudioQuality('ORIGINAL');
+      if (!installed || before.defaultService.isEmpty) {
+        settings.setAudioQuality('ORIGINAL');
+      }
       if (current.downloadFallbackExtensionIds == null) {
         settings.setAutoFallback(false);
         settings.setDownloadFallbackExtensionIds([]);
@@ -196,6 +230,9 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
     final installed = ref.watch(extensionProvider).extensions;
     final spotify = installed.where((e) => e.id == 'spotify-web').firstOrNull;
     final downloads = ref.watch(settingsProvider).defaultService;
+    final usable = installed.any(
+      (e) => e.id == downloads && e.enabled && e.hasDownloadProvider,
+    );
     return AlertDialog(
       title: Text(l.cdSetup),
       content: SizedBox(
@@ -223,9 +260,7 @@ class _CdProviderSetupState extends ConsumerState<CdProviderSetup> {
               Text(l.cdLocalReady),
               Text(
                 _downloads ??
-                    (downloads.isEmpty
-                        ? l.cdNoDownloads
-                        : '${l.cdSource} · $downloads'),
+                    (!usable ? l.cdNoDownloads : '${l.cdSource} · $downloads'),
               ),
               if (_message != null)
                 Text(
