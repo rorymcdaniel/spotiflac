@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
 
 void main() {
   const track = Track(
@@ -128,5 +128,14 @@ void main() {
       }, track.albumArtist);
       expect(merged.coverUrl, track.coverUrl);
     }
+  });
+
+  test('a shared recording keeps the cover of the selected release', () {
+    final merged = buildTrackForMetadataEmbedding(track, {
+      'album': 'Album (Deluxe)',
+      'cover_url': 'https://example.test/deluxe.jpg',
+    }, track.albumArtist);
+    expect(merged.albumName, track.albumName);
+    expect(merged.coverUrl, track.coverUrl);
   });
 }

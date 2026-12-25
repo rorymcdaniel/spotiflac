@@ -1,5 +1,5 @@
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/utils/logger.dart';
 
 class AppCrashReport {
   AppCrashReport.fromMap(Map<String, dynamic> values)

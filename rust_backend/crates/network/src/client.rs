@@ -10,7 +10,7 @@ pub use stream::HttpStream;
 
 use crate::cookies::CookieJar;
 use crate::dns::{Dns, Lookup, Resolver, SystemLookup};
-use crate::policy::{NetworkPermissions, private_literal_or_local};
+use crate::policy::{GrantedOrigin, NetworkPermissions, private_literal_or_local};
 use crate::url::UrlParts;
 use async_compression::tokio::bufread::GzipDecoder;
 use bytes::Bytes;
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
@@ -108,9 +108,9 @@ impl NetworkService {
                 tokio::pin!(operation);
                 let timeout = tokio::time::sleep(timeout);
                 tokio::pin!(timeout);
-                // The first check runs below; an immediate first tick would
-                // only repeat it before the operation is polled.
-                let period = Duration::from_millis(10);
+                // The first check runs below. Some cancellations wake the
+                // request at once; the rest are seen at the next tick.
+                let period = Duration::from_millis(50);
                 let mut heartbeat =
                     tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                 loop {
@@ -143,8 +143,11 @@ impl NetworkService {
     }
 
     pub fn with_options(options: NetworkOptions) -> io::Result<Arc<Self>> {
-        let roots = rustls_pemfile::certs(&mut options.extra_root_pem.as_slice())
-            .collect::<Result<Vec<_>, _>>()?;
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject;
+        let roots = CertificateDer::pem_slice_iter(&options.extra_root_pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
         if !options.extra_root_pem.is_empty() && roots.is_empty() {
             return Err(io::Error::other("no certificates in extra root PEM"));
         }
@@ -235,21 +238,39 @@ impl NetworkService {
             permissions: Some(permissions),
             native_media: false,
             follow_redirects: true,
+            http_fallback: false,
             timeout,
             cookies: Mutex::default(),
+            grants: Arc::default(),
         })
     }
 
-    /// App-owned HTTPS requests, such as the extension registry. This is never
+    /// App-owned HTTPS requests, such as metadata lookups. This is never
     /// exposed to JavaScript; extension sessions always retain their allowlist.
     pub fn native_session(self: &Arc<Self>, timeout: Duration) -> Arc<NetworkSession> {
+        self.app_session(timeout, true)
+    }
+
+    /// `native_session` for what the app will run, such as the extension
+    /// registry: the compatibility option never moves it to plain HTTP.
+    pub fn secure_session(self: &Arc<Self>, timeout: Duration) -> Arc<NetworkSession> {
+        self.app_session(timeout, false)
+    }
+
+    fn app_session(
+        self: &Arc<Self>,
+        timeout: Duration,
+        http_fallback: bool,
+    ) -> Arc<NetworkSession> {
         Arc::new(NetworkSession {
             service: Arc::clone(self),
             permissions: None,
             native_media: false,
             follow_redirects: true,
+            http_fallback,
             timeout,
             cookies: Mutex::default(),
+            grants: Arc::default(),
         })
     }
 
@@ -262,8 +283,10 @@ impl NetworkService {
             permissions: None,
             native_media: true,
             follow_redirects: true,
+            http_fallback: true,
             timeout,
             cookies: Mutex::default(),
+            grants: Arc::default(),
         })
     }
 }
@@ -294,7 +317,7 @@ pub struct HttpRequest {
 }
 
 fn default_user_agent() -> String {
-    "SpotiFLAC-Extension/1.0".to_owned()
+    "Mornye-Extension/1.0".to_owned()
 }
 
 #[derive(Debug)]
@@ -311,11 +334,20 @@ pub struct NetworkSession {
     permissions: Option<NetworkPermissions>,
     native_media: bool,
     follow_redirects: bool,
+    /// Whether the compatibility option may retry this session over HTTP.
+    http_fallback: bool,
     timeout: Duration,
     cookies: Mutex<CookieJar>,
+    /// Shared with `direct_media` copies so a settings change reaches them.
+    grants: Arc<RwLock<Vec<GrantedOrigin>>>,
 }
 
 impl NetworkSession {
+    /// Replaces the hosts granted by the extension's `grantsNetwork` settings.
+    pub fn set_grants(&self, grants: Vec<GrantedOrigin>) {
+        *self.grants.write().expect("network grants lock") = grants;
+    }
+
     /// Account-owned media must not carry metadata cookies or follow a redirect
     /// outside its descriptor. Keep the original manifest/DNS/TLS permissions.
     pub fn direct_media(&self) -> Self {
@@ -324,8 +356,35 @@ impl NetworkSession {
             permissions: self.permissions.clone(),
             native_media: true,
             follow_redirects: false,
+            http_fallback: self.http_fallback,
             timeout: self.timeout,
             cookies: Mutex::default(),
+            grants: Arc::clone(&self.grants),
+        }
+    }
+
+    /// Signed requests bind the method and target. Never follow redirects,
+    /// share browser cookies, or replay a failed request over plain HTTP.
+    pub fn signed_request(
+        &self,
+        request: HttpRequest,
+        timeout: Option<Duration>,
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<HttpResponse, String> {
+        self.without_redirects(timeout).request(request, check)
+    }
+
+    /// Isolate cookies, forbid redirects and disable HTTP compatibility fallback.
+    pub fn without_redirects(&self, timeout: Option<Duration>) -> Self {
+        Self {
+            service: Arc::clone(&self.service),
+            permissions: self.permissions.clone(),
+            native_media: false,
+            follow_redirects: false,
+            http_fallback: false,
+            timeout: timeout.unwrap_or(self.timeout),
+            cookies: Mutex::default(),
+            grants: Arc::clone(&self.grants),
         }
     }
 
@@ -394,7 +453,8 @@ impl NetworkSession {
         redirect: bool,
     ) -> Result<UrlParts, String> {
         if let Some(permissions) = &self.permissions {
-            return permissions.validate(input, allow_private, redirect);
+            let grants = self.grants.read().expect("network grants lock");
+            return permissions.validate_with_grants(input, allow_private, redirect, &grants);
         }
         let url = UrlParts::parse(input).ok_or_else(|| "invalid URL".to_owned())?;
         NetworkPermissions {
@@ -409,6 +469,25 @@ impl NetworkSession {
     pub fn request(
         &self,
         request: HttpRequest,
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<HttpResponse, String> {
+        self.request_with(request, None, check)
+    }
+
+    /// `request` with a binary body, for file uploads. `request.body` is ignored.
+    pub fn request_bytes(
+        &self,
+        request: HttpRequest,
+        body: Vec<u8>,
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<HttpResponse, String> {
+        self.request_with(request, Some(Bytes::from(body)), check)
+    }
+
+    fn request_with(
+        &self,
+        request: HttpRequest,
+        body: Option<Bytes>,
         check: impl Fn() -> Result<(), String>,
     ) -> Result<HttpResponse, String> {
         check()?;
@@ -426,7 +505,7 @@ impl NetworkSession {
             generation,
             self.timeout,
             check,
-            self.execute(request, &pool),
+            self.execute(request, body, &pool),
         )
     }
 
@@ -473,7 +552,7 @@ impl NetworkSession {
             generation,
             timeout.min(stall_timeout),
             check,
-            self.execute_stream(request, &pool, compression),
+            self.execute_stream(request, None, &pool, compression),
         )?;
         Ok(HttpStream {
             response,
@@ -489,8 +568,13 @@ impl NetworkSession {
         })
     }
 
-    async fn execute(&self, request: HttpRequest, pool: &Pool) -> Result<HttpResponse, String> {
-        let (mut response, body) = self.execute_stream(request, pool, true).await?;
+    async fn execute(
+        &self,
+        request: HttpRequest,
+        body: Option<Bytes>,
+        pool: &Pool,
+    ) -> Result<HttpResponse, String> {
+        let (mut response, body) = self.execute_stream(request, body, pool, true).await?;
         body.reader
             .take((MAX_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut response.body)
@@ -507,6 +591,7 @@ impl NetworkSession {
     async fn execute_stream(
         &self,
         request: HttpRequest,
+        bytes: Option<Bytes>,
         pool: &Pool,
         compression: bool,
     ) -> Result<(HttpResponse, ResponseBody), String> {
@@ -517,7 +602,7 @@ impl NetworkSession {
             mut body,
             mut headers,
             explicit_referer,
-        } = self.prepare_request(request, pool)?;
+        } = self.prepare_request(request, bytes, pool)?;
         for redirects in 0..10 {
             let uri = url.request_uri()?;
             let permit = pool.acquire(&uri).await;
@@ -533,6 +618,9 @@ impl NetworkSession {
             }
             let status = response.status();
             if !self.follow_redirects && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if !self.native_media {
+                    return Err("signed request redirect blocked".into());
+                }
                 return Err("media redirect blocked: request a fresh descriptor".into());
             }
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
@@ -605,6 +693,7 @@ impl NetworkSession {
     fn prepare_request(
         &self,
         request: HttpRequest,
+        bytes: Option<Bytes>,
         pool: &Pool,
     ) -> Result<PreparedRequest, String> {
         let url = self.validate_target(&request.url, pool.allow_private, false)?;
@@ -615,7 +704,7 @@ impl NetworkSession {
             request.method.as_bytes()
         })
         .map_err(|_| format!("net/http: invalid method {:?}", request.method))?;
-        let body = Bytes::from(request.body);
+        let body = bytes.unwrap_or_else(|| Bytes::from(request.body));
         let mut headers = HeaderMap::new();
         for (name, value) in request.headers {
             let name =
@@ -743,6 +832,7 @@ impl NetworkSession {
         let response = match response {
             Err(_)
                 if pool.allow_http_fallback
+                    && self.http_fallback
                     && self.permissions.is_none()
                     && url.scheme == "https"
                     && can_replay =>

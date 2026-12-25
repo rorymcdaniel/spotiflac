@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/services/update_checker.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/native_file_hash.dart';
+import 'package:mornye/services/update_checker.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('DesktopUpdater');
 
@@ -18,9 +17,6 @@ class DesktopUpdateException implements Exception {
   @override
   String toString() => 'DesktopUpdateException: $message';
 }
-
-Future<String> _hashFile(String path) async =>
-    (await sha256.bind(File(path).openRead()).first).toString();
 
 /// Downloads a desktop release package, checks it against the release's
 /// SHA256SUMS.txt (and GitHub's digest when present), and applies it the way
@@ -108,7 +104,7 @@ class DesktopUpdater {
       final directory =
           _downloadDirectory ??
           Directory(
-            p.join((await getTemporaryDirectory()).path, 'spotiflac-update'),
+            p.join((await getTemporaryDirectory()).path, 'mornye-update'),
           );
       await directory.create(recursive: true);
       final target = File(p.join(directory.path, assetName));
@@ -138,8 +134,7 @@ class DesktopUpdater {
         throw DesktopUpdateException('Incomplete download: $received/$total');
       }
 
-      final partPath = partFile.path;
-      final actual = await Isolate.run(() => _hashFile(partPath));
+      final actual = await hashFileSha256(partFile.path);
       if (actual != expected) {
         throw const DesktopUpdateException('SHA-256 verification failed');
       }

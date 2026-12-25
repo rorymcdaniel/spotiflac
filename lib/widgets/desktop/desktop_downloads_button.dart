@@ -1,37 +1,74 @@
-import 'package:flutter/cupertino.dart' show CupertinoIcons;
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/services/shell_navigation_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/app_icon_button.dart';
-import 'package:spotiflac/widgets/app_progress_indicator.dart';
-import 'package:spotiflac/widgets/player_artwork.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_progress_indicator.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/player_artwork.dart';
 
-/// Downloads that are waiting, running or finalizing, in queue order.
-List<DownloadItem> activeDesktopDownloads(List<DownloadItem> items) => [
-  for (final item in items)
-    if (item.status == DownloadStatus.queued ||
-        item.status == DownloadStatus.downloading ||
-        item.status == DownloadStatus.finalizing)
-      item,
-];
-
-/// Overall progress of [active]: waiting items count as not started.
-double desktopDownloadsProgress(List<DownloadItem> active) {
-  if (active.isEmpty) return 0;
+/// How many of [items] are active and their overall progress: waiting items
+/// count as not started. One pass, so a progress sample allocates nothing.
+({int count, double progress}) desktopDownloadsSummary(
+  List<DownloadItem> items,
+) {
+  var count = 0;
   var total = 0.0;
-  for (final item in active) {
+  for (final item in items) {
+    final status = item.status;
+    if (status != DownloadStatus.queued &&
+        status != DownloadStatus.downloading &&
+        status != DownloadStatus.finalizing) {
+      continue;
+    }
+    count++;
+    total += status == DownloadStatus.finalizing
+        ? 1
+        : status == DownloadStatus.downloading
+        ? item.progress.clamp(0.0, 1.0)
+        : 0;
+  }
+  return (count: count, progress: count == 0 ? 0 : total / count);
+}
+
+/// Waiting items count toward the total but contribute no progress. Fractional
+/// progress ticks do not trigger redundant rebuilds.
+({int count, int progressPercent}) _desktopDownloadsRing(
+  DownloadQueueLookup lookup,
+) {
+  final count = lookup.queuedCount;
+  if (count == 0) return (count: 0, progressPercent: 0);
+  // Duplicate request IDs use the same ID resolution as the popover rows.
+  final items = lookup.indexByItemId.length == lookup.itemIds.length
+      ? lookup.inFlightItems
+      : lookup.activeItemIds.map((id) => lookup.byItemId[id]!);
+  var total = 0.0;
+  for (final item in items) {
     total += item.status == DownloadStatus.finalizing
         ? 1
         : item.status == DownloadStatus.downloading
         ? item.progress.clamp(0.0, 1.0)
         : 0;
   }
-  return total / active.length;
+  return (
+    count: count,
+    progressPercent: ((total / count) * 100).round().clamp(0, 100),
+  );
+}
+
+/// Opens the full download queue.
+void showDesktopDownloads() {
+  // Mornye lists downloads on their own sidebar page; Library would reopen
+  // whichever page it showed last, such as Songs.
+  if (!ShellNavigationService.requestLibraryLink('downloads')) {
+    ShellNavigationService.requestTab(ShellTab.library);
+  }
 }
 
 /// The desktop toolbar button for downloads: a ring shows overall progress
@@ -48,16 +85,21 @@ class DesktopDownloadsButton extends ConsumerStatefulWidget {
 class _DesktopDownloadsButtonState
     extends ConsumerState<DesktopDownloadsButton> {
   final _menu = MenuController();
+  // The toolbar ring changes with every progress sample. Keep the open panel
+  // mounted with the same widget so those samples do not rebuild its list.
+  late final _popover = DesktopDownloadsPopover(onShowAll: _showAll);
 
   void _toggle() => _menu.isOpen ? _menu.close() : _menu.open();
 
+  void _showAll() {
+    _menu.close();
+    showDesktopDownloads();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final spotiflac = context.isSpotiFLAC;
+    final mornye = context.isMornye;
     final colorScheme = Theme.of(context).colorScheme;
-    final active = activeDesktopDownloads(
-      ref.watch(downloadQueueProvider.select((state) => state.items)),
-    );
     final label = context.l10n.libraryDownloads;
     return MenuAnchor(
       controller: _menu,
@@ -65,68 +107,74 @@ class _DesktopDownloadsButtonState
       style: MenuStyle(
         padding: const WidgetStatePropertyAll(EdgeInsets.zero),
         backgroundColor: WidgetStatePropertyAll(
-          spotiflac
-              ? colorScheme.surfaceContainerHigh
-              : colorScheme.surfaceContainer,
+          mornye ? Colors.transparent : colorScheme.surfaceContainer,
         ),
+        elevation: mornye ? const WidgetStatePropertyAll(0) : null,
+        shadowColor: mornye
+            ? const WidgetStatePropertyAll(Colors.transparent)
+            : null,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(spotiflac ? 14 : 16),
+            borderRadius: BorderRadius.circular(mornye ? 14 : 16),
           ),
         ),
       ),
       menuChildren: [
-        DesktopDownloadsPopover(
-          onShowAll: () {
-            _menu.close();
-            // SpotiFLAC lists downloads on their own sidebar page; Library
-            // would reopen whichever page it showed last, such as Songs.
-            if (!ShellNavigationService.requestLibraryLink('downloads')) {
-              ShellNavigationService.requestTab(ShellTab.library);
-            }
-          },
-        ),
+        if (mornye)
+          MornyeGlassPanel.overlay(radius: 14, child: _popover)
+        else
+          _popover,
       ],
-      child: Semantics(
-        value: active.isEmpty ? null : '${active.length}',
-        child: AppIconButton(
-          key: const ValueKey('desktop-downloads-button'),
-          tooltip: label,
-          color: spotiflac ? colorScheme.onSurface : null,
-          onPressed: _toggle,
-          // SpotiFLAC sizes it with the other glyphs in the player capsule.
-          icon: SizedBox.square(
-            dimension: spotiflac ? 20 : 24,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                if (active.isNotEmpty)
-                  Positioned.fill(
-                    child: AppProgressIndicator.circular(
-                      key: const ValueKey('desktop-downloads-progress'),
-                      wavy: false,
-                      value: desktopDownloadsProgress(active),
-                      strokeWidth: spotiflac ? 2 : 2.5,
-                      strokeCap: StrokeCap.round,
+      child: Consumer(
+        builder: (context, ref, _) {
+          // Scope progress updates to the button so MenuAnchor and its glass
+          // popover wrapper stay untouched during downloads.
+          final (:count, :progressPercent) = ref.watch(
+            downloadQueueLookupProvider.select(_desktopDownloadsRing),
+          );
+          final idle = count == 0;
+          return Semantics(
+            value: idle ? null : '$count',
+            child: AppIconButton(
+              key: const ValueKey('desktop-downloads-button'),
+              tooltip: label,
+              color: mornye ? colorScheme.onSurface : null,
+              onPressed: _toggle,
+              // Mornye sizes it with the other glyphs in the player capsule.
+              icon: SizedBox.square(
+                dimension: mornye ? 20 : 24,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (!idle)
+                      Positioned.fill(
+                        child: AppProgressIndicator.circular(
+                          key: const ValueKey('desktop-downloads-progress'),
+                          wavy: false,
+                          value: progressPercent / 100.0,
+                          strokeWidth: mornye ? 2 : 2.5,
+                          strokeCap: StrokeCap.round,
+                        ),
+                      ),
+                    AppIcon(
+                      mornye
+                          ? (idle
+                                ? CupertinoIcons.arrow_down_circle
+                                : CupertinoIcons.arrow_down)
+                          : Icons.download_rounded,
+                      size: switch ((mornye, idle)) {
+                        (true, true) => 18,
+                        (true, false) => 11,
+                        (false, true) => 24,
+                        (false, false) => 14,
+                      },
                     ),
-                  ),
-                AppIcon(
-                  spotiflac
-                      ? (active.isEmpty
-                            ? CupertinoIcons.arrow_down_circle
-                            : CupertinoIcons.arrow_down)
-                      : Icons.download_rounded,
-                  size: switch ((spotiflac, active.isEmpty)) {
-                    (true, true) => 18,
-                    (true, false) => 11,
-                    (false, true) => 24,
-                    (false, false) => 14,
-                  },
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -146,9 +194,13 @@ class DesktopDownloadsPopover extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final active = activeDesktopDownloads(
-      ref.watch(downloadQueueProvider.select((state) => state.items)),
+    final activeIds = ref.watch(
+      downloadQueueLookupProvider.select((lookup) => lookup.activeItemIds),
     );
+    final failedCount = ref.watch(
+      downloadQueueLookupProvider.select((lookup) => lookup.failedCount),
+    );
+    final rowCount = activeIds.length.clamp(0, _maxRows);
     return SizedBox(
       key: const ValueKey('desktop-downloads-popover'),
       width: width,
@@ -168,7 +220,7 @@ class DesktopDownloadsPopover extends ConsumerWidget {
               ),
             ),
           ),
-          if (active.isEmpty)
+          if (activeIds.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: Text(
@@ -179,19 +231,31 @@ class DesktopDownloadsPopover extends ConsumerWidget {
               ),
             )
           else
-            // Menus measure their intrinsic size, which a lazy list cannot
-            // report; a long queue is better read in Library anyway.
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 360),
-              child: SingleChildScrollView(
-                // The menu panel already owns the primary controller.
+            // Explicit bounds satisfy the menu's intrinsic measurement
+            // without asking the lazy viewport to measure every queue row.
+            SizedBox(
+              height: (rowCount * _DownloadRow.height).clamp(0.0, 360.0),
+              child: ListView.builder(
+                key: const ValueKey('desktop-downloads-list'),
                 primary: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final item in active.take(_maxRows))
-                      _DownloadRow(key: ValueKey(item.id), item: item),
-                  ],
+                padding: EdgeInsets.zero,
+                itemExtent: _DownloadRow.height,
+                itemCount: rowCount,
+                itemBuilder: (context, index) => _DownloadRow(
+                  key: ValueKey(activeIds[index]),
+                  itemId: activeIds[index],
+                ),
+              ),
+            ),
+          // Failed downloads are not listed here; Show all has them.
+          if (failedCount > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Text(
+                key: const ValueKey('desktop-downloads-failed'),
+                l10n.queueFailedCount(failedCount),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
               ),
             ),
@@ -199,8 +263,9 @@ class DesktopDownloadsPopover extends ConsumerWidget {
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
             child: Align(
               alignment: AlignmentDirectional.centerEnd,
-              child: TextButton(
+              child: ExpressiveButton(
                 key: const ValueKey('desktop-downloads-show-all'),
+                text: true,
                 onPressed: onShowAll,
                 child: Text(l10n.desktopDownloadsShowAll),
               ),
@@ -213,18 +278,22 @@ class DesktopDownloadsPopover extends ConsumerWidget {
 }
 
 class _DownloadRow extends ConsumerWidget {
-  const _DownloadRow({super.key, required this.item});
+  const _DownloadRow({super.key, required this.itemId});
 
-  static const double _rowHeight = 64;
+  static const double height = 64;
 
-  final DownloadItem item;
+  final String itemId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final item = ref.watch(
+      downloadQueueLookupProvider.select((lookup) => lookup.byItemId[itemId]),
+    );
+    if (item == null) return const SizedBox(height: height);
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final spotiflac = context.isSpotiFLAC;
+    final mornye = context.isMornye;
     final progress = item.progress.clamp(0.0, 1.0);
     final status = switch (item.status) {
       DownloadStatus.queued => l10n.desktopDownloadsQueued,
@@ -238,12 +307,12 @@ class _DownloadRow extends ConsumerWidget {
     // A fixed height answers the menu's intrinsic measurement without
     // laying out the artwork and progress bar speculatively.
     return Container(
-      height: _rowHeight,
+      height: height,
       padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 4, 0),
       child: Row(
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(spotiflac ? 6 : 8),
+            borderRadius: BorderRadius.circular(mornye ? 6 : 8),
             child: SizedBox.square(
               dimension: 40,
               child: PlayerArtwork(
@@ -296,7 +365,7 @@ class _DownloadRow extends ConsumerWidget {
             tooltip: l10n.desktopDownloadsCancel,
             color: colorScheme.onSurfaceVariant,
             icon: AppIcon(
-              spotiflac ? CupertinoIcons.xmark_circle_fill : Icons.close,
+              mornye ? CupertinoIcons.xmark_circle_fill : Icons.close,
               size: 20,
             ),
             onPressed: () =>

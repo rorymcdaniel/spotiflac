@@ -1,20 +1,18 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/controllers/queue_library_refresh_policy.dart';
-import 'package:spotiflac/services/library_database.dart'
-    show QueueLibraryCounts;
+import 'package:mornye/controllers/queue_library_refresh_policy.dart';
+import 'package:mornye/services/library_database.dart' show QueueLibraryCounts;
 
-/// A paged Library query as seen by [QueueLibraryPager].
-abstract interface class QueueLibraryPageKey<K> {
+typedef QueueLibraryPageScope = ({String filterMode, Object filters});
+
+abstract interface class QueueLibraryPageKey {
   int get offset;
-  int get limit;
 
-  /// Whether [other] lists the same filtered and sorted Library rows, ignoring
-  /// the page offset and cursor.
-  bool hasSamePageScope(K other);
+  /// The filters, sort and page size that define one list. The cursor
+  /// may change during a refresh without moving the page to another list.
+  QueueLibraryPageScope get pageScope;
 }
 
-/// A loaded Library page as seen by [QueueLibraryPager].
 abstract interface class QueueLibraryPageContent {
   bool get isEmpty;
 }
@@ -26,7 +24,7 @@ abstract interface class QueueLibraryPageContent {
 /// passes its `setState` and `mounted` checks to the methods that rebuild.
 class QueueLibraryPager<
   C,
-  R extends QueueLibraryPageKey<R>,
+  R extends QueueLibraryPageKey,
   P extends QueueLibraryPageContent
 > {
   QueueLibraryPager({
@@ -41,7 +39,10 @@ class QueueLibraryPager<
   bool _pageLoadScheduled = false;
 
   final Map<C, QueueLibraryCounts> _countsCache = {};
-  final Map<R, P> _pageDataCache = {};
+  final Map<QueueLibraryPageScope, Map<int, P>> _pageDataCache = {};
+
+  /// Keep only the latest combined list for each recently viewed scope.
+  final Map<QueueLibraryPageScope, ({int offset, P data})> _combined = {};
   DateTime? _lastBlankRepairAt;
 
   int pageOffsetFor(String filterMode) => _pageOffsetByFilter[filterMode] ?? 0;
@@ -53,6 +54,59 @@ class QueueLibraryPager<
   void resetPaging() {
     resetOffsets();
     _pageDataCache.clear();
+    _combined.clear();
+  }
+
+  /// The last page offset of every filter mode loaded past its first page.
+  Map<String, int> get pagedOffsets => {
+    for (final entry in _pageOffsetByFilter.entries)
+      if (entry.value > 0) entry.key: entry.value,
+  };
+
+  /// Reads the entire filtered list for a batch action. Only publish pages
+  /// once the read finishes and the user is still selecting in this list.
+  Future<P?> loadAllForSelection({
+    required String filterMode,
+    required R Function(int offset, P? previous) requestAt,
+    required Future<P> Function(R request) readPage,
+    required bool Function(P page) isLastPage,
+    required bool Function() isCurrent,
+  }) async {
+    final pages = <(R, P)>[];
+    P? previous;
+    for (var offset = 0; ; offset += pageSize) {
+      final request = requestAt(offset, previous);
+      final page = await readPage(request);
+      if (!isCurrent()) return null;
+      if (page.isEmpty && offset > 0) break;
+      pages.add((request, page));
+      if (page.isEmpty || isLastPage(page)) break;
+      previous = page;
+    }
+    replaceLoadedPages(filterMode, pages);
+    final last = pages.last.$1;
+    _pageOffsetByFilter[filterMode] = last.offset;
+    _trimPageDataCache(last.pageScope);
+    return _combinedPage(last.pageScope, last.offset);
+  }
+
+  /// Swaps a fresh read of [filterMode]'s loaded pages in, first page first.
+  /// A page past the first that came back empty ends the list before it.
+  void replaceLoadedPages(String filterMode, List<(R, P)> pages) {
+    for (final (request, page) in pages) {
+      final scope = request.pageScope;
+      if (page.isEmpty) {
+        _pageDataCache[scope]?.removeWhere(
+          (offset, _) => offset >= request.offset,
+        );
+        _combined.remove(scope);
+        _pageOffsetByFilter[filterMode] = request.offset > 0
+            ? request.offset - pageSize
+            : 0;
+        break;
+      }
+      _storePage(scope, request.offset, page);
+    }
   }
 
   void _loadMore({
@@ -107,54 +161,61 @@ class QueueLibraryPager<
     R request, {
     P Function()? nonEmptyFallback,
   }) {
-    void storePage(P data) {
-      final cached = cachedPageAt(request, request.offset);
-      if (shouldRetainQueueLibraryPageSnapshot(
-        currentIsEmpty: data.isEmpty,
-        cachedHasContent: cached != null && !cached.isEmpty,
-        activeDownloadFallbackAvailable: nonEmptyFallback != null,
-      )) {
-        return;
+    final scope = request.pageScope;
+    final data =
+        value?.asData?.value ?? value?.whenOrNull(data: (page) => page);
+    if (data != null) {
+      final cached = _pageDataCache[scope]?[request.offset];
+      if (!identical(cached, data) &&
+          !shouldRetainQueueLibraryPageSnapshot(
+            currentIsEmpty: data.isEmpty,
+            cachedHasContent: cached != null && !cached.isEmpty,
+            activeDownloadFallbackAvailable: nonEmptyFallback != null,
+          )) {
+        _storePage(scope, request.offset, data);
       }
-      final staleRequests = _pageDataCache.keys
-          .where(
-            (cachedRequest) =>
-                cachedRequest.offset == request.offset &&
-                cachedRequest != request &&
-                cachedRequest.hasSamePageScope(request),
-          )
-          .toList(growable: false);
-      for (final staleRequest in staleRequests) {
-        _pageDataCache.remove(staleRequest);
-      }
-      _pageDataCache[request] = data;
-      _trimPageDataCache(protectedRequest: request);
+      // Refreshing several lists must not let an inactive list evict the
+      // one on screen. Only the active list gets a live provider value.
+      _trimPageDataCache(scope);
     }
 
-    if (value != null) {
-      final liveData = value.asData?.value;
-      if (liveData != null) {
-        storePage(liveData);
-      }
-      value.whenOrNull(data: storePage);
-    }
-
-    final pages = <P>[];
-    for (var offset = 0; offset <= request.offset; offset += pageSize) {
-      final page = cachedPageAt(request, offset);
-      if (page != null) pages.add(page);
-    }
-
-    final combined = _combinePages(pages);
+    final combined = _combinedPage(scope, request.offset);
     if (combined.isEmpty && nonEmptyFallback != null) {
       return nonEmptyFallback();
     }
     return combined;
   }
 
+  void _storePage(QueueLibraryPageScope scope, int offset, P data) {
+    final pages = _pageDataCache[scope] ??= {};
+    if (identical(pages[offset], data)) return;
+    pages[offset] = data;
+    _combined.remove(scope);
+  }
+
+  /// An unchanged list needs no walk over the loaded pages on rebuild.
+  P _combinedPage(QueueLibraryPageScope scope, int offset) {
+    final cached = _combined[scope];
+    final pages = _pageDataCache[scope];
+    if (cached != null) {
+      if (cached.offset == offset) return cached.data;
+      // Scrolling requests the next page before its first result arrives.
+      if (cached.offset + pageSize == offset && pages?[offset] == null) {
+        return cached.data;
+      }
+    }
+    final combined = _combinePages([
+      for (var i = 0; i <= offset; i += pageSize) ?pages?[i],
+    ]);
+    _combined[scope] = (offset: offset, data: combined);
+    if (_combined.length > 4) _combined.remove(_combined.keys.first);
+    return combined;
+  }
+
   void _invalidateDataCaches() {
     _countsCache.clear();
     _pageDataCache.clear();
+    _combined.clear();
   }
 
   /// Clears the snapshots and runs [repair] after the frame when the queue
@@ -193,30 +254,28 @@ class QueueLibraryPager<
     }
   }
 
-  bool _isProtectedPage(R request, R protectedRequest) {
-    return request.hasSamePageScope(protectedRequest) &&
-        request.limit == protectedRequest.limit &&
-        request.offset <= protectedRequest.offset;
-  }
+  P? cachedPageAt(R request, int offset) =>
+      _pageDataCache[request.pageScope]?[offset];
 
-  P? cachedPageAt(R request, int offset) {
-    for (final entry in _pageDataCache.entries) {
-      if (entry.key.offset == offset && entry.key.hasSamePageScope(request)) {
-        return entry.value;
-      }
-    }
-    return null;
-  }
-
-  void _trimPageDataCache({required R protectedRequest}) {
+  void _trimPageDataCache(QueueLibraryPageScope active) {
     const maxPageEntries = 96;
-    while (_pageDataCache.length > maxPageEntries) {
-      final removableKey = _pageDataCache.keys
-          .where((request) => !_isProtectedPage(request, protectedRequest))
-          .firstOrNull;
-      if (removableKey == null) break;
-      _pageDataCache.remove(removableKey);
+    if (_pageDataCache.length < 2) return;
+    var count = 0;
+    for (final pages in _pageDataCache.values) {
+      count += pages.length;
     }
+    if (count <= maxPageEntries) return;
+    // Evict complete lists. Keeping an offset after losing its first page
+    // would show a list starting halfway through when switching back.
+    _pageDataCache.removeWhere((scope, pages) {
+      if (count <= maxPageEntries || scope == active) return false;
+      count -= pages.length;
+      _combined.remove(scope);
+      if (scope.filterMode != active.filterMode) {
+        _pageOffsetByFilter.remove(scope.filterMode);
+      }
+      return true;
+    });
   }
 
   bool handleScrollNotification({

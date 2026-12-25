@@ -1,17 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/settings/files_settings_page.dart';
-import 'package:spotiflac/screens/setup_screen.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/settings/files_settings_page.dart';
+import 'package:mornye/screens/setup_screen.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/settings_group.dart' show SettingsChoiceMark;
+
+import 'support/app_icon_finder.dart';
+import 'support/pump_frames.dart';
 
 class _SetupSettings extends SettingsNotifier {
   @override
@@ -23,7 +29,7 @@ class _SetupSettings extends SettingsNotifier {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const backend = MethodChannel('com.spotiflac.app/backend');
+  const backend = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Completer<Map<String, String>?> picker;
@@ -47,7 +53,7 @@ void main() {
 
   Future<ProviderContainer> openPicker(
     WidgetTester tester, {
-    bool spotiflac = false,
+    bool mornye = false,
   }) async {
     picker = Completer<Map<String, String>?>();
     tester.view.physicalSize = const Size(820, 1180);
@@ -65,9 +71,7 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.light)
-              : ThemeData(),
+          theme: mornye ? MornyeTheme.build(Brightness.light) : ThemeData(),
           locale: const Locale('en'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -87,11 +91,11 @@ void main() {
     return container;
   }
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     testWidgets(
-      'picker failure stays visible after the sheet closes ($spotiflac)',
+      'picker failure stays visible after the sheet closes ($mornye)',
       (tester) async {
-        final container = await openPicker(tester, spotiflac: spotiflac);
+        final container = await openPicker(tester, mornye: mornye);
         picker.completeError(
           PlatformException(code: 'BOOKMARK_FAILED', message: 'Access denied'),
         );
@@ -108,6 +112,70 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+  }
+
+  for (final mornye in [false, true]) {
+    testWidgets('the location sheet marks the folder in use ($mornye)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(820, 1180);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<void> open(AppSettings settings) async {
+        final container = ProviderContainer(
+          overrides: [initialSettingsProvider.overrideWithValue(settings)],
+        );
+        addTearDown(container.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: mornye ? MornyeTheme.build(Brightness.light) : ThemeData(),
+              locale: const Locale('en'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: const FilesSettingsPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Download Directory'));
+        await tester.pumpAndSettle();
+      }
+
+      Finder checkIn(String title) => find.descendant(
+        of: find.ancestor(
+          of: find.text(title),
+          matching: find.byType(AppSheetOption),
+        ),
+        matching: mornye
+            ? find.byIcon(mornyeIconFor(Icons.check))
+            // Material keeps a faded mark on every row; only the chosen
+            // one shows.
+            : find.descendant(
+                of: find.byWidgetPredicate(
+                  (widget) => widget is SettingsChoiceMark && widget.selected,
+                ),
+                matching: findAppIcon(Icons.check),
+              ),
+      );
+
+      await open(
+        const AppSettings(
+          downloadDirectory: '/picked/Music',
+          downloadDirectoryBookmark: 'native-access-bookmark',
+        ),
+      );
+      expect(checkIn('Choose from Files'), findsOneWidget);
+      expect(checkIn('App Documents Folder'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await open(const AppSettings());
+      expect(checkIn('App Documents Folder'), findsOneWidget);
+      expect(checkIn('Choose from Files'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
   testWidgets('a granted folder is saved even with a cloud-shaped path', (
@@ -164,11 +232,10 @@ void main() {
     expect(find.text('Select Folder'), findsOneWidget);
     await tester.tap(find.text('Select Folder'));
     // Setup keeps its loading indicator active while the options sheet is open.
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
+    await pumpFrames(tester);
     await tester.tap(find.text('Choose from Files'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pumpAndSettle();
+    // The indicator turns until the picker answers, so this never settles.
+    await pumpFrames(tester);
     expect(pickerCalls, 1);
     const path =
         '/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Music';

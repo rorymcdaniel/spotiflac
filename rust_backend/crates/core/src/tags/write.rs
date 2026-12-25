@@ -10,7 +10,7 @@ mod riff;
 
 pub(super) use id3::cover as embedded_cover;
 
-use super::{CheckedReader, bytes, exact, pair, seek};
+use super::{CheckedReader, MAX_TAG_BYTES, bytes, exact, pair, seek};
 use crate::matching::uppercase;
 use artists::{
     artist_mode_fields, primary_artist, primary_artist_mode, split_artists, tag_separator,
@@ -21,7 +21,6 @@ use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::LazyLock;
 
 type Fields = BTreeMap<String, String>;
-const MAX_TAG_BYTES: usize = 64 * 1024 * 1024;
 
 fn clears_replay_gain(fields: &Fields) -> bool {
     [
@@ -147,6 +146,50 @@ pub fn embed_flac_metadata(
     cover: Option<&[u8]>,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    embed_flac(
+        source,
+        output,
+        fields,
+        FlacEmbed::Enrich(artist_tag_mode),
+        cover,
+        check,
+    )
+}
+
+/// New downloads can explicitly clear provider tags. Re-enrichment of an
+/// existing file must preserve its values when a lookup returns empty text.
+pub fn embed_flac_download(
+    source: &mut (impl Read + Seek),
+    output: &mut impl Write,
+    fields: &Fields,
+    artist_tag_mode: &str,
+    cover: Option<&[u8]>,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    embed_flac(
+        source,
+        output,
+        fields,
+        FlacEmbed::Download(artist_tag_mode),
+        cover,
+        check,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum FlacEmbed<'a> {
+    Enrich(&'a str),
+    Download(&'a str),
+}
+
+fn embed_flac(
+    source: &mut (impl Read + Seek),
+    output: &mut impl Write,
+    fields: &Fields,
+    mode: FlacEmbed<'_>,
+    cover: Option<&[u8]>,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     check()?;
     validate_fields(fields)?;
     let mut source = BufReader::new(CheckedReader {
@@ -158,7 +201,7 @@ pub fn embed_flac_metadata(
         &mut source,
         fields,
         cover.filter(|data| !data.is_empty()),
-        Some(artist_tag_mode),
+        Some(mode),
         check,
     )?;
     write_sections(&mut source, output, vec![section], check)
@@ -305,7 +348,7 @@ fn flac_header(
     source: &mut (impl Read + Seek),
     fields: &Fields,
     cover: Option<&[u8]>,
-    embed_mode: Option<&str>,
+    embed_mode: Option<FlacEmbed<'_>>,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<Section, String> {
     let start = super::containers::flac_start(source)?;
@@ -345,9 +388,28 @@ fn flac_header(
     let (vendor, mut comments) = if let Some(index) = index {
         parse_comments(&blocks[index].1)?
     } else {
-        (b"SpotiFLAC".to_vec(), Vec::new())
+        (b"Mornye".to_vec(), Vec::new())
     };
-    if let Some(mode) = embed_mode {
+    if let Some(embedding) = embed_mode {
+        if matches!(embedding, FlacEmbed::Download(_)) {
+            for (key, aliases) in [
+                ("COMMENT", &["DESCRIPTION"][..]),
+                ("GENRE", &[][..]),
+                ("COMPOSER", &[][..]),
+                ("ORGANIZATION", &["LABEL", "PUBLISHER"][..]),
+                ("COPYRIGHT", &[][..]),
+                ("ISRC", &[][..]),
+                ("BARCODE", &["UPC"][..]),
+            ] {
+                if fields.get(key).is_some_and(String::is_empty) {
+                    set_comment(&mut comments, key, "");
+                    for alias in aliases {
+                        set_comment(&mut comments, alias, "");
+                    }
+                }
+            }
+        }
+        let (FlacEmbed::Enrich(mode) | FlacEmbed::Download(mode)) = embedding;
         for (key, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
             if key.ends_with("_separator") {
                 continue;
@@ -366,6 +428,15 @@ fn flac_header(
                     set_comment(&mut comments, key, "");
                     for value in values.iter().filter(|value| !value.trim().is_empty()) {
                         comments.push(format!("{key}={value}").into_bytes());
+                    }
+                }
+            } else if matches!(key.as_str(), "TRACKNUMBER" | "DISCNUMBER") && pair(value).0 > 0 {
+                // A total the fields leave out keeps the file's own.
+                let (number, total) = pair(value);
+                set_comment(&mut comments, key, &number.to_string());
+                if total > 0 {
+                    for total_key in vorbis_total_keys(key) {
+                        set_comment(&mut comments, total_key, &total.to_string());
                     }
                 }
             } else {
@@ -492,6 +563,15 @@ fn get_comment(comments: &[Vec<u8>], key: &str) -> String {
 }
 
 fn edit_comments(comments: &mut Vec<Vec<u8>>, fields: &Fields) {
+    // Drop FFmpeg's alias when replacing a legacy comment. Keep a distinct
+    // description if the file already carries both tags.
+    if let Some(value) = fields.get("comment") {
+        let previous = get_comment(comments, "COMMENT");
+        let description = get_comment(comments, "DESCRIPTION");
+        if previous.trim().is_empty() || previous == description || *value == description {
+            set_comment(comments, "DESCRIPTION", "");
+        }
+    }
     for (field, key) in [
         ("title", "TITLE"),
         ("album", "ALBUM"),
@@ -559,7 +639,24 @@ fn edit_comments(comments: &mut Vec<Vec<u8>>, fields: &Fields) {
             if current == (0, 0) {
                 current = pair(&get_comment(comments, alias));
             }
-            set_comment(comments, key, &edit_index(current, fields, field, total));
+            let total_keys = vorbis_total_keys(key);
+            if current.1 <= 0 {
+                current.1 = total_keys
+                    .iter()
+                    .map(|total| pair(&get_comment(comments, total)).0)
+                    .find(|total| *total > 0)
+                    .unwrap_or(0);
+            }
+            let (number, count) = edit_pair(current, fields, field, total);
+            let count = if number > 0 {
+                positive_text(count)
+            } else {
+                String::new()
+            };
+            set_comment(comments, key, &positive_text(number));
+            for total_key in total_keys {
+                set_comment(comments, total_key, &count);
+            }
             set_comment(comments, alias, "");
         }
     }
@@ -570,24 +667,45 @@ fn edit_comments(comments: &mut Vec<Vec<u8>>, fields: &Fields) {
     }
 }
 
-fn edit_index(
+fn edit_index(current: (i64, i64), fields: &Fields, key: &str, total_key: &str) -> String {
+    match edit_pair(current, fields, key, total_key) {
+        (number, _) if number <= 0 => String::new(),
+        (number, total) if total > 0 => format!("{number}/{total}"),
+        (number, _) => number.to_string(),
+    }
+}
+
+fn edit_pair(
     (mut number, mut total): (i64, i64),
     fields: &Fields,
     key: &str,
     total_key: &str,
-) -> String {
+) -> (i64, i64) {
     if let Some(value) = fields.get(key) {
         number = value.trim().parse::<i64>().unwrap_or(0);
     }
     if let Some(value) = fields.get(total_key) {
         total = value.trim().parse::<i64>().unwrap_or(0);
     }
-    if number <= 0 {
-        String::new()
-    } else if total > 0 {
-        format!("{number}/{total}")
+    (number, total)
+}
+
+/// Vorbis comments keep a total in fields of its own, `TRACKNUMBER=6` with
+/// `TRACKTOTAL=6` and `TOTALTRACKS=6`, which players and tag editors read;
+/// a combined `6/6` leaves their total empty. ID3, APE and RIFF keep `6/6`.
+fn vorbis_total_keys(key: &str) -> [&'static str; 2] {
+    if key == "DISCNUMBER" {
+        ["DISCTOTAL", "TOTALDISCS"]
     } else {
-        number.to_string()
+        ["TRACKTOTAL", "TOTALTRACKS"]
+    }
+}
+
+fn positive_text(value: i64) -> String {
+    if value > 0 {
+        value.to_string()
+    } else {
+        String::new()
     }
 }
 

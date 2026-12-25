@@ -6,31 +6,39 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     final hasDisplaySource =
         (hasDisplayLyrics || _isInstrumental) &&
         _lyricsSource?.trim().isNotEmpty == true;
+    if (desktopInfoLayout(context)) {
+      return _buildDesktopLyricsSection(
+        context,
+        colorScheme,
+        hasDisplayLyrics: hasDisplayLyrics,
+        hasDisplaySource: hasDisplaySource,
+      );
+    }
+    if (materialPhoneLayout(context)) {
+      return _buildPhoneLyricsSection(
+        context,
+        colorScheme,
+        hasDisplayLyrics: hasDisplayLyrics,
+        hasDisplaySource: hasDisplaySource,
+      );
+    }
     return _metadataSectionSurface(
       context,
       colorScheme,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(_trackMetadataSectionPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    context.l10n.trackLyrics,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
+                  child: _buildSectionTitle(context, context.l10n.trackLyrics),
                 ),
                 if (hasDisplayLyrics)
                   AppIconButton(
                     icon: Icon(
-                      context.isSpotiFLAC
-                          ? CupertinoIcons.doc_on_doc
-                          : Icons.copy,
+                      context.isMornye ? CupertinoIcons.doc_on_doc : Icons.copy,
                       size: 20,
                     ),
                     onPressed: () => _copyToClipboard(context, _lyrics!),
@@ -77,7 +85,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                     ),
                     ExpressiveButton(
                       text: true,
-                      onPressed: _fetchOnlineLyrics,
+                      onPressed: _fetchLyrics,
                       child: Text(context.l10n.dialogRetry),
                     ),
                   ],
@@ -136,7 +144,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                       ),
                     ),
                   ),
-                  if (!_lyricsEmbedded && _fileExists && !_isNetworkItem) ...[
+                  if (!_lyricsEmbedded && _canEditMetadataFile) ...[
                     const SizedBox(height: 16),
                     Center(
                       child: ExpressiveButton(
@@ -182,7 +190,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
                   Center(
                     child: ExpressiveButton(
                       tonal: true,
-                      onPressed: _fetchOnlineLyrics,
+                      onPressed: _fetchLyrics,
                       icon: const Icon(Icons.cloud_download_outlined),
                       child: Text(context.l10n.trackFetchOnlineLyrics),
                     ),
@@ -193,7 +201,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
               Center(
                 child: ExpressiveButton(
                   tonal: true,
-                  onPressed: _fetchLyrics,
+                  onPressed: () => _fetchLyrics(checkEmbedded: true),
                   icon: const Icon(Icons.download),
                   child: Text(context.l10n.trackLoadLyrics),
                 ),
@@ -201,6 +209,204 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           ],
         ),
       ),
+    );
+  }
+
+  /// The lyrics on a Material phone: the text in a box of its own, its
+  /// actions and states as rows of the same group.
+  Widget _buildPhoneLyricsSection(
+    BuildContext context,
+    ColorScheme colorScheme, {
+    required bool hasDisplayLyrics,
+    required bool hasDisplaySource,
+  }) {
+    final l10n = context.l10n;
+    final tokens = context.tokens;
+    final textTheme = Theme.of(context).textTheme;
+    final rowPadding = EdgeInsets.symmetric(
+      horizontal: tokens.rowPaddingH,
+      vertical: tokens.rowPaddingV,
+    );
+    final rows = <Widget>[
+      if (_lyricsLoading)
+        Padding(
+          padding: rowPadding,
+          child: const Center(child: AppLoadingIndicator()),
+        )
+      else if (_lyricsError != null)
+        SettingsItem(
+          icon: Icons.error_outline,
+          iconColor: colorScheme.error,
+          title: _lyricsError!,
+          trailing: ExpressiveButton(
+            text: true,
+            onPressed: _fetchLyrics,
+            child: Text(l10n.dialogRetry),
+          ),
+        )
+      else if (_isInstrumental)
+        SettingsItem(
+          icon: Icons.music_note,
+          title: l10n.trackInstrumental,
+          subtitle: hasDisplaySource
+              ? l10n.trackLyricsSource(_lyricsSource!)
+              : null,
+        )
+      else if (hasDisplayLyrics) ...[
+        Padding(
+          padding: rowPadding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: tokens.gapMd,
+            children: [
+              if (hasDisplaySource)
+                Text(
+                  l10n.trackLyricsSource(_lyricsSource!),
+                  style: textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              // The fade at the cut and the scrollbar show that it scrolls.
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 300),
+                child: ScrollEdgeFade(
+                  size: 48,
+                  fadeContent: true,
+                  child: Scrollbar(
+                    controller: _lyricsScrollController,
+                    child: SingleChildScrollView(
+                      controller: _lyricsScrollController,
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          _lyrics!,
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurface,
+                            height: 1.6,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SettingsItem(
+          icon: Icons.copy,
+          title: l10n.trackCopyLyrics,
+          showChevron: false,
+          onTap: () => _copyToClipboard(context, _lyrics!),
+        ),
+        if (!_lyricsEmbedded && _canEditMetadataFile)
+          SettingsDimmed(
+            enabled: !_isEmbedding,
+            child: SettingsItem(
+              icon: Icons.save_alt,
+              title: l10n.trackEmbedLyrics,
+              showChevron: false,
+              trailing: _isEmbedding
+                  ? const AppLoadingIndicator(size: 18, strokeWidth: 2)
+                  : null,
+              onTap: _isEmbedding ? null : _embedLyrics,
+            ),
+          ),
+      ] else if (_embeddedLyricsChecked && _fileExists)
+        SettingsItem(
+          icon: Icons.cloud_download_outlined,
+          title: l10n.trackFetchOnlineLyrics,
+          subtitle: l10n.trackLyricsNotInFile,
+          showChevron: false,
+          onTap: _fetchLyrics,
+        )
+      else
+        SettingsItem(
+          icon: Icons.download,
+          title: l10n.trackLoadLyrics,
+          showChevron: false,
+          onTap: () => _fetchLyrics(checkEmbedded: true),
+        ),
+    ];
+    return _phoneSection(title: l10n.trackLyrics, rows: rows);
+  }
+
+  /// The lyrics group of the desktop info layout: the same states and
+  /// actions as the card, as gray lines and push buttons on the window.
+  Widget _buildDesktopLyricsSection(
+    BuildContext context,
+    ColorScheme colorScheme, {
+    required bool hasDisplayLyrics,
+    required bool hasDisplaySource,
+  }) {
+    final l10n = context.l10n;
+    final note = desktopInfoNoteStyle(context);
+    final body = desktopInfoValueStyle(context);
+    Widget button(String title, VoidCallback? onPressed) => Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SettingsFormPushButton(title: title, onPressed: onPressed),
+      ),
+    );
+    return DesktopInfoSection(
+      title: l10n.trackLyrics,
+      trailing: hasDisplayLyrics
+          ? DesktopGlyphButton(
+              icon: CupertinoIcons.doc_on_doc,
+              label: l10n.trackCopyLyrics,
+              size: 22,
+              onPressed: () => _copyToClipboard(context, _lyrics!),
+            )
+          : null,
+      children: [
+        if (hasDisplaySource)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(l10n.trackLyricsSource(_lyricsSource!), style: note),
+          ),
+        if (_lyricsLoading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: AppLoadingIndicator(size: 16, strokeWidth: 2),
+            ),
+          )
+        else if (_lyricsError != null) ...[
+          Text(_lyricsError!, style: body.copyWith(color: colorScheme.error)),
+          button(l10n.dialogRetry, _fetchLyrics),
+        ] else if (_isInstrumental)
+          Text(
+            l10n.trackInstrumental,
+            style: note.copyWith(fontStyle: FontStyle.italic, fontSize: 13),
+          )
+        else if (hasDisplayLyrics) ...[
+          // The scrollbar and the fade at the cut show that the box scrolls.
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 300),
+            child: ScrollEdgeFade(
+              size: 40,
+              fadeContent: true,
+              child: Scrollbar(
+                controller: _lyricsScrollController,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _lyricsScrollController,
+                  child: Text(_lyrics!, style: body.copyWith(height: 1.6)),
+                ),
+              ),
+            ),
+          ),
+          if (!_lyricsEmbedded && _canEditMetadataFile)
+            button(l10n.trackEmbedLyrics, _isEmbedding ? null : _embedLyrics),
+        ] else if (_embeddedLyricsChecked && _fileExists) ...[
+          Text(l10n.trackLyricsNotInFile, style: note.copyWith(fontSize: 13)),
+          button(l10n.trackFetchOnlineLyrics, _fetchLyrics),
+        ] else
+          button(l10n.trackLoadLyrics, () => _fetchLyrics(checkEmbedded: true)),
+      ],
     );
   }
 
@@ -228,7 +434,21 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     final metadata = await readPlaybackFileMetadataWithRetry(
       sourcePath,
     ).timeout(const Duration(seconds: 5));
-    return {'lyrics': metadata['lyrics']?.toString() ?? '', 'source': ''};
+    final lyrics = metadata['lyrics']?.toString() ?? '';
+    if (hasUsableLyricsContent(lyrics)) return {'lyrics': lyrics, 'source': ''};
+    // An Android document's .lrc file is out of the lyrics reader's reach.
+    String? lrc;
+    try {
+      lrc = await const LyricsSidecarStore(
+        extension: lrcExtension,
+      ).read(sourcePath).timeout(const Duration(seconds: 5));
+    } catch (e) {
+      _log.d('Could not read the .lrc lyrics: $e');
+    }
+    return {
+      'lyrics': lrc != null && hasUsableLyricsContent(lrc) ? lrc : lyrics,
+      'source': '',
+    };
   }
 
   /// Check for lyrics embedded in the audio file only (no network requests).
@@ -293,9 +513,14 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     }
   }
 
-  /// Fetch lyrics from online providers. Only called by user action.
-  Future<void> _fetchOnlineLyrics() async {
+  /// Fetches lyrics from online providers. Only called by user action.
+  /// With [checkEmbedded], lyrics embedded in an existing file win; the
+  /// "Load Lyrics" button uses that.
+  Future<void> _fetchLyrics({bool checkEmbedded = false}) async {
     if (_lyricsLoading) return;
+    final sourcePath = cleanFilePath;
+    // A swipe to another song while the lyrics load drops them.
+    bool isCurrent() => mounted && sourcePath == cleanFilePath;
 
     _setState(() {
       _lyricsLoading = true;
@@ -307,84 +532,9 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     try {
       final durationMs = (duration ?? 0) * 1000;
 
-      final result = await PlatformBridge.getLyricsLRCWithSource(
-        _spotifyId ?? '',
-        trackName,
-        artistName,
-        filePath: null,
-        durationMs: durationMs,
-      ).timeout(const Duration(seconds: 20));
-
-      final lrcText = result['lyrics']?.toString() ?? '';
-      final source = result['source']?.toString() ?? '';
-      final instrumental =
-          (result['instrumental'] as bool? ?? false) ||
-          isInstrumentalLyricsMarker(lrcText);
-      final cleanLyrics = cleanLyricsForDisplay(lrcText);
-
-      if (mounted) {
-        if (instrumental) {
-          _setState(() {
-            _lyrics = null;
-            _rawLyrics = null;
-            _isInstrumental = true;
-            _lyricsSource = source.isNotEmpty ? source : null;
-            _lyricsEmbedded = false;
-            _lyricsLoading = false;
-          });
-        } else if (cleanLyrics.isEmpty) {
-          _setState(() {
-            _lyrics = null;
-            _rawLyrics = null;
-            _lyricsSource = null;
-            _lyricsEmbedded = false;
-            _lyricsError = context.l10n.trackLyricsNotAvailable;
-            _lyricsLoading = false;
-          });
-        } else {
-          _setState(() {
-            _lyrics = cleanLyrics;
-            _rawLyrics = lrcText;
-            _lyricsSource = source.isNotEmpty ? source : null;
-            _lyricsEmbedded = false;
-            _lyricsLoading = false;
-          });
-        }
-      }
-    } on TimeoutException {
-      if (mounted) {
-        _setState(() {
-          _lyricsError = context.l10n.trackLyricsTimeout;
-          _lyricsLoading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        _setState(() {
-          _lyricsError = context.l10n.trackLyricsLoadFailed;
-          _lyricsLoading = false;
-        });
-      }
-    }
-  }
-
-  /// Full lyrics fetch: check embedded first, then online.
-  /// Used by the "Load Lyrics" button when file doesn't exist (non-local items).
-  Future<void> _fetchLyrics() async {
-    if (_lyricsLoading) return;
-
-    _setState(() {
-      _lyricsLoading = true;
-      _lyricsError = null;
-      _isInstrumental = false;
-      _lyricsSource = null;
-    });
-
-    try {
-      final durationMs = (duration ?? 0) * 1000;
-
-      if (_fileExists) {
-        final embeddedResult = await _readLocalLyrics(cleanFilePath);
+      if (checkEmbedded && _fileExists) {
+        final embeddedResult = await _readLocalLyrics(sourcePath);
+        if (!isCurrent()) return;
 
         final embeddedLyrics = embeddedResult['lyrics']?.toString() ?? '';
         final embeddedSource = embeddedResult['source']?.toString() ?? '';
@@ -424,7 +574,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           isInstrumentalLyricsMarker(lrcText);
       final cleanLyrics = cleanLyricsForDisplay(lrcText);
 
-      if (mounted) {
+      if (isCurrent()) {
         if (instrumental) {
           _setState(() {
             _lyrics = null;
@@ -454,14 +604,14 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         }
       }
     } on TimeoutException {
-      if (mounted) {
+      if (isCurrent()) {
         _setState(() {
           _lyricsError = context.l10n.trackLyricsTimeout;
           _lyricsLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (isCurrent()) {
         _setState(() {
           _lyricsError = context.l10n.trackLyricsLoadFailed;
           _lyricsLoading = false;
@@ -472,8 +622,16 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
 
   Future<void> _embedLyrics() async {
     if (_isEmbedding || _rawLyrics == null || !_fileExists) return;
+    if (_isNetworkItem) {
+      await _embedNetworkLyrics();
+      return;
+    }
 
     _setState(() => _isEmbedding = true);
+    // A swipe may show another song before the file work ends.
+    final sourcePath = cleanFilePath;
+    final isSafFile = _isSafFile;
+    final fallbackMetadata = _buildFallbackMetadata();
 
     final l10nFailedToWriteStorage = context.l10n.snackbarFailedToWriteStorage;
     final l10nFailedToEmbedLyrics = context.l10n.snackbarFailedToEmbedLyrics;
@@ -484,10 +642,10 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
 
     try {
       final rawLyrics = _rawLyrics!;
-      var workingPath = cleanFilePath;
+      var workingPath = sourcePath;
 
-      if (_isSafFile) {
-        safTempPath = await PlatformBridge.copyContentUriToTemp(cleanFilePath);
+      if (isSafFile) {
+        safTempPath = await PlatformBridge.copyContentUriToTemp(sourcePath);
         if (safTempPath == null || safTempPath.isEmpty) {
           throw Exception('Failed to access SAF file');
         }
@@ -509,10 +667,10 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           rawLyrics,
         );
         if (result['success'] == true) {
-          if (_isSafFile) {
+          if (isSafFile) {
             final ok = await PlatformBridge.writeTempToSaf(
               workingPath,
-              cleanFilePath,
+              sourcePath,
             );
             success = ok;
             if (!ok) {
@@ -528,7 +686,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           );
         }
       } else if (isMp3 || isOpus || isM4A) {
-        final metadata = _buildFallbackMetadata();
+        final metadata = fallbackMetadata;
         try {
           final result = await PlatformBridge.readFileMetadata(workingPath);
           if (result['error'] == null) {
@@ -564,19 +722,19 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         );
         String? ffmpegResult;
         if (isMp3) {
-          ffmpegResult = await FFmpegService.embedMetadataToMp3(
+          ffmpegResult = await FFmpegMetadata.embedMetadataToMp3(
             mp3Path: workingPath,
             coverPath: coverPath,
             metadata: metadata,
           );
         } else if (isM4A) {
-          ffmpegResult = await FFmpegService.embedMetadataToM4a(
+          ffmpegResult = await FFmpegMetadata.embedMetadataToM4a(
             m4aPath: workingPath,
             coverPath: coverPath,
             metadata: metadata,
           );
         } else {
-          ffmpegResult = await FFmpegService.embedMetadataToOpus(
+          ffmpegResult = await FFmpegMetadata.embedMetadataToOpus(
             opusPath: workingPath,
             coverPath: coverPath,
             metadata: metadata,
@@ -586,10 +744,10 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
 
         if (ffmpegResult == null) {
           error = l10nFailedToEmbedLyrics;
-        } else if (_isSafFile) {
+        } else if (isSafFile) {
           final ok = await PlatformBridge.writeTempToSaf(
             ffmpegResult,
-            cleanFilePath,
+            sourcePath,
           );
           success = ok;
           if (!ok) {
@@ -605,28 +763,27 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
       if (mounted) {
         if (success) {
           _setState(() {
-            _lyricsEmbedded = true;
+            if (sourcePath == cleanFilePath) _lyricsEmbedded = true;
             _isEmbedding = false;
           });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(context.l10n.trackLyricsEmbedded)),
+          showAppSnackBar(
+            context,
+            content: Text(context.l10n.trackLyricsEmbedded),
           );
         } else {
           _setState(() => _isEmbedding = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(error ?? context.l10n.snackbarFailedToEmbedLyrics),
-            ),
+          showAppSnackBar(
+            context,
+            content: Text(error ?? context.l10n.snackbarFailedToEmbedLyrics),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         _setState(() => _isEmbedding = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(context.l10n.snackbarError(context.friendlyError(e))),
-          ),
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.snackbarError(context.friendlyError(e))),
         );
       }
     } finally {
@@ -640,6 +797,66 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
           await File(safTempPath).delete();
         } catch (_) {}
       }
+    }
+  }
+
+  Future<void> _embedNetworkLyrics() async {
+    if (!_canEditMetadataFile) return;
+    final sourcePath = cleanFilePath;
+    final lyrics = _rawLyrics!;
+    final artistTagMode = artistTagModeForExistingTags(
+      ref.read(settingsProvider).artistTagMode,
+    );
+    final covers = MetadataCoverResources();
+    _setState(() => _isEmbedding = true);
+    try {
+      final current = await readPlaybackFileMetadataWithRetry(sourcePath);
+      if (!mounted || cleanFilePath != sourcePath) return;
+      final fields = _metadataEditorValues(current)..['lyrics'] = lyrics;
+      fields['track_total'] = fields.remove('total_tracks')!;
+      fields['disc_total'] = fields.remove('total_discs')!;
+      fields['compilation'] =
+          fields['album_type']?.toLowerCase() == 'compilation' ? '1' : '0';
+      final saved = await MetadataPersistenceService(covers: covers).save(
+        MetadataSaveRequest(
+          filePath: sourcePath,
+          metadata: fields,
+          artistTagMode: artistTagMode,
+        ),
+      );
+      if (saved.failure != null) {
+        throw saved.error ??
+            StateError('Could not save lyrics to network storage');
+      }
+      final refreshed = await readPlaybackFileMetadataWithRetry(sourcePath);
+      if (!mounted || cleanFilePath != sourcePath) return;
+      _setState(() {
+        _editedMetadata = refreshed;
+        _rawLyrics = lyrics;
+        _lyrics = cleanLyricsForDisplay(lyrics);
+        _lyricsEmbedded = true;
+        _embeddedLyricsChecked = true;
+      });
+      await _syncNetworkLibraryMetadata(refreshed);
+      if (!mounted || cleanFilePath != sourcePath) return;
+      _markMetadataChanged();
+      showAppSnackBar(context, content: Text(context.l10n.trackLyricsEmbedded));
+    } catch (error) {
+      if (mounted && cleanFilePath == sourcePath) {
+        showAppSnackBar(
+          context,
+          content: Text(
+            context.friendlyError(
+              error,
+              fallback: context.l10n.snackbarFailedToEmbedLyrics,
+            ),
+          ),
+        );
+      }
+    } finally {
+      await covers.dispose();
+      // Also after a swipe: the next song's Embed waits for this flag.
+      _setState(() => _isEmbedding = false);
     }
   }
 
@@ -678,12 +895,46 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
 
   bool get _isSafFile => isContentUri(cleanFilePath);
 
+  /// A folder the user chose, as a SAF tree on Android and otherwise a path,
+  /// with a security-scoped bookmark on iOS. Null when they cancel.
+  Future<({String? treeUri, String? path, String? bookmark})?>
+  _pickSidecarFolder() async {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        final picked = await PlatformBridge.pickSafTree();
+        final treeUri = picked?['tree_uri'] as String? ?? '';
+        if (treeUri.isEmpty) return null;
+        return (treeUri: treeUri, path: null, bookmark: null);
+      case TargetPlatform.iOS:
+        final picked = await PlatformBridge.pickIosDirectory();
+        if (picked == null) return null;
+        return (treeUri: null, path: picked.path, bookmark: picked.bookmark);
+      default:
+        final path = await pickDesktopDirectoryPath();
+        if (path == null) return null;
+        return (treeUri: null, path: path, bookmark: null);
+    }
+  }
+
+  String _networkSidecarSource(String fileName) {
+    final uri = Uri.parse(cleanFilePath);
+    final folder = uri.pathSegments.take(uri.pathSegments.length - 1);
+    return NetworkStorageService.source(
+      uri.host,
+      [...folder, fileName].join('/'),
+    );
+  }
+
   /// Writes `baseName.extension` as a sidecar of the current track.
   ///
   /// `writeTo` renders the file at the given path and returns the bridge
   /// result, or null when it has already told the user why nothing was
-  /// written. SAF tracks are rendered into a temp directory and published to
-  /// the download tree; local tracks are written next to the audio file.
+  /// written. SAF and network tracks are rendered into a temp directory and
+  /// published to the download tree or the scanned audio document's parent,
+  /// or uploaded to the song's NAS folder, replacing a file of that name as
+  /// a local save does; filesystem tracks are written next to the audio
+  /// file. Once the audio file is gone, its old folder says nothing about
+  /// where the song went, so the user picks the folder instead.
   /// Exceptions propagate to the caller.
   Future<void> _publishSidecarFile({
     required String baseName,
@@ -695,75 +946,117 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     required Future<Map<String, dynamic>?> Function(String outputPath) writeTo,
   }) async {
     void showMessage(String message) {
-      final messenger = ScaffoldMessenger.of(context);
-      if (hideCurrentSnackBar) {
-        messenger.hideCurrentSnackBar();
-      }
-      messenger.showSnackBar(SnackBar(content: Text(message)));
+      showAppSnackBar(context, content: Text(message));
     }
 
     final fileName = '$baseName.$extension';
-
-    if (_isSafFile) {
-      final tempDir = await Directory.systemTemp.createTemp(tempDirPrefix);
-      final tempOutput = '${tempDir.path}${Platform.pathSeparator}$fileName';
-
-      final result = await writeTo(tempOutput);
-      if (result == null) {
-        return;
-      }
-
-      if (result['error'] != null) {
-        if (mounted) {
-          showMessage(
-            context.l10n.trackSaveFailed(
-              context.friendlyError(result['error']),
-            ),
-          );
-        }
-        try {
-          await Directory(tempDir.path).delete(recursive: true);
-        } catch (_) {}
-        return;
-      }
-
-      final treeUri = _downloadItem?.downloadTreeUri;
-      final relativeDir = _downloadItem?.safRelativeDir ?? '';
-      if (treeUri != null && treeUri.isNotEmpty) {
-        final safUri = await PlatformBridge.createSafFileFromPath(
-          treeUri: treeUri,
-          relativeDir: relativeDir,
-          fileName: fileName,
-          mimeType: mimeType,
-          srcPath: tempOutput,
-        );
-        try {
-          await Directory(tempDir.path).delete(recursive: true);
-        } catch (_) {}
-        if (mounted) {
-          if (safUri != null) {
-            showMessage(successMessage());
-          } else {
-            showMessage(
-              context.l10n.trackSaveFailed('Failed to write to storage'),
-            );
-          }
-        }
-      } else {
-        try {
-          await Directory(tempDir.path).delete(recursive: true);
-        } catch (_) {}
-        if (mounted) {
-          showMessage(context.l10n.trackSaveFailed('No storage access'));
-        }
+    final hasFile = _fileExists;
+    final folder = hasFile ? null : await _pickSidecarFolder();
+    if (!mounted) return;
+    if (!hasFile && folder == null) {
+      if (hideCurrentSnackBar) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
       }
       return;
     }
 
-    final dir = _getFileDirectory();
+    // Renders the file in a temp directory for `publish`, which says whether
+    // it reached its place.
+    Future<void> publishFromTemp(
+      Future<bool> Function(String tempOutput) publish,
+    ) async {
+      final tempDir = await Directory.systemTemp.createTemp(tempDirPrefix);
+      final tempOutput = '${tempDir.path}${Platform.pathSeparator}$fileName';
+      try {
+        final result = await writeTo(tempOutput);
+        if (result == null) return;
+        if (result['error'] != null) {
+          if (mounted) {
+            showMessage(
+              context.l10n.trackSaveFailed(
+                context.friendlyError(result['error']),
+              ),
+            );
+          }
+          return;
+        }
+        final published = await publish(tempOutput);
+        if (mounted) {
+          showMessage(
+            published
+                ? successMessage()
+                : context.l10n.trackSaveFailed(
+                    context.l10n.trackNoFolderAccess,
+                  ),
+          );
+        }
+      } finally {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+
+    if (folder == null && _isNetworkItem) {
+      await publishFromTemp((tempOutput) async {
+        await NetworkFileEditor.instance.saveSidecar(
+          _networkSidecarSource(fileName),
+          File(tempOutput),
+        );
+        return true;
+      });
+      return;
+    }
+
+    if (folder == null ? _isSafFile : folder.treeUri != null) {
+      final audioUri = cleanFilePath;
+      final treeUri = folder?.treeUri ?? _downloadItem?.downloadTreeUri;
+      final relativeDir = folder == null
+          ? _downloadItem?.safRelativeDir ?? ''
+          : '';
+      await publishFromTemp((tempOutput) async {
+        final safUri = treeUri != null && treeUri.isNotEmpty
+            ? await PlatformBridge.createSafFileFromPath(
+                treeUri: treeUri,
+                relativeDir: relativeDir,
+                fileName: fileName,
+                mimeType: mimeType,
+                srcPath: tempOutput,
+              )
+            : await PlatformBridge.writeSafSidecarFromPath(
+                audioUri: audioUri,
+                fileName: fileName,
+                mimeType: mimeType,
+                srcPath: tempOutput,
+              );
+        return safUri != null && safUri.isNotEmpty;
+      });
+      return;
+    }
+
+    final bookmark = folder?.bookmark;
+    final access = bookmark == null
+        ? null
+        : await PlatformBridge.startAccessingIosBookmark(bookmark);
+    if (bookmark != null && access == null) {
+      if (mounted) {
+        showMessage(
+          context.l10n.trackSaveFailed(context.l10n.trackNoFolderAccess),
+        );
+      }
+      return;
+    }
+    final dir = access?.path ?? folder?.path ?? _getFileDirectory();
     final outputPath = '$dir${Platform.pathSeparator}$fileName';
 
-    final result = await writeTo(outputPath);
+    final Map<String, dynamic>? result;
+    try {
+      result = await writeTo(outputPath);
+    } finally {
+      if (access != null) {
+        await PlatformBridge.stopAccessingIosBookmark(access);
+      }
+    }
     if (result == null) {
       return;
     }
@@ -782,6 +1075,22 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
   Future<void> _saveCoverArt() async {
     try {
       final baseName = _buildSaveBaseName();
+      final audioPath = cleanFilePath;
+      final coverUrl = _coverUrl;
+      final cachedCover = _embeddedCoverPreviewPath ?? _localCoverPath;
+      final hasFile = _fileExists;
+      final networkFile = _isNetworkItem;
+
+      Future<bool> copyCover(String? path, String outputPath) async {
+        if (path == null || path.isEmpty) return false;
+        final uri = Uri.tryParse(path);
+        final file = uri?.scheme == 'file' ? File.fromUri(uri!) : File(path);
+        if (!await file.exists() || await file.length() == 0) return false;
+        if (file.absolute.path != File(outputPath).absolute.path) {
+          await file.copy(outputPath);
+        }
+        return true;
+      }
 
       await _publishSidecarFile(
         baseName: baseName,
@@ -791,46 +1100,64 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         successMessage: () => context.l10n.trackCoverSaved(baseName),
         hideCurrentSnackBar: false,
         writeTo: (outputPath) async {
-          Map<String, dynamic> result;
-          if (_fileExists) {
-            // Prefer extracting cover from the already-downloaded file to
-            // avoid a redundant network request.
-            result = await PlatformBridge.extractCoverToFile(
-              cleanFilePath,
-              outputPath,
-            );
-            if (result['error'] != null &&
-                _coverUrl != null &&
-                _coverUrl!.isNotEmpty) {
+          Map<String, dynamic>? result;
+          if (networkFile) {
+            // The artwork embedded in the NAS file, as Now Playing reads it.
+            try {
+              final metadata = await readPlaybackFileMetadataWithRetry(
+                audioPath,
+              );
+              final embedded = metadata['cover_path']?.toString();
+              if (await copyCover(embedded, outputPath)) {
+                return {'success': true};
+              }
+            } catch (e) {
+              _log.d('Could not read the network cover: $e');
+            }
+            if (coverUrl != null && coverUrl.isNotEmpty) {
               result = await PlatformBridge.downloadCoverToFile(
-                _coverUrl!,
+                coverUrl,
                 outputPath,
               );
             }
-          } else if (_coverUrl != null && _coverUrl!.isNotEmpty) {
-            result = await PlatformBridge.downloadCoverToFile(
-              _coverUrl!,
+          } else if (hasFile) {
+            // Imported files carry their own embedded artwork as well.
+            result = await PlatformBridge.extractCoverToFile(
+              audioPath,
               outputPath,
             );
-          } else {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(context.l10n.trackCoverNoSource)),
+            if (result['error'] != null &&
+                coverUrl != null &&
+                coverUrl.isNotEmpty) {
+              result = await PlatformBridge.downloadCoverToFile(
+                coverUrl,
+                outputPath,
               );
             }
-            return null;
+          } else if (coverUrl != null && coverUrl.isNotEmpty) {
+            result = await PlatformBridge.downloadCoverToFile(
+              coverUrl,
+              outputPath,
+            );
+          }
+          if ((result == null || result['error'] != null) &&
+              await copyCover(cachedCover, outputPath)) {
+            return {'success': true};
+          }
+          if (result == null && mounted) {
+            showAppSnackBar(
+              context,
+              content: Text(context.l10n.trackCoverNoSource),
+            );
           }
           return result;
         },
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              context.l10n.trackSaveFailed(context.friendlyError(e)),
-            ),
-          ),
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.trackSaveFailed(context.friendlyError(e))),
         );
       }
     }
@@ -841,13 +1168,13 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
       final baseName = _buildSaveBaseName();
       final durationMs = (duration ?? 0) * 1000;
       if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(content: Text(context.l10n.trackSaveLyricsProgress)),
-          );
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.trackSaveLyricsProgress),
+        );
       }
 
+      final networkFile = _isNetworkItem;
       await _publishSidecarFile(
         baseName: baseName,
         tempDirPrefix: 'lyrics_',
@@ -855,26 +1182,37 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         mimeType: 'application/octet-stream',
         successMessage: () => context.l10n.trackLyricsSaved(baseName),
         hideCurrentSnackBar: true,
-        writeTo: (outputPath) => PlatformBridge.fetchAndSaveLyrics(
-          trackName: trackName,
-          artistName: artistName,
-          spotifyId: _spotifyId ?? '',
-          durationMs: durationMs,
-          outputPath: outputPath,
-          audioFilePath: _fileExists ? cleanFilePath : '',
-        ),
+        writeTo: (outputPath) async {
+          if (networkFile) {
+            // The native writer reads only files on this device, so the
+            // lyrics the NAS file holds are written here, as it would.
+            try {
+              final stored = await _readLocalLyrics(cleanFilePath);
+              final lyrics = stored['lyrics']?.toString() ?? '';
+              if (hasUsableLyricsContent(lyrics)) {
+                await File(outputPath).writeAsString(lyrics);
+                return {'success': true};
+              }
+            } catch (e) {
+              _log.d('Could not read the network lyrics: $e');
+            }
+          }
+          return PlatformBridge.fetchAndSaveLyrics(
+            trackName: trackName,
+            artistName: artistName,
+            spotifyId: _spotifyId ?? '',
+            durationMs: durationMs,
+            outputPath: outputPath,
+            audioFilePath: _fileExists && !networkFile ? cleanFilePath : '',
+          );
+        },
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(
-                context.l10n.trackSaveFailed(context.friendlyError(e)),
-              ),
-            ),
-          );
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.trackSaveFailed(context.friendlyError(e))),
+        );
       }
     }
   }
@@ -883,10 +1221,13 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     if (!_fileExists) return;
 
     try {
+      final container = ProviderScope.containerOf(context, listen: false);
       final settings = ref.read(settingsProvider);
       final artistTagMode = settings.artistTagMode;
       final messenger = ScaffoldMessenger.of(context);
       final l10n = context.l10n;
+      final source = cleanFilePath;
+      final item = _reEnrichItem();
       await ref.read(settingsProvider.notifier).syncLyricsSettingsToBackend();
       if (!mounted) return;
       messenger.showSnackBar(
@@ -895,7 +1236,7 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
 
       final durationMs = (duration ?? 0) * 1000;
       final request = <String, dynamic>{
-        'file_path': cleanFilePath,
+        'file_path': source,
         'cover_url': _coverUrl ?? '',
         'cover_max_dimension': settings.embeddedCoverMaxDimension,
         'embed_lyrics': settings.embedLyrics,
@@ -923,188 +1264,147 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
         ),
       };
 
-      final result = await PlatformBridge.reEnrichFile(request);
-      final method = result['method'] as String?;
+      // A common title also finds other songs, so the person picks the
+      // result instead of the search guessing for them. The list comes from
+      // every provider, unlike a batch, which stops at the first confident
+      // one.
+      final preview = await PlatformBridge.reEnrichFile({
+        ...request,
+        'preview_only': true,
+        'include_candidates': true,
+      });
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      final candidates = reEnrichCandidates(preview['candidates']);
+      if (candidates.isEmpty) {
+        await showReEnrichResultDialog(
+          context,
+          message: l10n.reEnrichNoResults,
+        );
+        return;
+      }
+      final chosen = await showReEnrichCandidateSheet(
+        context,
+        candidates: candidates,
+        title: l10n.trackReEnrich,
+        subtitle: [
+          trackName,
+          artistName,
+        ].where((value) => value.trim().isNotEmpty).join(' · '),
+        providerName: reEnrichProviderNames(ref.read(extensionProvider)),
+      );
+      if (chosen == null || !mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(l10n.trackReEnrichSearching)),
+      );
 
-      final enriched = result['enriched_metadata'] as Map<String, dynamic>?;
-      if (enriched != null && mounted) {
-        _setState(() {
-          _editedMetadata = {
-            'title': enriched['track_name'] ?? trackName,
-            'artist': enriched['artist_name'] ?? artistName,
-            'album': enriched['album_name'] ?? albumName,
-            'album_artist': enriched['album_artist'] ?? albumArtist,
-            'date': enriched['release_date'] ?? releaseDate,
-            'track_number': enriched['track_number'] ?? trackNumber,
-            'total_tracks': enriched['total_tracks'] ?? totalTracks,
-            'disc_number': enriched['disc_number'] ?? discNumber,
-            'total_discs': enriched['total_discs'] ?? totalDiscs,
-            'isrc': enriched['isrc'] ?? isrc,
-            'genre': enriched['genre'] ?? genre,
-            'label': enriched['label'] ?? label,
-            'copyright': enriched['copyright'] ?? copyright,
-            'composer': enriched['composer'] ?? composer,
-          };
-        });
+      // The pick is previewed, reviewed change by change and written through
+      // the Library's re-enrich path, which saves the song's previous state.
+      final runner = BatchReEnrichRunner(
+        sourceTrackIds: {item.id: ?_spotifyId},
+        saveMotionArtwork: (item, metadata) => saveReEnrichedMotionArtwork(
+          container,
+          metadata: metadata,
+          albumName: item.albumName,
+          artistName: item.artistName,
+        ),
+        beginPhase: () async {
+          final settings = ref.read(settingsProvider);
+          await ref
+              .read(settingsProvider.notifier)
+              .syncLyricsSettingsToBackend(settings: settings);
+          return settings;
+        },
+      );
+      final picked = await runner.choose(
+        BatchReEnrichPreview(
+          item: item,
+          updateFields: ReEnrichFields.all,
+          enrichedMetadata: const {},
+          changes: const [],
+          candidates: candidates,
+        ),
+        chosen,
+      );
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      if (picked == null || picked.changes.isEmpty) {
+        await showReEnrichResultDialog(
+          context,
+          message: picked == null
+              ? l10n.trackSaveFailed(context.friendlyError(null))
+              : l10n.trackReEnrichAlreadyMatches,
+        );
+        return;
       }
 
-      if (method == 'native') {
-        // FLAC - handled natively by Go (SAF write-back handled in Kotlin).
-        // External .lrc sidecar for filesystem files is written here; SAF
-        // sidecars are created natively in the Kotlin reEnrichFile handler.
-        await writeReEnrichSidecarLrc(
-          audioFilePath: cleanFilePath,
-          reEnrichResult: result,
-        );
-        await _refreshEmbeddedCoverPreview(force: true);
-        _markMetadataChanged();
-        await _syncDownloadHistoryMetadata(
-          hasLyrics: hasUsableLyricsContent(
-            (result['lyrics'] ?? result['lyrics_lrc'])?.toString() ?? '',
+      final covers = MetadataCoverResources();
+      final List<BatchReEnrichPreview>? approved;
+      try {
+        approved = await showReEnrichReviewSheet(
+          context,
+          previews: [picked],
+          onChoose: runner.choose,
+          providerName: reEnrichProviderNames(ref.read(extensionProvider)),
+          chooseFields: true,
+          loadCovers: (preview) => loadReEnrichReviewCovers(
+            covers,
+            preview,
+            maxDimension: settings.embeddedCoverMaxDimension,
           ),
         );
-        await _checkEmbeddedLyrics();
-        if (mounted) {
-          messenger.hideCurrentSnackBar();
-          await showReEnrichResultDialog(
-            context,
-            message: reEnrichCompletionMessage(context.l10n, result),
-          );
-        }
-      } else if (method == 'ffmpeg') {
-        // MP3/Opus - need FFmpeg from Dart side
-        // For SAF files, Kotlin returns temp_path + saf_uri
-        final tempPath = result['temp_path'] as String?;
-        final safUri = result['saf_uri'] as String?;
-        final ffmpegTarget = tempPath ?? cleanFilePath;
+      } finally {
+        await covers.dispose();
+      }
+      final reviewed = approved?.singleOrNull;
+      if (reviewed == null || reviewed.changes.isEmpty || !mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(l10n.trackReEnrichProgress)),
+      );
 
-        final downloadedCoverPath = result['cover_path'] as String?;
-        String? effectiveCoverPath = downloadedCoverPath;
-        String? extractedCoverPath;
-        try {
-          if (!_hasPath(effectiveCoverPath)) {
-            try {
-              final tempDir = await Directory.systemTemp.createTemp(
-                'reenrich_cover_',
-              );
-              final coverOutput =
-                  '${tempDir.path}${Platform.pathSeparator}cover.jpg';
-              final extracted = await PlatformBridge.extractCoverToFile(
-                ffmpegTarget,
-                coverOutput,
-              );
-              if (extracted['error'] == null) {
-                effectiveCoverPath = coverOutput;
-                extractedCoverPath = coverOutput;
-              } else {
-                try {
-                  await tempDir.delete(recursive: true);
-                } catch (_) {}
-              }
-            } catch (_) {}
-          }
-          final metadata = (result['metadata'] as Map<String, dynamic>?)?.map(
-            (k, v) => MapEntry(k, v.toString()),
-          );
-          final lower = cleanFilePath.toLowerCase();
-
-          String? ffmpegResult;
-          if (lower.endsWith('.mp3')) {
-            ffmpegResult = await FFmpegService.embedMetadataToMp3(
-              mp3Path: ffmpegTarget,
-              coverPath: effectiveCoverPath,
-              metadata: metadata,
-              artistTagMode: artistTagMode,
-            );
-          } else if (lower.endsWith('.m4a') || lower.endsWith('.aac')) {
-            ffmpegResult = await FFmpegService.embedMetadataToM4a(
-              m4aPath: ffmpegTarget,
-              coverPath: effectiveCoverPath,
-              metadata: metadata,
-              artistTagMode: artistTagMode,
-            );
-          } else if (lower.endsWith('.opus') || lower.endsWith('.ogg')) {
-            ffmpegResult = await FFmpegService.embedMetadataToOpus(
-              opusPath: ffmpegTarget,
-              coverPath: effectiveCoverPath,
-              metadata: metadata,
-              artistTagMode: artistTagMode,
-            );
-          }
-
-          if (ffmpegResult != null && tempPath != null && safUri != null) {
-            final ok = await PlatformBridge.writeTempToSaf(
-              ffmpegResult,
-              safUri,
-            );
-            if (!ok && mounted) {
-              messenger.hideCurrentSnackBar();
-              await showReEnrichResultDialog(
-                context,
-                message: context.l10n.trackSaveFailed(
-                  context.l10n.snackbarFailedToWriteStorage,
-                ),
-              );
-              return;
-            }
-            await writeReEnrichSafSidecarLrc(
-              safUri: safUri,
-              reEnrichResult: result,
-            );
-          }
-
-          if (ffmpegResult != null) {
-            // Filesystem .lrc sidecar. SAF sidecar is written only after
-            // writeTempToSaf succeeds.
-            await writeReEnrichSidecarLrc(
-              audioFilePath: cleanFilePath,
-              reEnrichResult: result,
-            );
-            await _refreshEmbeddedCoverPreview(force: true);
-            _markMetadataChanged();
-            await _syncDownloadHistoryMetadata(
-              hasLyrics: hasUsableLyricsContent(
-                (result['lyrics'] ?? result['lyrics_lrc'])?.toString() ?? '',
-              ),
-            );
-            await _checkEmbeddedLyrics();
-            if (mounted) {
-              messenger.hideCurrentSnackBar();
-              await showReEnrichResultDialog(
-                context,
-                message: reEnrichCompletionMessage(context.l10n, result),
-              );
-            }
-          } else if (mounted) {
-            messenger.hideCurrentSnackBar();
-            await showReEnrichResultDialog(
-              context,
-              message: context.l10n.trackReEnrichFfmpegFailed,
-            );
-          }
-        } finally {
-          for (final path in [downloadedCoverPath, tempPath]) {
-            if (!_hasPath(path)) continue;
-            try {
-              await File(path!).delete();
-            } catch (_) {}
-          }
-          if (_hasPath(extractedCoverPath)) {
-            await _cleanupTempFileAndParent(extractedCoverPath);
-          }
-        }
-      } else {
-        if (mounted) {
-          final error = context.friendlyError(
-            result['error'],
-            fallback: context.l10n.metadataSaveFailedFfmpeg,
-          );
-          messenger.hideCurrentSnackBar();
-          await showReEnrichResultDialog(
-            context,
-            message: context.l10n.trackSaveFailed(error),
-          );
-        }
+      var result = const <String, dynamic>{};
+      Object? failure;
+      final written = await runner.apply(
+        [reviewed],
+        shouldStop: () => !mounted,
+        onProgress: (_, _) {},
+        onResult: (value) => result = value,
+        onFailed: (_, error) => failure = error,
+      );
+      if (!mounted) return;
+      if (written == 0) {
+        messenger.hideCurrentSnackBar();
+        await showReEnrichResultDialog(
+          context,
+          message: l10n.trackSaveFailed(
+            context.friendlyError(
+              failure,
+              fallback: l10n.metadataSaveFailedFfmpeg,
+            ),
+          ),
+        );
+        return;
+      }
+      await _reloadAfterReEnrichWrite(
+        source,
+        hasLyrics:
+            hasUsableLyricsContent(
+              (result['lyrics'] ?? result['lyrics_lrc'])?.toString() ?? '',
+            )
+            ? true
+            : null,
+      );
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      final undo = await showReEnrichResultDialog(
+        context,
+        message: reEnrichCompletionMessage(l10n, result),
+        undoLabel: runner.undoSources.isEmpty
+            ? null
+            : l10n.trackReEnrichUndoAction,
+      );
+      if (undo && mounted && source == cleanFilePath) {
+        await _undoReEnrich(batch: runner.undoBatch, confirm: false);
       }
     } catch (e) {
       if (mounted) {
@@ -1117,13 +1417,144 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
     }
   }
 
-  Future<void> _syncDownloadHistoryMetadata({bool? hasLyrics}) async {
+  /// The song as re-enrich compares and writes it: what this page shows.
+  LocalLibraryItem _reEnrichItem() => LocalLibraryItem(
+    id: _itemId,
+    trackName: trackName,
+    artistName: artistName,
+    albumName: albumName,
+    albumArtist: albumArtist,
+    filePath: cleanFilePath,
+    coverPath: _localCoverPath ?? _coverUrl,
+    scannedAt: DateTime.now(),
+    isrc: isrc,
+    trackNumber: trackNumber,
+    totalTracks: totalTracks,
+    discNumber: discNumber,
+    totalDiscs: totalDiscs,
+    duration: duration,
+    releaseDate: releaseDate,
+    genre: genre,
+    composer: composer,
+    label: label,
+    copyright: copyright,
+    hasLyrics: _lyricsEmbedded,
+    format: _storedAudioFormat,
+  );
+
+  Future<void> _reloadAfterReEnrichWrite(
+    String sourcePath, {
+    bool? hasLyrics,
+    Map<String, dynamic>? previous,
+  }) async {
+    Map<String, dynamic>? tags;
+    try {
+      final refreshed = await readPlaybackFileMetadataWithRetry(sourcePath);
+      if (!mounted || sourcePath != cleanFilePath) return;
+      if (refreshed['error'] == null) {
+        tags = refreshed;
+        _setState(() => _editedMetadata = refreshed);
+        if (_isNetworkItem) await _syncNetworkLibraryMetadata(refreshed);
+      }
+    } catch (error) {
+      _log.w('Could not read the song after re-enrich: $error');
+    }
+    if (!mounted || sourcePath != cleanFilePath) return;
+    if (!_isNetworkItem) await _refreshEmbeddedCoverPreview(force: true);
+    if (!mounted || sourcePath != cleanFilePath) return;
+    _markMetadataChanged();
+    await _checkEmbeddedLyrics();
+    await _syncDownloadHistoryMetadata(
+      tags: tags,
+      previous: previous,
+      hasLyrics: hasLyrics,
+    );
+    await _refreshReEnrichUndo();
+  }
+
+  /// Whether this song has a state saved before its last re-enrich.
+  Future<void> _refreshReEnrichUndo() async {
+    final source = cleanFilePath;
+    final available =
+        _fileExists && await ReEnrichUndo.instance.canUndo(source);
+    if (mounted &&
+        source == cleanFilePath &&
+        available != _reEnrichUndoAvailable) {
+      _setState(() => _reEnrichUndoAvailable = available);
+    }
+  }
+
+  /// Restores the song's metadata from before its last re-enrich. With
+  /// [batch], only a state that run saved is restored.
+  Future<void> _undoReEnrich({String? batch, bool confirm = true}) async {
+    final l10n = context.l10n;
+    if (confirm &&
+        !await showAppConfirmDialog(
+          context,
+          title: l10n.trackReEnrichUndoConfirmTitle,
+          message: l10n.trackReEnrichUndoConfirmMessage,
+          confirmLabel: l10n.trackReEnrichUndoAction,
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    final source = cleanFilePath;
+    final previous = _editedMetadata;
+    final result = await ReEnrichUndo.instance.restore(
+      source,
+      artistTagMode: artistTagModeForExistingTags(
+        ref.read(settingsProvider).artistTagMode,
+      ),
+      batch: batch,
+    );
+    if (!mounted) return;
+    if (result.restored) {
+      await _reloadAfterReEnrichWrite(source, previous: previous);
+    } else {
+      await _refreshReEnrichUndo();
+    }
+    if (!mounted) return;
+    await showReEnrichResultDialog(
+      context,
+      message: switch (result.outcome) {
+        ReEnrichUndoOutcome.restored => l10n.trackReEnrichUndoDone,
+        ReEnrichUndoOutcome.coverKept =>
+          '${l10n.trackReEnrichUndoDone}\n${l10n.trackReEnrichUndoCoverKept}',
+        _ => l10n.trackSaveFailed(context.friendlyError(result.error)),
+      },
+    );
+  }
+
+  /// Stores what the file now says: [tags] were read back from it, and
+  /// [previous] holds what it said before.
+  Future<void> _syncDownloadHistoryMetadata({
+    Map<String, dynamic>? tags,
+    Map<String, dynamic>? previous,
+    bool? hasLyrics,
+  }) async {
     final resolvedHasLyrics =
         hasLyrics ?? (_embeddedLyricsChecked ? _lyricsEmbedded : null);
     if (_isLocalItem) {
       final item = _localLibraryItem;
       if (item == null) return;
       try {
+        if (tags != null && !_isNetworkItem && !_isCueVirtualTrack) {
+          final edited = item
+              .withFileTags(
+                tags,
+                fileName: _extractFileNameFromPathOrUri(item.filePath),
+              )
+              .withAudioMetadata(
+                explicit: isExplicit,
+                hasLyrics: resolvedHasLyrics,
+              );
+          await LibraryDatabase.instance.upsertBatchExcludingHistory([
+            edited.toJson(),
+          ], sourceId: item.sourceId);
+          _setState(() => _currentLocalLibraryItem = edited);
+          await ref.read(localLibraryProvider.notifier).reloadFromStorage();
+          return;
+        }
         await LibraryDatabase.instance.updateAudioMetadata(
           item.id,
           explicit: isExplicit,
@@ -1137,9 +1568,9 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
             );
           });
         }
-        await ref.read(localLibraryProvider.notifier).reloadFromStorage();
+        ref.read(localLibraryProvider.notifier).notifyTrackMetadataChanged();
       } catch (e) {
-        _log.w('Failed to sync local library explicit metadata: $e');
+        _log.w('Failed to sync local library metadata: $e');
       }
       return;
     }
@@ -1152,25 +1583,43 @@ extension _TrackMetadataLyricsAndSaving on _TrackMetadataScreenState {
       return trimmed;
     }
 
+    bool hasTag(Map<String, dynamic> values, String key) =>
+        !const {'', '0'}.contains(values[key]?.toString().trim() ?? '');
+    final item = _downloadItem!;
+    // Only a tag that was there and is gone; one the file never had stays.
+    final cleared = {
+      if (tags != null && previous != null)
+        for (final MapEntry(key: tag, value: field)
+            in optionalTagFields.entries)
+          if (hasTag(previous, tag) && !hasTag(tags, tag)) field,
+    };
+    if (cleared.isNotEmpty) {
+      _setState(() => _currentDownloadItem = item.without(cleared));
+    }
+    String? text(String field, String? value) =>
+        cleared.contains(field) ? '' : normalizedOrNull(value);
+    int? number(String field, int? value) =>
+        cleared.contains(field) ? 0 : value;
+
     try {
       await ref
           .read(downloadHistoryProvider.notifier)
           .updateMetadataForItem(
-            id: _downloadItem!.id,
+            id: item.id,
             trackName: trackName,
             artistName: artistName,
             albumName: albumName,
-            albumArtist: normalizedOrNull(albumArtist),
-            isrc: normalizedOrNull(isrc),
-            trackNumber: trackNumber,
-            totalTracks: totalTracks,
-            discNumber: discNumber,
-            totalDiscs: totalDiscs,
-            releaseDate: normalizedOrNull(releaseDate),
-            genre: normalizedOrNull(genre),
-            composer: normalizedOrNull(composer),
-            label: normalizedOrNull(label),
-            copyright: normalizedOrNull(copyright),
+            albumArtist: text('albumArtist', albumArtist),
+            isrc: text('isrc', isrc),
+            trackNumber: number('trackNumber', trackNumber),
+            totalTracks: number('totalTracks', totalTracks),
+            discNumber: number('discNumber', discNumber),
+            totalDiscs: number('totalDiscs', totalDiscs),
+            releaseDate: text('releaseDate', releaseDate),
+            genre: text('genre', genre),
+            composer: text('composer', composer),
+            label: text('label', label),
+            copyright: text('copyright', copyright),
             explicit: isExplicit,
             hasLyrics: resolvedHasLyrics,
             lyricsMetadataScanVersion: resolvedHasLyrics == null ? null : 1,

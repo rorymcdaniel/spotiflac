@@ -1,4 +1,4 @@
-SpotiFLAC
+Mornye
 Copyright 2026 zarzet
 
 SPDX-License-Identifier: LGPL-3.0-only
@@ -9,7 +9,3 @@ version 3 only. See LICENSE and COPYING for the complete terms.
 Third-party components retain their own copyrights and licenses. Their notices
 are included in third_party/, rust_backend/NOTICE, assets/licenses/, and the
 application's Licenses page.
-
-SpotiFLAC adaptation: branding, local identifiers, source links, and website
-metadata were modified on 2026-10-27. Original copyright and license notices
-are retained.

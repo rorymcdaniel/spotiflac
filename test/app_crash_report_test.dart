@@ -1,15 +1,18 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/models/app_crash_report.dart';
-import 'package:spotiflac/providers/app_crash_provider.dart';
-import 'package:spotiflac/services/app_crash_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/app_crash_banner.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/app_crash_report.dart';
+import 'package:mornye/providers/app_crash_provider.dart';
+import 'package:mornye/services/app_crash_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/widgets/app_crash_banner.dart';
+import 'package:mornye/widgets/error_card.dart' show StateBadge;
+
+import 'support/tooltip_finder.dart';
 
 Map<String, dynamic> _report() => {
   'id': '123456',
@@ -26,8 +29,23 @@ Map<String, dynamic> _report() => {
 };
 
 void main() {
+  test('an error line ends with the first frames of its stack', () {
+    final stack = StackTrace.fromString(
+      '#0      Player.load (package:example/player.dart:12)\n'
+      '#1      Queue.next (package:example/queue.dart:40)\n'
+      '#2      Shell.tap (package:example/shell.dart:7)\n',
+    );
+    expect(
+      firstStackFrames(stack, count: 2),
+      ' at Player.load (package:example/player.dart:12) < '
+      'Queue.next (package:example/queue.dart:40)',
+    );
+    expect(firstStackFrames(null), '');
+    expect(firstStackFrames(StackTrace.empty), '');
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
-  const backend = MethodChannel('com.spotiflac.app/backend');
+  const backend = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   Map<String, dynamic>? stored;
@@ -165,7 +183,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: const Scaffold(
               body: SingleChildScrollView(child: AppCrashBanner()),
@@ -200,7 +218,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           locale: const Locale('id'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: const Scaffold(
             body: SingleChildScrollView(
@@ -228,7 +246,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: ValueListenableBuilder<bool>(
@@ -287,54 +305,77 @@ void main() {
     },
   );
 
-  for (final spotiflac in [false, true]) {
-    testWidgets(
-      'Home crash card copies full report and dismisses ($spotiflac)',
-      (tester) async {
-        await tester.pumpWidget(
-          ProviderScope(
-            child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
-                  : ThemeData(),
-              locale: const Locale('id'),
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: const Scaffold(
-                body: SingleChildScrollView(child: AppCrashBanner()),
-              ),
+  for (final mornye in [false, true]) {
+    testWidgets('Home crash card copies full report and dismisses ($mornye)', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
+            locale: const Locale('id'),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(
+              body: SingleChildScrollView(child: AppCrashBanner()),
             ),
           ),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Aplikasi sebelumnya mengalami crash'),
-          findsOneWidget,
-        );
-        expect(find.text('Fatal signal 6 (SIGABRT)'), findsOneWidget);
-        await tester.tap(find.text('Salin laporan untuk developer'));
-        await tester.pumpAndSettle();
-        expect(clipboard, contains('Abort message: invalid pointer'));
-        expect(clipboard, contains('Example Phone'));
-        expect(clipboard, isNot(contains('secret-value')));
-        expect(
-          find.text('Aplikasi sebelumnya mengalami crash'),
-          findsOneWidget,
-        );
-        // The full report opens in a sheet rather than expanding on Home.
-        expect(find.textContaining('Abort message'), findsNothing);
-        await tester.tap(find.text('Lihat error dan log'));
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Abort message: invalid pointer'), findsOne);
-        Navigator.of(tester.element(find.byType(AppCrashBanner))).pop();
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Tutup'));
-        await tester.pumpAndSettle();
-        expect(find.text('Aplikasi sebelumnya mengalami crash'), findsNothing);
-        expect(tester.takeException(), isNull);
-      },
-    );
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Aplikasi sebelumnya mengalami crash'), findsOneWidget);
+      expect(find.text('Fatal signal 6 (SIGABRT)'), findsOneWidget);
+      await tester.tap(find.text('Salin laporan untuk developer'));
+      await tester.pumpAndSettle();
+      expect(clipboard, contains('Abort message: invalid pointer'));
+      expect(clipboard, contains('Example Phone'));
+      expect(clipboard, isNot(contains('secret-value')));
+      expect(find.text('Aplikasi sebelumnya mengalami crash'), findsOneWidget);
+      // The full report opens in a sheet rather than expanding on Home.
+      expect(find.textContaining('Abort message'), findsNothing);
+      await tester.tap(find.text('Lihat error dan log'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Abort message: invalid pointer'), findsOne);
+      Navigator.of(tester.element(find.byType(AppCrashBanner))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tutup'));
+      await tester.pumpAndSettle();
+      expect(find.text('Aplikasi sebelumnya mengalami crash'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   }
+
+  testWidgets('a Material phone shows the crash as a calm boxed row', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: SingleChildScrollView(child: AppCrashBanner()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('The app previously crashed'), findsOneWidget);
+    expect(find.byType(StateBadge), findsOneWidget);
+    expect(find.byType(AppContentCard), findsNothing);
+    // The raw reason waits in the full report.
+    expect(find.text('Fatal signal 6 (SIGABRT)'), findsNothing);
+    await tester.tap(find.text('Copy report for developer'));
+    await tester.pumpAndSettle();
+    expect(clipboard, contains('Abort message: invalid pointer'));
+    await tester.tap(findByTooltip('Dismiss'));
+    await tester.pumpAndSettle();
+    expect(find.text('The app previously crashed'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('no crash means no Home card', (tester) async {
     stored = null;

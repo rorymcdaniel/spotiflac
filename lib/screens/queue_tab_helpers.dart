@@ -1,6 +1,9 @@
 part of 'queue_tab.dart';
 
-class _GroupedAlbum {
+sealed class _LibraryAlbumGroup {}
+
+class _GroupedAlbum extends _LibraryAlbumGroup {
+  final String? mixedAlbumKey;
   final String albumName;
   final String artistName;
   final String? coverUrl;
@@ -12,6 +15,7 @@ class _GroupedAlbum {
   final String searchKey;
 
   _GroupedAlbum({
+    this.mixedAlbumKey,
     required this.albumName,
     required this.artistName,
     this.coverUrl,
@@ -27,7 +31,7 @@ class _GroupedAlbum {
   int get displayTrackCount => trackCount ?? tracks.length;
 }
 
-class _GroupedLocalAlbum {
+class _GroupedLocalAlbum extends _LibraryAlbumGroup {
   final String albumKey;
   final String albumName;
   final String artistName;
@@ -57,21 +61,21 @@ class _GroupedLocalAlbum {
 }
 
 class _FilterContentData {
-  final List<DownloadHistoryItem> historyItems;
   final List<UnifiedLibraryItem> unifiedItems;
   final List<UnifiedLibraryItem> filteredUnifiedItems;
   final List<_GroupedAlbum> filteredGroupedAlbums;
   final List<_GroupedLocalAlbum> filteredGroupedLocalAlbums;
+  final List<_LibraryAlbumGroup> orderedAlbums;
   final bool showFilteringIndicator;
   final int? totalTrackCountOverride;
   final int? totalAlbumCountOverride;
 
   const _FilterContentData({
-    required this.historyItems,
     required this.unifiedItems,
     required this.filteredUnifiedItems,
     required this.filteredGroupedAlbums,
     required this.filteredGroupedLocalAlbums,
+    required this.orderedAlbums,
     required this.showFilteringIndicator,
     this.totalTrackCountOverride,
     this.totalAlbumCountOverride,
@@ -84,10 +88,8 @@ class _FilterContentData {
       filteredGroupedAlbums.length + filteredGroupedLocalAlbums.length;
 }
 
-class _QueueLibraryPageRequest
-    implements QueueLibraryPageKey<_QueueLibraryPageRequest> {
+class _QueueLibraryPageRequest implements QueueLibraryPageKey {
   final String filterMode;
-  @override
   final int limit;
   @override
   final int offset;
@@ -97,6 +99,7 @@ class _QueueLibraryPageRequest
   final String? filterFormat;
   final String? filterMetadata;
   final String sortMode;
+  final String favoriteKeysJson;
   final bool localLibraryEnabled;
   final QueueLibraryDbCursor? cursor;
 
@@ -110,20 +113,24 @@ class _QueueLibraryPageRequest
     required this.filterFormat,
     required this.filterMetadata,
     required this.sortMode,
+    required this.favoriteKeysJson,
     required this.localLibraryEnabled,
     this.cursor,
   });
 
   QueueLibraryDbQuery toDbQuery() => QueueLibraryDbQuery(
+    combineAlbumSources: true,
     limit: limit,
     offset: offset,
     filterMode: filterMode,
     searchQuery: searchQuery,
-    source: filterSource,
+    source: LibrarySource.kind(filterSource),
+    sourceId: LibrarySource.folderId(filterSource),
     quality: filterQuality,
     format: filterFormat,
     metadata: filterMetadata,
     sortMode: sortMode,
+    favoriteKeysJson: favoriteKeysJson,
     includeLocal: localLibraryEnabled,
     cursor: cursor,
   );
@@ -131,7 +138,7 @@ class _QueueLibraryPageRequest
   bool get allowsInMemoryHistoryFallback =>
       offset == 0 &&
       searchQuery.trim().isEmpty &&
-      filterSource != 'local' &&
+      LibrarySource.kind(filterSource) != LibrarySource.local &&
       filterQuality == null &&
       filterFormat == null &&
       filterMetadata == null &&
@@ -141,102 +148,31 @@ class _QueueLibraryPageRequest
           filterMode == 'singles');
 
   @override
-  bool hasSamePageScope(_QueueLibraryPageRequest other) =>
-      filterMode == other.filterMode &&
-      limit == other.limit &&
-      searchQuery == other.searchQuery &&
-      filterSource == other.filterSource &&
-      filterQuality == other.filterQuality &&
-      filterFormat == other.filterFormat &&
-      filterMetadata == other.filterMetadata &&
-      sortMode == other.sortMode &&
-      localLibraryEnabled == other.localLibraryEnabled;
+  QueueLibraryPageScope get pageScope => (
+    filterMode: filterMode,
+    filters: (
+      limit,
+      searchQuery,
+      filterSource,
+      filterQuality,
+      filterFormat,
+      filterMetadata,
+      sortMode,
+      favoriteKeysJson,
+      localLibraryEnabled,
+    ),
+  );
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is _QueueLibraryPageRequest &&
-          filterMode == other.filterMode &&
-          limit == other.limit &&
           offset == other.offset &&
-          searchQuery == other.searchQuery &&
-          filterSource == other.filterSource &&
-          filterQuality == other.filterQuality &&
-          filterFormat == other.filterFormat &&
-          filterMetadata == other.filterMetadata &&
-          sortMode == other.sortMode &&
-          localLibraryEnabled == other.localLibraryEnabled &&
+          pageScope == other.pageScope &&
           cursor == other.cursor;
 
   @override
-  int get hashCode => Object.hash(
-    filterMode,
-    limit,
-    offset,
-    searchQuery,
-    filterSource,
-    filterQuality,
-    filterFormat,
-    filterMetadata,
-    sortMode,
-    localLibraryEnabled,
-    cursor,
-  );
-}
-
-class _QueueLibraryCountsRequest {
-  final String searchQuery;
-  final String? filterSource;
-  final String? filterQuality;
-  final String? filterFormat;
-  final String? filterMetadata;
-  final bool localLibraryEnabled;
-
-  const _QueueLibraryCountsRequest({
-    required this.searchQuery,
-    required this.filterSource,
-    required this.filterQuality,
-    required this.filterFormat,
-    required this.filterMetadata,
-    required this.localLibraryEnabled,
-  });
-
-  QueueLibraryDbQuery toDbQuery() => QueueLibraryDbQuery(
-    searchQuery: searchQuery,
-    source: filterSource,
-    quality: filterQuality,
-    format: filterFormat,
-    metadata: filterMetadata,
-    includeLocal: localLibraryEnabled,
-  );
-
-  bool get allowsInMemoryHistoryFallback =>
-      searchQuery.trim().isEmpty &&
-      filterSource != 'local' &&
-      filterQuality == null &&
-      filterFormat == null &&
-      filterMetadata == null;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is _QueueLibraryCountsRequest &&
-          searchQuery == other.searchQuery &&
-          filterSource == other.filterSource &&
-          filterQuality == other.filterQuality &&
-          filterFormat == other.filterFormat &&
-          filterMetadata == other.filterMetadata &&
-          localLibraryEnabled == other.localLibraryEnabled;
-
-  @override
-  int get hashCode => Object.hash(
-    searchQuery,
-    filterSource,
-    filterQuality,
-    filterFormat,
-    filterMetadata,
-    localLibraryEnabled,
-  );
+  int get hashCode => Object.hash(pageScope, offset, cursor);
 }
 
 class _QueueLibraryPageData implements QueueLibraryPageContent {
@@ -245,6 +181,7 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
   final List<LocalLibraryItem> localItems;
   final List<_GroupedAlbum> groupedAlbums;
   final List<_GroupedLocalAlbum> groupedLocalAlbums;
+  final List<_LibraryAlbumGroup> orderedAlbums;
   final QueueLibraryDbCursor? nextCursor;
 
   const _QueueLibraryPageData({
@@ -253,6 +190,7 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
     this.localItems = const [],
     this.groupedAlbums = const [],
     this.groupedLocalAlbums = const [],
+    this.orderedAlbums = const [],
     this.nextCursor,
   });
 
@@ -310,8 +248,10 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
         );
       }
       albums.sort((a, b) => b.latestDownload.compareTo(a.latestDownload));
+      final selectedAlbums = albums.take(limit).toList(growable: false);
       return _QueueLibraryPageData(
-        groupedAlbums: albums.take(limit).toList(growable: false),
+        groupedAlbums: selectedAlbums,
+        orderedAlbums: selectedAlbums,
       );
     }
 
@@ -345,6 +285,7 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
     final localItems = <LocalLibraryItem>[];
     final groupedAlbums = <_GroupedAlbum>[];
     final groupedLocalAlbums = <_GroupedLocalAlbum>[];
+    final orderedAlbums = <_LibraryAlbumGroup>[];
 
     for (final page in pages) {
       items.addAll(page.items);
@@ -352,6 +293,7 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
       localItems.addAll(page.localItems);
       groupedAlbums.addAll(page.groupedAlbums);
       groupedLocalAlbums.addAll(page.groupedLocalAlbums);
+      orderedAlbums.addAll(page.orderedAlbums);
     }
 
     return _QueueLibraryPageData(
@@ -360,29 +302,21 @@ class _QueueLibraryPageData implements QueueLibraryPageContent {
       localItems: localItems,
       groupedAlbums: groupedAlbums,
       groupedLocalAlbums: groupedLocalAlbums,
+      orderedAlbums: orderedAlbums,
       nextCursor: pages.last.nextCursor,
     );
   }
 
-  _FilterContentData toFilterContentData(
-    LibraryCollectionsState collectionState, {
+  _FilterContentData toFilterContentData({
     int? totalTrackCount,
     int? totalAlbumCount,
   }) {
-    final filteredItems = !collectionState.hasPlaylistTracks
-        ? items
-        : items
-              .where(
-                (item) =>
-                    !collectionState.isTrackInAnyPlaylist(item.collectionKey),
-              )
-              .toList(growable: false);
     return _FilterContentData(
-      historyItems: historyItems,
       unifiedItems: items,
-      filteredUnifiedItems: filteredItems,
+      filteredUnifiedItems: items,
       filteredGroupedAlbums: groupedAlbums,
       filteredGroupedLocalAlbums: groupedLocalAlbums,
+      orderedAlbums: orderedAlbums,
       showFilteringIndicator: false,
       totalTrackCountOverride: totalTrackCount,
       totalAlbumCountOverride: totalAlbumCount,
@@ -429,98 +363,84 @@ final _queueLibraryPageProvider = FutureProvider.autoDispose
           localLibraryProvider.select((state) => state.loadedIndexVersion),
         );
       }
-      // Playlists render from libraryCollectionsProvider, not the DB.
-      if (request.filterMode == 'playlists') {
-        return const _QueueLibraryPageData();
-      }
-      final dbQuery = request.toDbQuery();
-      if (request.filterMode == 'albums') {
-        final page = await LibraryDatabase.instance.getQueueAlbumPageResult(
-          dbQuery,
-        );
-        final rows = page.rows;
-        final groupedAlbums = <_GroupedAlbum>[];
-        final groupedLocalAlbums = <_GroupedLocalAlbum>[];
-        for (final row in rows) {
-          final source = row['queue_source'] as String? ?? '';
-          final latestMillis = (row['sort_added'] as num?)?.toInt() ?? 0;
-          final latest = DateTime.fromMillisecondsSinceEpoch(latestMillis);
-          if (source == 'local') {
-            groupedLocalAlbums.add(
-              _GroupedLocalAlbum(
-                albumKey: row['album_key'] as String? ?? '',
-                albumName: row['album_name'] as String? ?? '',
-                artistName: row['artist_name'] as String? ?? '',
-                coverPath: row['cover_path'] as String?,
-                sampleFilePath: row['sample_file_path'] as String? ?? '',
-                tracks: const [],
-                trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
-                completeness: AlbumCompleteness.fromRow(row),
-                latestScanned: latest,
-              ),
-            );
-          } else if (source == 'downloaded') {
-            groupedAlbums.add(
-              _GroupedAlbum(
-                albumName: row['album_name'] as String? ?? '',
-                artistName: row['artist_name'] as String? ?? '',
-                coverUrl: row['cover_url'] as String?,
-                sampleFilePath: row['sample_file_path'] as String? ?? '',
-                tracks: const [],
-                trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
-                completeness: AlbumCompleteness.fromRow(row),
-                latestDownload: latest,
-              ),
-            );
-          }
-        }
-        return _QueueLibraryPageData(
-          groupedAlbums: groupedAlbums,
-          groupedLocalAlbums: groupedLocalAlbums,
-          nextCursor: page.nextCursor,
-        );
-      }
-
-      final page = await LibraryDatabase.instance.getQueueTrackPageResult(
-        dbQuery,
-      );
-      final rows = page.rows;
-      final items = <UnifiedLibraryItem>[];
-      final historyItems = <DownloadHistoryItem>[];
-      final localItems = <LocalLibraryItem>[];
-      for (final row in rows) {
-        final source = row['source'] as String? ?? '';
-        final itemJson = Map<String, dynamic>.from(row['item'] as Map);
-        if (source == 'local') {
-          final item = LocalLibraryItem.fromJson(itemJson);
-          localItems.add(item);
-          items.add(UnifiedLibraryItem.fromLocalLibrary(item));
-        } else if (source == 'downloaded') {
-          final item = DownloadHistoryItem.fromJson(itemJson);
-          historyItems.add(item);
-          items.add(UnifiedLibraryItem.fromDownloadHistory(item));
-        }
-      }
-      return _QueueLibraryPageData(
-        items: items,
-        historyItems: historyItems,
-        localItems: localItems,
-        nextCursor: page.nextCursor,
-      );
+      return _readQueueLibraryPage(request);
     });
 
-final _queueLibraryCountsProvider = FutureProvider.autoDispose
-    .family<QueueLibraryCounts, _QueueLibraryCountsRequest>((
-      ref,
-      request,
-    ) async {
-      ref.watch(
-        downloadHistoryProvider.select((state) => state.loadedIndexVersion),
-      );
-      if (request.localLibraryEnabled) {
-        ref.watch(
-          localLibraryProvider.select((state) => state.loadedIndexVersion),
+/// One page of Library rows, read from the database.
+Future<_QueueLibraryPageData> _readQueueLibraryPage(
+  _QueueLibraryPageRequest request,
+) async {
+  // Playlists render from libraryCollectionsProvider, not the DB.
+  if (request.filterMode == 'playlists') {
+    return const _QueueLibraryPageData();
+  }
+  final dbQuery = request.toDbQuery();
+  if (request.filterMode == 'albums') {
+    final page = await LibraryDatabase.instance.getQueueAlbumPageResult(
+      dbQuery,
+    );
+    final rows = page.rows;
+    final groupedAlbums = <_GroupedAlbum>[];
+    final groupedLocalAlbums = <_GroupedLocalAlbum>[];
+    final orderedAlbums = <_LibraryAlbumGroup>[];
+    for (final row in rows) {
+      final source = row['queue_source'] as String? ?? '';
+      final latestMillis = (row['sort_added'] as num?)?.toInt() ?? 0;
+      final latest = DateTime.fromMillisecondsSinceEpoch(latestMillis);
+      if (source == 'local') {
+        final album = _GroupedLocalAlbum(
+          albumKey: row['album_key'] as String? ?? '',
+          albumName: row['album_name'] as String? ?? '',
+          artistName: row['artist_name'] as String? ?? '',
+          coverPath: row['cover_path'] as String?,
+          sampleFilePath: row['sample_file_path'] as String? ?? '',
+          tracks: const [],
+          trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
+          completeness: AlbumCompleteness.fromRow(row),
+          latestScanned: latest,
         );
+        groupedLocalAlbums.add(album);
+        orderedAlbums.add(album);
+      } else if (source == 'downloaded' || source == 'mixed') {
+        final album = _GroupedAlbum(
+          mixedAlbumKey: source == 'mixed' ? row['album_key'] as String : null,
+          albumName: row['album_name'] as String? ?? '',
+          artistName: row['artist_name'] as String? ?? '',
+          coverUrl: row['cover_url'] as String?,
+          sampleFilePath: row['sample_file_path'] as String? ?? '',
+          tracks: const [],
+          trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
+          completeness: AlbumCompleteness.fromRow(row),
+          latestDownload: latest,
+        );
+        groupedAlbums.add(album);
+        orderedAlbums.add(album);
       }
-      return LibraryDatabase.instance.getQueueCounts(request.toDbQuery());
-    });
+    }
+    return _QueueLibraryPageData(
+      groupedAlbums: groupedAlbums,
+      groupedLocalAlbums: groupedLocalAlbums,
+      orderedAlbums: orderedAlbums,
+      nextCursor: page.nextCursor,
+    );
+  }
+
+  final page = await LibraryDatabase.instance.getQueueTrackPageResult(dbQuery);
+  final rows = page.rows;
+  final items = <UnifiedLibraryItem>[];
+  final historyItems = <DownloadHistoryItem>[];
+  final localItems = <LocalLibraryItem>[];
+  for (final row in rows) {
+    final item = UnifiedLibraryItem.fromQueueRow(row);
+    if (item == null) continue;
+    items.add(item);
+    if (item.localItem case final local?) localItems.add(local);
+    if (item.historyItem case final history?) historyItems.add(history);
+  }
+  return _QueueLibraryPageData(
+    items: items,
+    historyItems: historyItems,
+    localItems: localItems,
+    nextCursor: page.nextCursor,
+  );
+}

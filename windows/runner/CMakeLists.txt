@@ -7,8 +7,13 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "app_actions.cpp"
+  "dolby_decoder_level.cpp"
+  "dolby_loudness.cpp"
+  "dolby_media_player.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "taskbar_controls.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -28,15 +33,15 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "dxgi.lib" "comctl32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "ole32.lib" "uuid.lib" "gdi32.lib" "advapi32.lib")
+# Media Foundation media engine for Dolby songs (dolby_media_player.cpp),
+# and the source reader that measures how loud they play
+# (dolby_loudness.cpp).
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "mfplat.lib" "mfreadwrite.lib" "mfuuid.lib" "oleaut32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
-
-# The helper runs in its own process while the recorder holds the drive.
-add_executable(spotiflac_cd audio_cd.cpp)
-target_compile_features(spotiflac_cd PRIVATE cxx_std_17)
-target_compile_options(spotiflac_cd PRIVATE /W4 /WX /EHsc)
-target_link_libraries(spotiflac_cd PRIVATE ole32 oleaut32 shlwapi)
-add_dependencies(${BINARY_NAME} spotiflac_cd)

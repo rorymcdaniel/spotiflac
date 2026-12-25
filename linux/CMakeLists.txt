@@ -3,10 +3,10 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "spotiflac")
+set(BINARY_NAME "mornye")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-set(APPLICATION_ID "com.spotiflac.app")
+set(APPLICATION_ID "com.zarz.mornye")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -40,7 +40,8 @@ endif()
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_14)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
-  target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+  target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-Os;-ffunction-sections;-fdata-sections>")
+  target_link_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-Wl,--gc-sections>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
 endfunction()
 
@@ -50,6 +51,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 
 add_subdirectory("runner")
 
@@ -67,6 +69,20 @@ set_target_properties(${BINARY_NAME}
 
 
 include(flutter/generated_plugins.cmake)
+
+# The plugin's Linux folder only declares ggml binaries. Build its portable
+# C++ wrapper and keep it loaded for the Dart process-wide FFI lookup.
+foreach(feature NATIVE SSE42 AVX AVX2 FMA F16C BMI2)
+  set(GGML_${feature} OFF CACHE BOOL "Keep Whisper compatible with older CPUs")
+endforeach()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(
+  flutter/ephemeral/.plugin_symlinks/whisper_ggml_plus/windows
+  plugins/whisper_runtime
+)
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "-Wl,--no-as-needed" whisper_ggml_plus "-Wl,--as-needed")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES ${whisper_ggml_plus_bundled_libraries})
 
 
 # === Installation ===
@@ -92,52 +108,30 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
   COMPONENT Runtime)
 
 # Window icon loaded by my_application.cc. Packaging adds the desktop entry.
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../assets/brand/logo/png/spotiflac-badge@1x.png"
-  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" RENAME "spotiflac.png"
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../assets/brand/logo/png/mornye-badge@1x.png"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" RENAME "mornye.png"
   COMPONENT Runtime)
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
-  # dart_smb2 0.1.3's prebuilt requires glibc 2.38. Install the same r8
-  # source rebuilt on our Linux baseline instead (see below).
-  # JNI is pulled in by path_provider_android. Linux uses path_provider_linux
-  # and has no Java calls; do not ship the unused libjvm-dependent bridge.
-  get_filename_component(bundled_name "${bundled_library}" NAME)
-  if(bundled_name STREQUAL "libsmb2.so" OR bundled_name STREQUAL "libdartjni.so"
-      OR bundled_library STREQUAL "$<TARGET_FILE:jni>")
-    continue()
-  endif()
   install(FILES "${bundled_library}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endforeach(bundled_library)
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-  set(SPOTIFLAC_SMB2_TARGET "linux-arm64")
-else()
-  set(SPOTIFLAC_SMB2_TARGET "linux-x64")
-endif()
-set(SPOTIFLAC_SMB2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../build/smb2/${SPOTIFLAC_SMB2_TARGET}")
-if(NOT EXISTS "${SPOTIFLAC_SMB2_DIR}/libsmb2.so")
-  message(FATAL_ERROR "Run bash scripts/build_linux_smb2.sh before building Linux.")
-endif()
-install(FILES "${SPOTIFLAC_SMB2_DIR}/libsmb2.so" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
-install(DIRECTORY "${SPOTIFLAC_SMB2_DIR}/" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/smb2"
-  COMPONENT Runtime PATTERN "*.so" EXCLUDE)
-
 # Rust desktop backend, loaded by dart:ffi from the bundle's lib/ directory.
 # It is prebuilt by `bash scripts/build_rust_backend.sh desktop`.
-set(SPOTIFLAC_DESKTOP_LIBRARY
-  "${CMAKE_CURRENT_SOURCE_DIR}/../rust_backend/target/desktop/linux/libspotiflac_desktop.so")
-if(NOT EXISTS "${SPOTIFLAC_DESKTOP_LIBRARY}")
+set(MORNYE_DESKTOP_LIBRARY
+  "${CMAKE_CURRENT_SOURCE_DIR}/../rust_backend/target/desktop/linux/libmornye_desktop.so")
+if(NOT EXISTS "${MORNYE_DESKTOP_LIBRARY}")
   message(FATAL_ERROR
-    "The Rust desktop backend was not built: ${SPOTIFLAC_DESKTOP_LIBRARY} "
+    "The Rust desktop backend was not built: ${MORNYE_DESKTOP_LIBRARY} "
     "is missing. Run `bash scripts/build_rust_backend.sh desktop` from the "
     "repository root, then build again.")
 endif()
-install(FILES "${SPOTIFLAC_DESKTOP_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+install(FILES "${MORNYE_DESKTOP_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 # LGPL ffmpeg and ffprobe, found by lib/services/ffmpeg_desktop.dart in the
@@ -145,34 +139,35 @@ install(FILES "${SPOTIFLAC_DESKTOP_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_D
 # `bash scripts/fetch_desktop_ffmpeg.sh linux-<arch>`; without them the app
 # falls back to an ffmpeg on PATH, so a missing stage is only a warning.
 if(DEFINED FLUTTER_TARGET_PLATFORM)
-  set(SPOTIFLAC_FFMPEG_TARGET "${FLUTTER_TARGET_PLATFORM}")
+  set(MORNYE_FFMPEG_TARGET "${FLUTTER_TARGET_PLATFORM}")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-  set(SPOTIFLAC_FFMPEG_TARGET "linux-arm64")
+  set(MORNYE_FFMPEG_TARGET "linux-arm64")
 else()
-  set(SPOTIFLAC_FFMPEG_TARGET "linux-x64")
+  set(MORNYE_FFMPEG_TARGET "linux-x64")
 endif()
-set(SPOTIFLAC_FFMPEG_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../build/ffmpeg/${SPOTIFLAC_FFMPEG_TARGET}")
-if(EXISTS "${SPOTIFLAC_FFMPEG_DIR}/ffmpeg" AND EXISTS "${SPOTIFLAC_FFMPEG_DIR}/ffprobe")
-  install(PROGRAMS "${SPOTIFLAC_FFMPEG_DIR}/ffmpeg" "${SPOTIFLAC_FFMPEG_DIR}/ffprobe"
+set(MORNYE_FFMPEG_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../build/ffmpeg/${MORNYE_FFMPEG_TARGET}")
+if(EXISTS "${MORNYE_FFMPEG_DIR}/ffmpeg" AND EXISTS "${MORNYE_FFMPEG_DIR}/ffprobe")
+  install(PROGRAMS "${MORNYE_FFMPEG_DIR}/ffmpeg" "${MORNYE_FFMPEG_DIR}/ffprobe"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/ffmpeg" COMPONENT Runtime)
-  install(FILES "${SPOTIFLAC_FFMPEG_DIR}/LICENSE.txt" "${SPOTIFLAC_FFMPEG_DIR}/SOURCE.txt"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/ffmpeg" COMPONENT Runtime)
-  if(EXISTS "${SPOTIFLAC_FFMPEG_DIR}/licenses")
-    install(DIRECTORY "${SPOTIFLAC_FFMPEG_DIR}/licenses"
+  file(GLOB MORNYE_FFMPEG_LIBS "${MORNYE_FFMPEG_DIR}/lib*.so*")
+  if(MORNYE_FFMPEG_LIBS)
+    install(FILES ${MORNYE_FFMPEG_LIBS}
       DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/ffmpeg" COMPONENT Runtime)
   endif()
+  install(FILES "${MORNYE_FFMPEG_DIR}/LICENSE.txt" "${MORNYE_FFMPEG_DIR}/SOURCE.txt"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/ffmpeg" COMPONENT Runtime)
 else()
   message(WARNING
-    "No LGPL FFmpeg is staged in ${SPOTIFLAC_FFMPEG_DIR}; the bundle will use "
+    "No LGPL FFmpeg is staged in ${MORNYE_FFMPEG_DIR}; the bundle will use "
     "ffmpeg from PATH. Run `bash scripts/fetch_desktop_ffmpeg.sh "
-    "${SPOTIFLAC_FFMPEG_TARGET}` from the repository root to bundle it.")
+    "${MORNYE_FFMPEG_TARGET}` from the repository root to bundle it.")
 endif()
 
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-   COMPONENT Runtime PATTERN "libdartjni.so" EXCLUDE)
+   COMPONENT Runtime)
 
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
@@ -181,7 +176,14 @@ install(CODE "
   file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}\")
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
-  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime
+  PATTERN "packages/media_kit/assets/web/*" EXCLUDE
+  PATTERN "packages/record_web/*" EXCLUDE
+  PATTERN "packages/flutter_local_notifications_web/*" EXCLUDE
+  PATTERN "assets/licenses/usb.txt" EXCLUDE
+  PATTERN "assets/licenses/oboe.txt" EXCLUDE
+  PATTERN "assets/licenses/wavpack.txt" EXCLUDE
+  PATTERN "assets/licenses/flac.txt" EXCLUDE)
 
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

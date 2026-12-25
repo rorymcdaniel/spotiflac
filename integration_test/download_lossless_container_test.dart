@@ -10,15 +10,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/app_state_database.dart';
-import 'package:spotiflac/services/ffmpeg_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/app_state_database.dart';
+import 'package:mornye/services/ffmpeg_probe.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 class _Paths extends PathProviderPlatform {
   _Paths(this._path);
@@ -187,12 +187,9 @@ registerExtension({
             final item = await done.future.timeout(const Duration(seconds: 45));
             expect(item.status, DownloadStatus.completed, reason: item.error);
             expect(item.filePath, endsWith(extension));
+            expect(await FFmpegProbe.audioCodec(item.filePath!), codec);
             expect(
-              await FFmpegService.probePrimaryAudioCodec(item.filePath!),
-              codec,
-            );
-            expect(
-              await FFmpegService.isNativeFlacFile(item.filePath!),
+              await FFmpegProbe.isNativeFlacFile(item.filePath!),
               codec == 'flac',
             );
             final tags = await PlatformBridge.readFileMetadata(item.filePath!);

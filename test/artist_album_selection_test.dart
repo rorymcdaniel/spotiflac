@@ -1,19 +1,21 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/track_provider.dart';
-import 'package:spotiflac/screens/artist_screen.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/animation_utils.dart';
-import 'package:spotiflac/widgets/desktop/desktop_scroll_arrows.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/track_provider.dart';
+import 'package:mornye/screens/artist_screen.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/desktop/desktop_scroll_arrows.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/tooltip_finder.dart';
 
 final _albums = [
   for (var i = 0; i < 5; i++)
@@ -30,13 +32,15 @@ final _albums = [
 
 Future<void> _pumpArtist(
   WidgetTester tester, {
-  required bool spotiflac,
+  required bool mornye,
   List<ArtistAlbum>? albums,
 }) async {
   SharedPreferences.setMockInitialValues({});
-  await tester.binding.setSurfaceSize(const Size(1200, 1800));
-  addTearDown(() => tester.binding.setSurfaceSize(null));
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  // The view size, so MediaQuery matches the window that menus fit into.
+  tester.view.physicalSize = const Size(1200, 1800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (_) async => null);
@@ -44,9 +48,7 @@ Future<void> _pumpArtist(
   await tester.pumpWidget(
     ProviderScope(
       child: MaterialApp(
-        theme: spotiflac
-            ? SpotiFLACTheme.build(Brightness.light)
-            : AppTheme.light(),
+        theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: ArtistScreen(
@@ -115,14 +117,14 @@ void main() {
     debugDesktopPlatformOverride = null;
   });
 
-  for (final spotiflac in [false, true]) {
-    final style = spotiflac ? 'SpotiFLAC' : 'Material';
+  for (final mornye in [false, true]) {
+    final style = mornye ? 'Mornye' : 'Material';
     for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
       testWidgets(
         '$style $platform: modifier clicks select albums and keyboard clears them',
         (tester) async {
           debugDesktopPlatformOverride = true;
-          await _pumpArtist(tester, spotiflac: spotiflac);
+          await _pumpArtist(tester, mornye: mornye);
           final modifier = platform == TargetPlatform.macOS
               ? LogicalKeyboardKey.metaLeft
               : LogicalKeyboardKey.controlLeft;
@@ -161,7 +163,7 @@ void main() {
       tester,
     ) async {
       debugDesktopPlatformOverride = true;
-      await _pumpArtist(tester, spotiflac: spotiflac);
+      await _pumpArtist(tester, mornye: mornye);
       await _click(tester, 2, secondary: true);
       expect(find.byType(SelectionBottomBar), findsNothing);
       expect(find.byType(AnimatedSelectionCheckbox), findsNothing);
@@ -202,15 +204,16 @@ void main() {
             artists: 'Example Artist',
           ),
       ];
-      await _pumpArtist(tester, spotiflac: spotiflac, albums: albums);
-      final shelf = find.byType(DesktopScrollArrows);
+      await _pumpArtist(tester, mornye: mornye, albums: albums);
+      // Mornye's highlights row scrolls too; the albums are the last shelf.
+      final shelf = find.byType(DesktopScrollArrows).last;
       final list = find.descendant(of: shelf, matching: find.byType(ListView));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);
       await mouse.moveTo(tester.getCenter(_card(2)));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Scroll forward'));
+      await tester.tap(findByTooltip('Scroll forward'));
       await tester.pumpAndSettle();
       final offset = tester.widget<ListView>(list).controller!.offset;
       expect(offset, greaterThan(0));
@@ -244,13 +247,34 @@ void main() {
       tester,
     ) async {
       debugDesktopPlatformOverride = false;
-      await _pumpArtist(tester, spotiflac: spotiflac);
+      await _pumpArtist(tester, mornye: mornye);
       await tester.longPress(_card(2));
       await tester.pumpAndSettle();
       _expectSelection(tester, {2});
       await tester.tap(_card(3));
       await tester.pumpAndSettle();
       _expectSelection(tester, {2, 3});
+      await _disposeArtist(tester);
+    });
+
+    testWidgets('$style: select all toggle clears but keeps selection mode', (
+      tester,
+    ) async {
+      debugDesktopPlatformOverride = false;
+      await _pumpArtist(tester, mornye: mornye);
+      await tester.longPress(_card(2));
+      await tester.pumpAndSettle();
+      SelectionBottomBar bar() =>
+          tester.widget<SelectionBottomBar>(find.byType(SelectionBottomBar));
+      expect(bar().allSelected, isFalse);
+      bar().onToggleSelectAll();
+      await tester.pumpAndSettle();
+      _expectSelection(tester, {0, 1, 2, 3, 4});
+      expect(bar().allSelected, isTrue);
+      bar().onToggleSelectAll();
+      await tester.pumpAndSettle();
+      _expectSelection(tester, {});
+      expect(bar().allSelected, isFalse);
       await _disposeArtist(tester);
     });
   }

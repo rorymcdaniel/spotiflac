@@ -99,12 +99,18 @@ pub(super) fn run_worker(
             method,
             arguments,
             operation,
+            started,
             reply,
             kind,
         } = command
         else {
             break;
         };
+        // A caller that expired or cancelled while queued has dropped its
+        // receiver. Never execute that abandoned command or retire this VM.
+        if started.send(()).is_err() {
+            continue;
+        }
         let result = vm.execute(control, &method, &arguments, operation, kind);
         collect_at = Some(Instant::now() + IDLE_GC_DELAY);
         let _ = reply.send(result);
@@ -125,6 +131,33 @@ pub(super) struct Vm {
 pub(crate) struct CompiledSource {
     pub(super) source: Arc<str>,
     pub(super) bytecode: OnceLock<Vec<u8>>,
+}
+
+#[cfg(test)]
+static SOURCE_COMPILES: std::sync::Mutex<Vec<(Arc<str>, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn record_compile(source: &str) {
+    let mut compiles = SOURCE_COMPILES.lock().expect("source compile counter");
+    match compiles
+        .iter_mut()
+        .find(|(known, _)| known.as_ref() == source)
+    {
+        Some((_, count)) => *count += 1,
+        None => compiles.push((source.into(), 1)),
+    }
+}
+
+/// Extension source compilations since the test binary started.
+#[cfg(test)]
+pub(crate) fn source_compiles(source: &str) -> usize {
+    SOURCE_COMPILES
+        .lock()
+        .expect("source compile counter")
+        .iter()
+        .find(|(known, _)| known.as_ref() == source)
+        .map_or(0, |(_, count)| *count)
 }
 
 fn builtin_factory<'js>(
@@ -160,6 +193,10 @@ fn eval_cached<'js>(
             )
         }
     } else {
+        #[cfg(test)]
+        if !strict {
+            record_compile(source);
+        }
         let mut source = source.as_bytes().to_vec();
         source.push(0);
         let flags = qjs::JS_EVAL_TYPE_GLOBAL
@@ -391,16 +428,11 @@ impl Vm {
                 && let Some(promise) = value.as_promise()
             {
                 value = loop {
-                    control.check()?;
+                    drain_jobs(&ctx, control)?;
                     if let Some(result) = promise.result::<Value>() {
                         break result.map_err(|error| script_error(&ctx, control, error))?;
                     }
-                    if !ctx.execute_pending_job() {
-                        if ctx.has_exception() {
-                            return Err(script_error(&ctx, control, rquickjs::Error::Exception));
-                        }
-                        control.sleep(Duration::from_millis(10));
-                    }
+                    control.sleep(Duration::from_millis(10));
                 };
             }
             drain_jobs(&ctx, control)?;
@@ -448,17 +480,28 @@ impl Vm {
     }
 }
 
+// The runtime's interrupt handler stops a long drain once `control` fails.
 fn drain_jobs(ctx: &Ctx<'_>, control: &Control) -> Result<(), ExtensionError> {
-    loop {
-        control.check()?;
-        let ran = ctx.execute_pending_job();
-        if ctx.has_exception() {
-            return Err(script_error(ctx, control, rquickjs::Error::Exception));
-        }
-        if !ran {
-            return Ok(());
-        }
+    control.check()?;
+    ctx.drain_jobs()
+        .map_err(|error| job_error(ctx, control, &error))?;
+    control.check()
+}
+
+fn job_error(ctx: &Ctx<'_>, control: &Control, error: &rquickjs::JobError) -> ExtensionError {
+    if let Err(interruption) = control.check() {
+        return interruption;
     }
+    let message = error
+        .into_value(ctx)
+        .and_then(|value| Coerced::<String>::from_js(ctx, value))
+        .map(|message| message.0)
+        .unwrap_or_else(|_| "JavaScript exception".to_owned());
+    // Even converting a thrown value to text may execute arbitrary JS.
+    control
+        .check()
+        .err()
+        .unwrap_or(ExtensionError::Script(message))
 }
 
 fn script_error(ctx: &Ctx<'_>, control: &Control, error: rquickjs::Error) -> ExtensionError {

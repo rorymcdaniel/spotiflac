@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::lyrics::http;
+use mornye_core::lyrics::payloads;
 use regex::Regex;
-use spotiflac_core::lyrics::payloads;
 use std::sync::{LazyLock, MutexGuard, TryLockError};
 use std::time::Duration;
 
@@ -187,12 +187,7 @@ impl BuiltinLyricsClient {
                 get
             }
             AppleLyricsSource::ZarzLrc => {
-                let endpoint = option_env!("SPOTIFLAC_APPLE_LYRICS_URL")
-                    .filter(|value| value.starts_with("https://"))
-                    .ok_or_else(|| {
-                        LyricsError::Unavailable("Optional lyrics service is not configured".into())
-                    })?;
-                let mut get = Request::new(endpoint);
+                let mut get = Request::new("https://api.zarz.moe/apple-music/lyrics");
                 get.timeout = Duration::from_secs(65);
                 // Let the backup use its account's storefront, since lyric
                 // availability differs between catalog regions.
@@ -258,7 +253,7 @@ mod tests {
     #[test]
     fn zarz_lrc_lyrics_credit_never_names_the_proxy() {
         let lyrics = LyricsResponse::from_text("[00:01.00]Example", "Zarz-LRC", "Zarz-LRC");
-        let saved = spotiflac_core::lyrics::lrc::with_metadata(&lyrics, "Track", "Artist");
+        let saved = mornye_core::lyrics::lrc::with_metadata(&lyrics, "Track", "Artist");
         assert!(saved.contains("source: Zarz-LRC"));
         assert!(!saved.contains("Paxsenix"));
     }

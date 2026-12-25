@@ -1,16 +1,87 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/utils/lyrics_parser.dart';
-import 'package:spotiflac/widgets/player_lyrics.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/utils/lyrics_parser.dart';
+import 'package:mornye/widgets/lyric_supplement_transition.dart';
+import 'package:mornye/widgets/player_lyrics.dart';
 
 void main() {
+  testWidgets('Material lyrics keep valid opacity as the spring settles', (
+    tester,
+  ) async {
+    final seek = ValueNotifier<Duration?>(null);
+    final show = ValueNotifier(false);
+    addTearDown(seek.dispose);
+    addTearDown(show.dispose);
+    final theme = AppTheme.dark();
+    const lyrics = ParsedLyrics(
+      synced: true,
+      wordSynced: false,
+      plainText: '',
+      lines: [
+        LyricLine(
+          time: Duration.zero,
+          end: Duration(seconds: 10),
+          text: 'Original',
+          romanization: 'Reading',
+          translation: 'Translation',
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playbackStateProvider.overrideWith(
+            (ref) => Stream.value(PlaybackState()),
+          ),
+          musicPlayerControllerProvider.overrideWith(
+            (ref) => throw StateError('Unexpected audio access'),
+          ),
+        ],
+        child: MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: show,
+              builder: (context, visible, _) => SyncedLyricsView(
+                lyrics: lyrics,
+                seekPreview: seek,
+                colorScheme: theme.colorScheme,
+                isActive: true,
+                showPronunciation: visible,
+                showTranslation: visible,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final lines = find.byType(LyricSupplementTransition);
+    expect(lines, findsNothing);
+    for (final visible in [true, false]) {
+      show.value = visible;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(lines, findsNWidgets(2));
+      for (final line in tester.widgetList<LyricSupplementTransition>(lines)) {
+        expect(line.visibility, inExclusiveRange(0, 1));
+      }
+      // Sample the first swing past the destination before settling.
+      await tester.pump(const Duration(milliseconds: 290));
+      expect(tester.takeException(), isNull);
+      await tester.pumpAndSettle();
+      expect(lines, visible ? findsNWidgets(2) : findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Material opens on a far line taller than the estimate', (
     tester,
   ) async {
@@ -90,6 +161,9 @@ void main() {
     final font = FontLoader('Google Sans Flex')
       ..addFont(rootBundle.load('assets/fonts/GoogleSansFlex.ttf'));
     await font.load();
+    // The new font is announced on a real event-loop turn. Take it now, or
+    // it lands after the test and relays out the binding's closing message.
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     final playback = StreamController<PlaybackState>.broadcast();
     final seek = ValueNotifier<Duration?>(null);
     addTearDown(playback.close);

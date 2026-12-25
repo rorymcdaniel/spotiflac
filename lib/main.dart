@@ -1,51 +1,112 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
+import 'package:mornye/services/audio_file_open_service.dart';
+import 'package:audio_service/audio_service.dart' show AudioService;
 import 'package:crypto/crypto.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart'
+    show SystemChrome, SystemUiMode, rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/app.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/models/library_database_models.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/runtime_profile_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/providers/theme_provider.dart';
-import 'package:spotiflac/services/notification_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/share_intent_service.dart';
-import 'package:spotiflac/services/cover_cache_manager.dart';
-import 'package:spotiflac/services/app_state_database.dart';
-import 'package:spotiflac/services/app_navigation_service.dart';
-import 'package:spotiflac/services/app_orientation.dart';
-import 'package:spotiflac/services/activity_attachment.dart';
-import 'package:spotiflac/services/app_crash_service.dart';
-import 'package:spotiflac/services/desktop_deep_links.dart';
-import 'package:spotiflac/services/desktop_diagnostics.dart';
-import 'package:spotiflac/services/desktop_library_watcher.dart';
-import 'package:spotiflac/services/music_player_service.dart';
-import 'package:spotiflac/services/player_widget_service.dart';
-import 'package:spotiflac/screens/now_playing_screen.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/local_library_scan_prefs.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/extension_auth_launcher.dart';
-import 'package:spotiflac/widgets/desktop/desktop_inspector.dart'
+import 'package:mornye/app.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/controllers/extension_auth_launcher.dart';
+import 'package:mornye/l10n/supported_locales.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/media_kinds_wiring.dart';
+import 'package:mornye/providers/moving_cover_wiring.dart';
+import 'package:mornye/providers/system_search_wiring.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/providers/user_profile_provider.dart';
+import 'package:mornye/services/notification_service.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/share_intent_service.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/services/startup_preferences.dart';
+import 'package:mornye/services/cover_cache_manager.dart';
+import 'package:mornye/services/track_artwork_folder.dart';
+import 'package:mornye/services/app_state_database.dart';
+import 'package:mornye/services/app_actions.dart';
+import 'package:mornye/services/app_navigation_service.dart';
+import 'package:mornye/services/app_orientation.dart';
+import 'package:mornye/services/activity_attachment.dart';
+import 'package:mornye/services/app_crash_service.dart';
+import 'package:mornye/services/background_favorites.dart';
+import 'package:mornye/services/desktop_deep_links.dart';
+import 'package:mornye/services/desktop_diagnostics.dart';
+import 'package:mornye/services/desktop_library_watcher.dart';
+import 'package:mornye/services/media_kit_playback_deck.dart';
+import 'package:mornye/services/link/desktop/link_desktop_host.dart';
+import 'package:mornye/services/link/desktop/link_phone_playback.dart';
+import 'package:mornye/services/link/features/link_phone_features.dart';
+import 'package:mornye/services/link/features/link_remote_playback.dart';
+import 'package:mornye/services/link/link_client_api.dart';
+import 'package:mornye/services/link/link_source_presence.dart';
+import 'package:mornye/services/link/together/link_together_controller.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/services/media_library_browser.dart';
+import 'package:mornye/services/music_player_service.dart';
+import 'package:mornye/services/playback_notification.dart';
+import 'package:mornye/services/player_widget_service.dart';
+import 'package:mornye/screens/library_hit_page.dart';
+import 'package:mornye/screens/outside_page.dart';
+import 'package:mornye/screens/now_playing_screen.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/android_tv.dart';
+import 'package:mornye/utils/image_cache_utils.dart' show growDesktopImageCache;
+import 'package:mornye/utils/local_library_scan_prefs.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/page_choices.dart';
+import 'package:mornye/utils/raster_snapshots.dart';
+import 'package:mornye/utils/view_display.dart';
+import 'package:mornye/widgets/desktop/desktop_commands.dart'
+    show desktopBindings, restoreDesktopSidebar;
+import 'package:mornye/widgets/desktop/desktop_inspector.dart'
     show bindDesktopFullScreenLyrics;
-import 'package:spotiflac/widgets/desktop/desktop_window.dart'
-    show listenDesktopWindowFullScreen;
+import 'package:mornye/widgets/desktop/desktop_player_bar.dart'
+    show desktopMiniPlayerLyrics;
+import 'package:mornye/widgets/desktop/desktop_table_columns.dart'
+    show restoreDesktopSongsColumns;
+import 'package:mornye/widgets/desktop/desktop_wheel_smoother.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart'
+    show listenDesktopWindowFullScreen, loadDesktopWindowFrame;
 
 final _log = AppLogger('Main');
 _StartupBenchmark? _startupBenchmark;
+
+/// Desktop binding: eases mouse wheel notches before they reach the
+/// scrollables (see [DesktopWheelSmoother]).
+class _DesktopBinding extends WidgetsFlutterBinding {
+  static _DesktopBinding? _instance;
+
+  static WidgetsBinding ensureInitialized() => _instance ??= _DesktopBinding();
+
+  late final _wheel = DesktopWheelSmoother.forBinding(
+    this,
+    dispatch: _handlePointerEvent,
+  );
+
+  void _handlePointerEvent(PointerEvent event) =>
+      super.handlePointerEvent(event);
+
+  @override
+  void handlePointerEvent(PointerEvent event) {
+    if (_wheel.handlePointerEvent(event)) return;
+    super.handlePointerEvent(event);
+  }
+}
 
 void main() {
   if (const bool.fromEnvironment('CORE_BACKEND_STARTUP_BENCHMARK')) {
@@ -55,17 +116,48 @@ void main() {
   // Native backend crashes still can't be caught here.
   runZonedGuarded(
     () async {
-      final binding = WidgetsFlutterBinding.ensureInitialized();
+      final binding = isDesktopPlatform && kDesktopWheelSmoothing
+          ? _DesktopBinding.ensureInitialized()
+          : WidgetsFlutterBinding.ensureInitialized();
+      // The preferences plugin answers without an Activity, so on Android
+      // the load overlaps the Activity's creation.
+      final preferences = loadStartupPreferences();
+      // Desktop: log files and the unclean-exit marker, awaited before the
+      // error hooks below start writing to them.
+      final desktopDiagnostics = DesktopDiagnostics.initialize();
+      Future<(InstallationState?, Object?)>? installMarker;
       if (Platform.isAndroid) {
         // A media service can start the engine before MainActivity registers
         // the backend and platform channels. Calls made earlier would fail or
-        // never be answered, leaving extensions uninitialized.
+        // never be answered, leaving extensions uninitialized. Playback has
+        // its channels on the engine, so a car's media browser that started
+        // the app can browse and play at once.
+        if (!isActivityAttached(binding)) {
+          unawaited(_startBackgroundPlayback());
+        }
         await waitForActivityAttachment(binding);
+        unawaited(RasterSnapshots.start());
+        // Overlap the install marker IPC with preferences and orientation.
+        installMarker = PlatformBridge.ensureInstallMarker()
+            .then<(InstallationState?, Object?)>(
+              (state) => (state, null),
+              onError: (Object error) => (null, error),
+            );
+        // Android 15 and later enforce this; older versions stop the app
+        // above the navigation bar, so no screen could reach the bottom edge.
+        unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
       }
-      // Desktop: log files and the unclean-exit marker, before the error
-      // hooks below start writing to them.
-      await DesktopDiagnostics.initialize();
-      await setAppOrientation();
+      // Asked after attachment, so an app a media browser started long
+      // before it opens still reads the current wallpaper colors.
+      final dynamicColors = DynamicColors.request();
+      // Count time spent loading settings and orientation against the
+      // palette's budget. A later answer still reaches the live theme.
+      final launchPalette = dynamicColors.settle(
+        const Duration(milliseconds: 100),
+      );
+      // Awaited before runApp, which reports a failure once.
+      final orientation = _initializeOrientation()..ignore();
+      if (isDesktopPlatform) MediaKitPlaybackDeck.releaseOutputsOnExit();
       LicenseRegistry.addLicense(() async* {
         yield LicenseEntryWithLineBreaks(
           const [AppInfo.appName],
@@ -94,13 +186,17 @@ void main() {
           'roxmltree',
         ], await rootBundle.loadString('assets/licenses/native_data_jobs.txt'));
         yield LicenseEntryWithLineBreaks(const [
+          'Unihan (Unicode Han Database)',
+          'phrase-pinyin-data',
+        ], await rootBundle.loadString('assets/licenses/romanization.txt'));
+        yield LicenseEntryWithLineBreaks(const [
           'FFmpeg',
         ], await rootBundle.loadString('assets/licenses/ffmpeg.txt'));
         // FFmpegKit (mobile) and the Linux and Windows FFmpeg builds.
         yield LicenseEntryWithLineBreaks(const [
           'FFmpeg',
           'FFmpegKit',
-        ], await rootBundle.loadString('assets/licenses/lgpl-3.0.txt'));
+        ], await rootBundle.loadString('LICENSE'));
         if (Platform.isAndroid) {
           yield LicenseEntryWithLineBreaks(const [
             'libusb',
@@ -119,31 +215,69 @@ void main() {
       });
       _startupBenchmark?.observeFirstFrame();
 
+      await desktopDiagnostics;
       final previousOnError = FlutterError.onError;
       FlutterError.onError = (details) {
         previousOnError?.call(details);
-        _log.e('Uncaught Flutter error: ${details.exceptionAsString()}');
+        // The context names what was being done, such as the channel.
+        final context = details.context?.toDescription();
+        _log.e(
+          'Uncaught Flutter error: ${details.exceptionAsString()}'
+          '${context == null ? '' : ' ($context)'}'
+          '${firstStackFrames(details.stack)}',
+        );
         unawaited(
-          AppCrashService.recordRuntimeError(details.exception, details.stack),
+          AppCrashService.recordRuntimeError(
+            details.exception,
+            details.stack,
+            handled: true,
+          ),
         );
       };
       WidgetsBinding.instance.platformDispatcher.onError = (error, stack) {
-        _log.e('Uncaught platform error: $error');
+        _log.e('Uncaught platform error: $error${firstStackFrames(stack)}');
         unawaited(AppCrashService.recordRuntimeError(error, stack));
         return true;
       };
 
-      final prefs = await SharedPreferences.getInstance();
-      await _prepareAndroidInstallationState(prefs);
-      final bootstrapSettings = loadBootstrapSettings(prefs);
+      final prefs = await preferences;
+      PageChoices.restore(prefs);
+      var bootstrapSettings = loadBootstrapSettings(prefs);
+      // The SAF check overlaps the install marker read. An installation
+      // reset rewrites the settings, so its result is then replaced.
+      var safValidation = _startSafTreeValidation(bootstrapSettings);
+      if (await _prepareAndroidInstallationState(
+        prefs,
+        installMarker: installMarker,
+      )) {
+        bootstrapSettings = loadBootstrapSettings(prefs);
+        safValidation = _startSafTreeValidation(bootstrapSettings);
+      }
       musicPlayerRuntime.configure(bootstrapSettings);
+      installMediaKindPlayback();
+      if (Platform.isAndroid) {
+        AudioService.setAndroidBrowserStartHandler(_startBrowserPlayback);
+      }
+      if (isDesktopPlatform) {
+        unawaited(loadDesktopWindowFrame());
+        restoreDesktopSidebar(prefs);
+        desktopMiniPlayerLyrics.value = PageChoices.miniPlayerLyrics;
+        desktopBindings.restore(prefs);
+        restoreDesktopSongsColumns(prefs);
+      }
       final bootstrapTheme = loadBootstrapThemeSettings(prefs);
-      final initialSafAccessLost = await _detectInitialSafAccessLoss(
-        bootstrapSettings,
-      );
+      final initialSafValidation = safValidation == null
+          ? null
+          : _detectInitialSafAccessLoss(safValidation);
       final runtimeProfile = await _resolveRuntimeProfile(prefs);
       _configureImageCache(runtimeProfile);
-
+      await orientation;
+      // Usually answered by now, so the first frame has the final theme. Only
+      // a Material theme with dynamic color uses the answer.
+      if (bootstrapTheme.style != AppThemeStyle.mornye &&
+          bootstrapTheme.useDynamicColor) {
+        await launchPalette;
+      }
       runApp(
         ProviderScope(
           overrides: [
@@ -159,18 +293,87 @@ void main() {
               !Platform.isAndroid || runtimeProfile.enableBackdropBlur,
             ),
             initialSettingsProvider.overrideWithValue(bootstrapSettings),
-            initialSafAccessLostProvider.overrideWithValue(
-              initialSafAccessLost,
+            initialProfilePreferencesProvider.overrideWithValue(prefs),
+            initialSafValidationProvider.overrideWithValue(
+              initialSafValidation,
             ),
             initialThemeSettingsProvider.overrideWithValue(bootstrapTheme),
+            initialDynamicColorsProvider.overrideWithValue(dynamicColors),
+            // While the paired desktop plays in the phone's place, the
+            // player screens show and drive it; on the desktop, the phone
+            // it follows.
+            activeRemotePlaybackProvider.overrideWith(
+              (ref) =>
+                  ref.watch(linkRemotePlaybackProvider) ??
+                  ref.watch(linkFollowedPhonePlaybackProvider),
+            ),
+            // Songs picked on the desktop go to the chosen phone, also
+            // before it plays in the desktop's place.
+            pickRemotePlaybackProvider.overrideWith(
+              (ref) =>
+                  ref.watch(linkRemotePlaybackProvider) ??
+                  ref.watch(linkPickPhonePlaybackProvider),
+            ),
+            // Playing together, this phone sounds while its screens show
+            // the computer: its volume controls stay its own.
+            soundsBesideRemoteProvider.overrideWith(
+              (ref) => ref.watch(
+                linkPlayTogetherProvider.select((state) => state.active),
+              ),
+            ),
+            // Also while songs transfer, so the computer can still ask for
+            // this phone's files and hear how a transfer stands, and while
+            // the two play together.
+            linkKeepConnectedProvider.overrideWith(
+              (ref) =>
+                  ref.watch(linkRemotePlaybackProvider) != null ||
+                  ref.watch(linkPhoneTransfersActiveProvider) ||
+                  ref.watch(
+                    linkPlayTogetherProvider.select((state) => state.active),
+                  ),
+            ),
           ],
           child: EagerInitialization(
-            child: SpotiFLACApp(
+            child: MornyeApp(
               disableOverscrollEffects: runtimeProfile.disableOverscrollEffects,
             ),
           ),
         ),
       );
+      musicPlayerRuntime.prepareCovers();
+      // Waits until startup settles, then analyzes how songs sound for
+      // Autoplay. Media browsers that start without the app shell skip it.
+      musicPlayerRuntime.startSongAnalysis();
+      unawaited(
+        AppActionService.instance.initialize(
+          onAction: _runAppAction,
+          onPlay: (query, extras) async {
+            await restorePersistedPlaybackSession();
+            final handler = await initMusicPlayer();
+            if (await handler.playSpoken(query, extras)) return true;
+            if (Platform.isAndroid) {
+              query.trim().isEmpty
+                  ? ShellNavigationService.requestTab(ShellTab.library)
+                  : _openSearch(query: query);
+            }
+            return false;
+          },
+          onContinue: (title, artist, position) async {
+            await restorePersistedPlaybackSession();
+            final handler = await initMusicPlayer();
+            if (await handler.continueSong(title, artist, position)) return;
+            ShellNavigationService.requestSearch(
+              query: '$title $artist',
+              atLaunch: true,
+            );
+          },
+          onSearch: (query) => _openSearch(query: query),
+          onOpen: _openSearchResult,
+          onPage: openNotificationLink,
+        ),
+      );
+      NotificationService().onOpen = (link) =>
+          unawaited(openNotificationLink(link));
       if (Platform.isAndroid || Platform.isIOS) {
         unawaited(
           PlayerWidgetService.instance.initialize((command) async {
@@ -199,6 +402,53 @@ void main() {
       unawaited(AppCrashService.recordRuntimeError(error, stack));
     },
   );
+}
+
+void _openSearch({String? query, bool identify = false}) {
+  // Now Playing or another page over the shell would cover Search.
+  AppNavigationService.rootNavigatorKey.currentState?.popUntil(
+    (route) => route.isFirst,
+  );
+  ShellNavigationService.requestSearch(
+    query: query,
+    identify: identify,
+    atLaunch: true,
+  );
+}
+
+/// Plays the song, or shows the album, artist or playlist, a result of the
+/// system's search names. One gone from the Library is searched for instead.
+Future<bool> _openSearchResult(String id) async {
+  final hit = MediaLibraryBrowser.parseSearchId(id);
+  if (hit == null) return false;
+  if (hit.kind == LibrarySearchKind.songs) {
+    await restorePersistedPlaybackSession();
+    final handler = await initMusicPlayer();
+    if (await handler.playBrowserItem(id)) return true;
+  } else {
+    final found = await musicPlayerRuntime.browser.found(id);
+    if (found != null) return openLibraryHit(found);
+  }
+  _openSearch(query: hit.title);
+  return true;
+}
+
+Future<bool> _runAppAction(AppAction action) async {
+  switch (action) {
+    case AppAction.search || AppAction.recognize:
+      _openSearch(identify: action == AppAction.recognize);
+      return true;
+    case AppAction.shuffle || AppAction.loved:
+      await restorePersistedPlaybackSession();
+      final handler = await initMusicPlayer();
+      final played = await handler.playBrowserItem(
+        action == AppAction.shuffle
+            ? MediaLibraryBrowser.shuffleId
+            : MediaLibraryBrowser.playLovedId,
+      );
+      if (!played) ShellNavigationService.requestTab(ShellTab.library);
+      return played;
+  }
 }
 
 // Opt-in release measurement. The ordinary startup path owns initialization;
@@ -274,20 +524,92 @@ class _StartupBenchmark {
   }
 }
 
+/// The player, its saved session and the media controls, from the stored
+/// settings, for a media browser such as Android Auto that starts the app
+/// without an Activity. The app shell takes the controls over once it opens.
+Future<void> _startBackgroundPlayback() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    // An Activity that attached meanwhile runs the full startup instead.
+    if (isActivityAttached(WidgetsBinding.instance)) return;
+    final settings = loadBootstrapSettings(prefs);
+    final runtime = musicPlayerRuntime
+      ..configure(settings)
+      ..prepareCovers();
+    final l10n = appLocalizationsFor(settings.locale);
+    runtime.updateStrings(
+      unknownTitle: l10n.unknownTitle,
+      unknownArtist: l10n.unknownArtist,
+    );
+    final dependencies = runtime.dependencies;
+    runtime.configureBackgroundNotification(
+      presentation: PlaybackNotification(
+        mornye: loadBootstrapThemeSettings(prefs).style == AppThemeStyle.mornye,
+        favoriteLabel: l10n.trackOptionAddToLoved,
+        unfavoriteLabel: l10n.trackOptionRemoveFromLoved,
+        shuffleOnLabel: l10n.nowPlayingShuffleOn,
+        shuffleOffLabel: l10n.nowPlayingPlayInOrder,
+      ),
+      favorites: BackgroundFavorites(
+        library: dependencies.libraryDatabase,
+        history: dependencies.historyDatabase,
+        collections: dependencies.collectionsDatabase,
+        covers: dependencies.coverStore,
+      ),
+    );
+    installMediaKindPlayback();
+    AudioService.setAndroidBrowserStartHandler(_startBrowserPlayback);
+    await _startBrowserPlayback();
+  } catch (error, stack) {
+    _log.e('Failed to start playback without the app open', error, stack);
+  }
+}
+
+Future<void> _startBrowserPlayback() async {
+  await musicPlayerRuntime.restoreSession();
+  await musicPlayerRuntime.initialize();
+}
+
+/// Resolves Android TV, then the orientation, alongside the other startup
+/// calls.
+Future<void> _initializeOrientation() async {
+  await initializeAndroidTv();
+  // MainActivity.onCreate already asks phones for portrait and lets tablets
+  // follow the device, as the request below would, and the router observer
+  // repeats it on the first page. TV gets fixed landscape there and the user
+  // landscape here.
+  if (Platform.isAndroid && !isAndroidTv) return;
+  await setAppOrientation();
+}
+
 const _runtimeProfileTierKey = 'runtime_profile_tier_v1';
 
-Future<void> _prepareAndroidInstallationState(SharedPreferences prefs) async {
-  if (!Platform.isAndroid) return;
+/// Returns whether a restored-installation reset started, which may have
+/// rewritten the stored settings.
+Future<bool> _prepareAndroidInstallationState(
+  SharedPreferences prefs, {
+  Future<(InstallationState?, Object?)>? installMarker,
+}) async {
+  if (!Platform.isAndroid) return false;
 
+  var resetStarted = false;
   try {
     final hasPersistedSettings = hasPersistedAppSettings(prefs);
-    final installState = await PlatformBridge.ensureInstallMarker();
+    final InstallationState installState;
+    if (installMarker != null) {
+      final (state, error) = await installMarker;
+      if (error != null) throw error;
+      installState = state!;
+    } else {
+      installState = await PlatformBridge.ensureInstallMarker();
+    }
     final shouldReset = shouldResetRestoredInstallation(
       hasPersistedSettings: hasPersistedSettings,
       installState: installState,
     );
-    if (!shouldReset) return;
+    if (!shouldReset) return false;
 
+    resetStarted = true;
     _log.w(
       'Android restored state into a fresh installation; resetting '
       'installation-bound settings',
@@ -301,25 +623,47 @@ Future<void> _prepareAndroidInstallationState(SharedPreferences prefs) async {
     // bridge implementation prevents install-marker inspection.
     _log.w('Failed to inspect restored installation state: $e');
   }
+  return resetStarted;
 }
 
-Future<bool> _detectInitialSafAccessLoss(AppSettings settings) async {
+/// Starts the startup SAF grant check for [settings]. A failure is captured
+/// with the result, so a check that is replaced never reports an error.
+Future<(bool, Object?)>? _startSafTreeValidation(AppSettings settings) {
   if (!Platform.isAndroid ||
       settings.isFirstLaunch ||
       settings.storageMode != 'saf' ||
       settings.downloadTreeUri.isEmpty) {
-    return false;
+    return null;
   }
 
-  try {
-    return !await PlatformBridge.validateSafTreeAccess(
-      settings.downloadTreeUri,
-    ).timeout(const Duration(seconds: 2));
-  } catch (e) {
+  return PlatformBridge.validateSafTreeAccess(settings.downloadTreeUri)
+      .timeout(const Duration(seconds: 2))
+      .then<(bool, Object?)>(
+        (accessible) => (accessible, null),
+        onError: (Object error) => (true, error),
+      );
+}
+
+/// True when the grant is lost, null when the check gave no answer.
+Future<bool?> _detectInitialSafAccessLoss(
+  Future<(bool, Object?)> validation,
+) async {
+  final (accessible, error) = await validation;
+  if (error != null) {
     // A transient bridge failure must not trap the user at launch. Download
     // preflight validates strictly again before any write starts.
-    _log.w('Failed to validate SAF access during startup: $e');
-    return false;
+    _log.w('Failed to validate SAF access during startup: $error');
+    return null;
+  }
+  return !accessible;
+}
+
+Future<void> _cacheRuntimeTier(SharedPreferences prefs, String tier) async {
+  try {
+    await prefs.setString(_runtimeProfileTierKey, tier);
+  } catch (error) {
+    // The tier is already available for this launch.
+    debugPrint('Failed to cache runtime profile: $error');
   }
 }
 
@@ -333,7 +677,7 @@ Future<_RuntimeProfile> _resolveRuntimeProfile(SharedPreferences prefs) async {
   const defaults = _RuntimeProfile.standard();
 
   if (!Platform.isAndroid) {
-    await prefs.setString(_runtimeProfileTierKey, defaults.tier);
+    unawaited(_cacheRuntimeTier(prefs, defaults.tier));
     return defaults;
   }
 
@@ -348,7 +692,7 @@ Future<_RuntimeProfile> _resolveRuntimeProfile(SharedPreferences prefs) async {
         : androidInfo.physicalRamSize >= 6000
         ? const _RuntimeProfile.high()
         : defaults;
-    await prefs.setString(_runtimeProfileTierKey, profile.tier);
+    unawaited(_cacheRuntimeTier(prefs, profile.tier));
     return profile;
   } catch (e) {
     debugPrint('Failed to resolve runtime profile: $e');
@@ -362,6 +706,18 @@ void _configureImageCache(_RuntimeProfile runtimeProfile) {
   // full-resolution images simultaneously.
   imageCache.maximumSize = runtimeProfile.imageCacheMaximumSize;
   imageCache.maximumSizeBytes = runtimeProfile.imageCacheMaximumSizeBytes;
+  _fitImageCacheToWindow();
+}
+
+/// On a computer the window's size sets how many covers show at once.
+void _fitImageCacheToWindow() {
+  if (!isDesktopPlatform) return;
+  final window = WidgetsBinding.instance.platformDispatcher.implicitView;
+  if (window == null) return;
+  growDesktopImageCache(
+    PaintingBinding.instance.imageCache,
+    window.physicalSize,
+  );
 }
 
 class _RuntimeProfile {
@@ -432,10 +788,14 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
   bool _autoScanTriggeredOnLaunch = false;
   StreamSubscription<void>? _verificationNotificationSubscription;
   StreamSubscription<void>? _extensionAuthCallbackSubscription;
-  DesktopDeepLinks? _desktopDeepLinks;
+  DesktopDeepLinks? _deepLinks;
   DesktopLibraryWatcher? _desktopLibraryWatcher;
   ProviderSubscription<bool>? _desktopLibraryWatchSub;
   ProviderSubscription<List<LocalLibrarySource>>? _desktopLibrarySourcesSub;
+  ProviderSubscription<Object?>? _stationMovesSub;
+  void Function()? _browserStartsUndo;
+  ProviderSubscription<Object?>? _movingCoverSub;
+  SystemSearchSync? _systemSearch;
 
   @override
   void initState() {
@@ -443,6 +803,8 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _logRefreshRate();
+      unawaited(TrackArtworkFolder.instance.initialize());
       _verificationNotificationSubscription =
           PlatformBridge.verificationNotificationEvents().listen(
             (_) => unawaited(_consumeVerificationNotification()),
@@ -452,14 +814,29 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
             (_) => unawaited(_completeExtensionCallback()),
           );
       // After the callback subscription, so a launch URL is not missed.
+      _deepLinks = DesktopDeepLinks(handleCallbacks: isDesktopPlatform)
+        ..start();
       if (isDesktopPlatform) {
-        _desktopDeepLinks = DesktopDeepLinks()..start();
         listenDesktopWindowFullScreen();
         bindDesktopFullScreenLyrics();
+        // Starts the Mornye Link server when the owner turned it on.
+        ref.read(linkDesktopHostProvider);
+        // Hides a phone's songs while it is not connected.
+        ref.read(linkSourcePresenceProvider);
       }
       _initializeAppServices();
       _initializeExtensions();
       _initializeDeferredProviders();
+      installAppPodcastChapters(ref);
+      _stationMovesSub = watchStationMoves(ref);
+      _browserStartsUndo = noteBrowserStarts(ref);
+      if (Platform.isIOS) {
+        _movingCoverSub = watchMovingCover(ref);
+        _systemSearch = SystemSearchSync(
+          ref,
+          strings: () => appLocalizationsFor(ref.read(settingsProvider).locale),
+        );
+      }
     });
   }
 
@@ -472,34 +849,62 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     _localLibraryWarmupTimer?.cancel();
     _verificationNotificationSubscription?.cancel();
     _extensionAuthCallbackSubscription?.cancel();
-    unawaited(_desktopDeepLinks?.dispose());
+    unawaited(_deepLinks?.dispose());
     _desktopLibraryWatchSub?.close();
+    _stationMovesSub?.close();
+    _browserStartsUndo?.call();
+    _movingCoverSub?.close();
+    _systemSearch?.dispose();
     _stopDesktopLibraryWatcher();
     NotificationService().verificationNotifications.setHandler(null);
     super.dispose();
   }
 
   @override
+  void didChangeMetrics() {
+    _fitImageCacheToWindow();
+    _logRefreshRate();
+    refreshAppOrientationForDisplay();
+  }
+
+  double? _loggedRefreshRate;
+
+  /// Notes the refresh rate the device gives the app, each time it changes,
+  /// so a report of choppy motion shows whether the phone held the app at
+  /// 60 Hz.
+  void _logRefreshRate() {
+    if (!mounted) return;
+    final rate = displayOf(View.maybeOf(context))?.refreshRate;
+    if (rate == null || rate == _loggedRefreshRate) return;
+    _loggedRefreshRate = rate;
+    _log.i('Display refresh rate: ${rate.toStringAsFixed(0)} Hz');
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _logRefreshRate();
+      if (TrackArtworkFolder.instance.enabled) {
+        unawaited(TrackArtworkFolder.instance.refresh());
+      }
       unawaited(_consumeVerificationNotification());
       CoverCacheManager.scheduleMaintenance();
       // Native downloads can finish while Flutter is suspended. Refresh the
       // persisted history even when no queued item remains to reconcile.
-      if (ref.exists(downloadHistoryProvider)) {
+      if (ref.read(downloadHistoryProvider.exists)) {
         unawaited(
-          ref.read(downloadHistoryProvider.notifier).reloadFromStorage(),
+          ref.read(downloadHistoryProvider.notifier).refreshFromStorage(),
         );
       }
       _maybeAutoScanLocalLibrary();
-      if (ref.exists(localLibraryProvider)) {
+      if (ref.read(localLibraryProvider.exists)) {
         unawaited(
           ref
               .read(localLibraryProvider.notifier)
               .refreshSourceAvailability(scanReconnected: true),
         );
       }
-      if (ref.exists(downloadQueueProvider)) {
+      if (ref.read(downloadQueueProvider.exists)) {
         ref
             .read(downloadQueueProvider.notifier)
             .resumePendingDownloadsOnForeground();
@@ -508,7 +913,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
       CoverCacheManager.stopMaintenance();
       // Last reliable moment before the OS may kill the process: make sure
       // any debounced download-queue persistence reaches disk.
-      if (ref.exists(downloadQueueProvider)) {
+      if (ref.read(downloadQueueProvider.exists)) {
         unawaited(
           ref
               .read(downloadQueueProvider.notifier)
@@ -518,7 +923,6 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
               }),
         );
       }
-      // Backgrounded: release idle native runtimes and connections.
       unawaited(PlatformBridge.releaseNativeMemory());
     }
   }
@@ -564,7 +968,6 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     }
   }
 
-  /// Desktop watches library folders unless automatic scans are off.
   static bool _desktopLibraryWatchEnabled(AppSettings settings) =>
       settings.localLibraryEnabled && settings.localLibraryAutoScan != 'off';
 
@@ -573,14 +976,15 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
   void _updateDesktopLibraryWatcher() {
     if (!isDesktopPlatform || !mounted) return;
     if (!_desktopLibraryWatchEnabled(ref.read(settingsProvider)) ||
-        !ref.exists(localLibraryProvider)) {
+        !ref.read(localLibraryProvider.exists)) {
       _stopDesktopLibraryWatcher();
       return;
     }
     if (_desktopLibraryWatcher != null) return;
     final watcher = _desktopLibraryWatcher = DesktopLibraryWatcher(
-      scanSource: (sourceId) =>
-          ref.read(localLibraryProvider.notifier).startSourceScan(sourceId),
+      scanSource: (sourceId) => ref
+          .read(localLibraryProvider.notifier)
+          .startSourceScan(sourceId, notify: false, waitForCurrentScan: true),
       isScanning: () => ref.read(localLibraryProvider).isScanning,
     );
     _desktopLibrarySourcesSub = ref.listenManual<List<LocalLibrarySource>>(
@@ -642,7 +1046,10 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
     if (pendingSourceId != null && pendingSourceId.trim().isNotEmpty) {
       await ref
           .read(localLibraryProvider.notifier)
-          .startSourceScan(pendingSourceId.trim());
+          .startSourceScan(
+            pendingSourceId.trim(),
+            notify: prefs.getBool(localLibraryActiveScanNotifyKey) ?? true,
+          );
       return;
     }
     final lastScanned = readLocalLibraryLastScannedAt(prefs);
@@ -665,16 +1072,18 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
       }
     }
 
-    await ref.read(localLibraryProvider.notifier).scanAllSources();
+    await ref.read(localLibraryProvider.notifier).scanAllSources(notify: false);
   }
 
   Future<void> _initializeAppServices() async {
     try {
-      await CoverCacheManager.initialize();
-      CoverCacheManager.scheduleMaintenance();
       await Future.wait([
+        CoverCacheManager.initialize().then(
+          (_) => CoverCacheManager.scheduleMaintenance(),
+        ),
         NotificationService().initialize(),
         ShareIntentService().initialize(),
+        AudioFileOpenService.instance.initialize(),
       ]);
     } catch (e) {
       debugPrint('Failed to initialize app services: $e');

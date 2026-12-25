@@ -4,13 +4,13 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/metadata_separators.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/services/download_metadata_embedding.dart';
-import 'package:spotiflac/services/ffmpeg_service.dart';
-import 'package:spotiflac/utils/artist_utils.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/metadata_separators.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/services/download_metadata_embedding.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/utils/artist_utils.dart';
 
 class EmbeddingHarness {
   final events = <String>[];
@@ -86,6 +86,49 @@ Future<void> _expectDeleted(Iterable<String> paths) => _eventually(() async {
 
 void main() {
   test(
+    'excluded download tags clear provider values in both writers',
+    () async {
+      const track = Track(
+        id: 'example',
+        name: 'Title',
+        artistName: 'Artist',
+        albumName: 'Album',
+        duration: 100,
+        genre: 'Rock',
+        comment: 'Source',
+        composer: 'Writer',
+      );
+      final defaults = AppSettings.fromJson({});
+      expect(defaults.excludedDownloadTags, isEmpty);
+      final settings = AppSettings.fromJson(
+        defaults
+            .copyWith(
+              embedLyrics: false,
+              excludedDownloadTags: ['comment', 'genre', 'title'],
+            )
+            .toJson(),
+      );
+      final harness = EmbeddingHarness(nativeSuccess: false);
+      await harness.service.embed(
+        '/example/song.mp3',
+        track,
+        settings: settings,
+        extensionState: const ExtensionState(),
+        format: 'mp3',
+        genre: 'Jazz',
+        comment: 'Provider',
+      );
+      for (final key in ['comment', 'genre']) {
+        expect(harness.nativeWrites.single[key], '');
+        expect(harness.fallbackWrites.single[key.toUpperCase()], '');
+      }
+      expect(harness.nativeWrites.single['title'], 'Title');
+      expect(harness.fallbackWrites.single['COMPOSER'], 'Writer');
+      expect(track.genre, 'Rock');
+    },
+  );
+
+  test(
     'download separators reach native tags and FFmpeg fallback without changing the track',
     () async {
       const track = Track(
@@ -126,7 +169,7 @@ void main() {
     },
   );
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory directory;
@@ -427,6 +470,27 @@ void main() {
     },
   );
 
+  test(
+    'header-only download lyrics fall back to fetched lyrics before embedding',
+    () async {
+      for (final format in ['flac', 'm4a', 'mp3', 'opus']) {
+        final harness = EmbeddingHarness();
+        final result = await harness.service.embed(
+          '${directory.path}/song.$format',
+          track,
+          settings: const AppSettings(lyricsMode: 'embed'),
+          extensionState: const ExtensionState(),
+          format: format,
+          lyricsLrc: '[ar:Artist]\n[ti:Song]\n[00:01.00]',
+        );
+        expect(harness.events, ['lyrics', 'native']);
+        expect(result, '[00:01.00]Line');
+        expect(harness.nativeWrites.single['lyrics'], result);
+        expect(await File('${directory.path}/song.lrc').exists(), isFalse);
+      }
+    },
+  );
+
   for (final invalidLyrics in [
     '[instrumental:true]',
     '[ar:Artist]\n[ti:Song]',
@@ -499,6 +563,96 @@ void main() {
       expect(await coverFile.exists(), isFalse);
     },
   );
+
+  test(
+    'mixed playlist artwork survives eviction while lyrics are pending',
+    () async {
+      final lyricsStarted = Completer<void>();
+      final lyricsReady = Completer<String>();
+      final paths = <String, String>{};
+      final harness = EmbeddingHarness(
+        loadCover: (url, _) async {
+          final path = '${directory.path}/playlist-cover-${paths.length}.jpg';
+          paths[url] = path;
+          await File(path).writeAsBytes([1, 2, 3]);
+          return path;
+        },
+        loadLyrics: (_) {
+          lyricsStarted.complete();
+          return lyricsReady.future;
+        },
+      );
+      final first = harness.service.embed(
+        '${directory.path}/slow.flac',
+        track.copyWith(coverUrl: 'https://example.test/cover-0'),
+        settings: const AppSettings(),
+        extensionState: const ExtensionState(),
+        format: 'flac',
+      );
+      await lyricsStarted.future;
+      for (var index = 1; index < 12; index++) {
+        await harness.service.embed(
+          '${directory.path}/song-$index.flac',
+          track.copyWith(coverUrl: 'https://example.test/cover-$index'),
+          settings: const AppSettings(embedLyrics: false),
+          extensionState: const ExtensionState(),
+          format: 'flac',
+        );
+      }
+      lyricsReady.complete('[00:01.00]Line');
+      await first;
+      expect(
+        harness.nativeWrites.last['cover_path'],
+        paths['https://example.test/cover-0'],
+      );
+      harness.service.clearCoverCache();
+      await _expectDeleted(paths.values);
+    },
+  );
+
+  test('queue cache cleanup waits for every active cover writer', () async {
+    final cover = await File(
+      '${directory.path}/shared.jpg',
+    ).writeAsBytes([1, 2, 3]);
+    final started = Completer<void>();
+    final gates = {'first': Completer<void>(), 'second': Completer<void>()};
+    var writers = 0;
+    var downloads = 0;
+    final stillPresent = <bool>[];
+    final service = DownloadMetadataEmbedding(
+      onReplayGain: (_, _, _) {},
+      loadCover: (_, _) async {
+        downloads++;
+        return cover.path;
+      },
+      editMetadata: (path, fields) async {
+        expect(fields['cover_path'], cover.path);
+        if (++writers == 2) started.complete();
+        await gates[path]!.future;
+        stillPresent.add(await cover.exists());
+        return {'success': true, 'method': 'rust'};
+      },
+    );
+    Future<String?> embed(String path) => service.embed(
+      path,
+      track.copyWith(coverUrl: 'https://example.test/shared.jpg'),
+      settings: const AppSettings(embedLyrics: false),
+      extensionState: const ExtensionState(),
+      format: 'flac',
+    );
+    final first = embed('first');
+    final second = embed('second');
+    await started.future;
+    service.clearCoverCache();
+    gates['first']!.complete();
+    await first;
+    expect(await cover.exists(), isTrue);
+    gates['second']!.complete();
+    await second;
+    expect(downloads, 1);
+    expect(stillPresent, [true, true]);
+    await _expectDeleted([cover.path]);
+  });
 
   test(
     'failed covers retry and cache dimensions select separate artwork',

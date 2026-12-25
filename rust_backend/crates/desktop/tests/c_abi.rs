@@ -2,11 +2,11 @@
 //! The library keeps process-wide state, so every test shares one
 //! initialization and uses its own call IDs.
 
-use serde_json::{Value, json};
-use spotiflac_desktop::{
-    implemented_methods, kind, spotiflac_call, spotiflac_cancel, spotiflac_free, spotiflac_init,
-    spotiflac_subscribe, spotiflac_unsubscribe,
+use mornye_desktop::{
+    implemented_methods, kind, mornye_call, mornye_cancel, mornye_free, mornye_init,
+    mornye_subscribe, mornye_unsubscribe,
 };
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::path::PathBuf;
@@ -32,14 +32,14 @@ extern "C" fn callback(id: u64, kind: i32, data: *const u8, len: usize) {
         Vec::new()
     } else {
         // SAFETY: the library passes a buffer of `len` bytes that stays valid
-        // until `spotiflac_free`.
+        // until `mornye_free`.
         #[allow(unsafe_code)]
         unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
     };
     // Dart copies, then frees.
     #[allow(unsafe_code)]
     unsafe {
-        spotiflac_free(data.cast_mut(), len)
+        mornye_free(data.cast_mut(), len)
     };
     let inbox = inbox();
     inbox
@@ -84,7 +84,7 @@ fn fixture() -> &'static Fixture {
         .to_string();
         #[allow(unsafe_code)]
         unsafe {
-            spotiflac_init(Some(callback), config.as_ptr(), config.len())
+            mornye_init(Some(callback), config.as_ptr(), config.len())
         };
     });
     fixture
@@ -124,7 +124,7 @@ fn call_raw(method: &str, args: &str, bytes: Option<&[u8]>) -> (i32, Vec<u8>) {
     let (pointer, len) = bytes.map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
     #[allow(unsafe_code)]
     unsafe {
-        spotiflac_call(id, method.as_ptr(), args.as_ptr(), args.len(), pointer, len)
+        mornye_call(id, method.as_ptr(), args.as_ptr(), args.len(), pointer, len)
     };
     wait_for(id, Duration::from_secs(30))
 }
@@ -142,7 +142,7 @@ fn call(method: &str, args: Value) -> Result<Value, Value> {
 #[test]
 fn sanitize_filename_returns_result_payload() {
     let result = call("sanitizeFilename", json!({"filename": "a/b:c?.flac"})).unwrap();
-    let expected = spotiflac_mobile::sanitize_filename("a/b:c?.flac".into());
+    let expected = mornye_mobile::sanitize_filename("a/b:c?.flac".into());
     assert_eq!(result, Value::String(expected));
 }
 
@@ -253,13 +253,13 @@ fn owner_methods_require_initialization_then_round_trip_settings() {
 #[test]
 fn library_scan_progress_is_pushed_while_subscribed() {
     fixture();
-    spotiflac_subscribe(kind::LIBRARY_SCAN_PROGRESS);
-    spotiflac_subscribe(kind::LIBRARY_SCAN_PROGRESS);
+    mornye_subscribe(kind::LIBRARY_SCAN_PROGRESS);
+    mornye_subscribe(kind::LIBRARY_SCAN_PROGRESS);
     let (event_kind, data) = wait_matching(0, Duration::from_secs(10), |(event_kind, _)| {
         *event_kind == kind::LIBRARY_SCAN_PROGRESS
     });
-    spotiflac_unsubscribe(kind::LIBRARY_SCAN_PROGRESS);
-    spotiflac_unsubscribe(kind::LIBRARY_SCAN_PROGRESS);
+    mornye_unsubscribe(kind::LIBRARY_SCAN_PROGRESS);
+    mornye_unsubscribe(kind::LIBRARY_SCAN_PROGRESS);
     assert_eq!(event_kind, kind::LIBRARY_SCAN_PROGRESS);
     let payload: Value = serde_json::from_slice(&data).unwrap();
     assert!(payload.is_object(), "{payload}");
@@ -268,15 +268,15 @@ fn library_scan_progress_is_pushed_while_subscribed() {
 #[test]
 fn cancel_and_free_tolerate_unknown_ids_and_null() {
     fixture();
-    spotiflac_cancel(u64::MAX);
+    mornye_cancel(u64::MAX);
     #[allow(unsafe_code)]
     unsafe {
-        spotiflac_free(std::ptr::null_mut(), 0)
+        mornye_free(std::ptr::null_mut(), 0)
     };
     // A second init keeps the first configuration and state.
     #[allow(unsafe_code)]
     unsafe {
-        spotiflac_init(Some(callback), std::ptr::null(), 0)
+        mornye_init(Some(callback), std::ptr::null(), 0)
     };
     assert!(call("sanitizeFilename", json!({"filename": "x"})).is_ok());
 }
@@ -317,6 +317,55 @@ fn method_table_covers_the_host_contract() {
     }
 }
 
+#[test]
+fn hires_check_returns_the_whole_file_report() {
+    let dir = std::env::temp_dir().join(format!("mornye-desktop-hires-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("noise.wav");
+    let frames = 44_100u32;
+    let mut data = b"RIFF".to_vec();
+    data.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+    data.extend_from_slice(b"WAVEfmt ");
+    data.extend_from_slice(&16u32.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&44_100u32.to_le_bytes());
+    data.extend_from_slice(&88_200u32.to_le_bytes());
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&16u16.to_le_bytes());
+    data.extend_from_slice(b"data");
+    data.extend_from_slice(&(frames * 2).to_le_bytes());
+    let mut state = 1u32;
+    for _ in 0..frames {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        data.extend_from_slice(&((state >> 16) as i16 / 4).to_le_bytes());
+    }
+    std::fs::write(&path, data).unwrap();
+
+    let reply = call(
+        "checkHiResAuthenticity",
+        json!({"file_path": path, "options_json": r#"{"detailed":true}"#}),
+    )
+    .unwrap();
+    let result = match reply {
+        Value::String(raw) => serde_json::from_str(&raw).unwrap(),
+        other => other,
+    };
+    let _ = std::fs::remove_dir_all(dir);
+
+    assert_eq!(result["supported"], true);
+    let report = &result["report"];
+    assert_eq!(report["integrity"]["decoded_frames"], frames);
+    // A WAV file stores no checksum of its audio.
+    assert_eq!(report["integrity"]["status"], "unverified");
+    assert!(report["grade"].is_string());
+    assert!(
+        report["spectrum"]["db"]
+            .as_array()
+            .is_some_and(|db| db.len() > 1)
+    );
+}
+
 fn wait_inbound(method: &str, timeout: Duration) -> Value {
     let (_, data) = wait_matching(0, timeout, |(event_kind, data)| {
         *event_kind == kind::INBOUND_CALL
@@ -329,13 +378,13 @@ fn wait_inbound(method: &str, timeout: Duration) -> Value {
 fn keep_awake_begins_and_ends_idempotently() {
     fixture();
     assert_eq!(call("endKeepAwake", Value::Null).unwrap(), json!(false));
-    let begun = call("beginKeepAwake", json!({"reason": "SpotiFLAC test"})).unwrap();
+    let begun = call("beginKeepAwake", json!({"reason": "Mornye test"})).unwrap();
     // macOS and Windows always hold; Linux needs systemd-inhibit.
     if cfg!(any(target_os = "macos", windows)) {
         assert_eq!(begun, json!(true));
     }
     assert_eq!(
-        call("beginKeepAwake", json!({"reason": "SpotiFLAC test"})).unwrap(),
+        call("beginKeepAwake", json!({"reason": "Mornye test"})).unwrap(),
         begun
     );
     assert_eq!(call("endKeepAwake", Value::Null).unwrap(), begun);
@@ -361,6 +410,39 @@ fn library_watcher_reports_changed_roots() {
         Value::Null
     );
     assert!(call("watchLibraryFolders", json!({"paths": "x"})).is_err());
+}
+
+#[test]
+fn link_methods_answer_while_stopped() {
+    let received = fixture().root.join("support").join("link").join("received");
+    assert_eq!(
+        call("linkStatus", Value::Null).unwrap(),
+        json!({"running": false, "receivedDir": received})
+    );
+    assert_eq!(call("linkDevices", Value::Null).unwrap(), json!([]));
+    assert_eq!(
+        call("linkReply", json!({"requestId": "gone", "result": {}})).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        call("linkReply", json!({})).unwrap_err()["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        call("linkSend", json!({"message": {"type": "x"}})).unwrap(),
+        json!({"delivered": 0})
+    );
+    assert_eq!(
+        call(
+            "linkEmbeddedPictures",
+            json!({"paths": ["/no/such/song.flac"]})
+        )
+        .unwrap(),
+        json!({"pictures": [null]})
+    );
+    assert_eq!(call("linkEndPairing", Value::Null).unwrap(), Value::Null);
+    assert_eq!(call("linkStop", Value::Null).unwrap(), Value::Null);
+    assert!(call("linkBeginPairing", Value::Null).is_err());
 }
 
 #[test]

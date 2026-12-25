@@ -3,6 +3,7 @@
 
 mod comments;
 mod containers;
+mod dsd;
 mod file;
 mod id3;
 mod library;
@@ -11,7 +12,7 @@ mod separators;
 mod write;
 use crate::text::utf8;
 pub(crate) use containers::{ogg_packets, ogg_stream_is_opus};
-pub use file::{file_metadata_extension, read_file_metadata};
+pub use file::{file_metadata_extension, read_file_metadata, read_file_metadata_with_cover};
 pub(crate) use id3::v2_tag_length;
 pub use library::{
     library_extension, library_id, library_metadata, read_library_metadata,
@@ -21,9 +22,12 @@ pub use separators::format_metadata_tag_value;
 use serde::Serialize;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 pub use write::{
-    embed_flac_metadata, rewrite_ac4_config, rewrite_ac4_metadata, rewrite_audio_tags,
-    rewrite_flac_tags_if_changed, rewrite_m4a_freeform,
+    embed_flac_download, embed_flac_metadata, rewrite_ac4_config, rewrite_ac4_metadata,
+    rewrite_audio_tags, rewrite_flac_tags_if_changed, rewrite_m4a_freeform,
 };
+
+// Readers must accept the tag blocks our native writers can produce.
+const MAX_TAG_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct CoverArt {
@@ -61,6 +65,37 @@ fn read_container_format<'a>(
         }
     } else {
         format
+    };
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| error.to_string())?;
+    Ok(container)
+}
+
+/// The container a file's bytes begin with, for names that cannot be trusted:
+/// "flac" (also behind an ID3v2 tag, as the FLAC tag writer accepts), "m4a",
+/// "mp3", or "" for anything else.
+pub fn sniff_container(reader: &mut (impl Read + Seek)) -> Result<&'static str, String> {
+    let mut header = [0; 10];
+    let length = read_prefix(reader, 0, &mut header)?;
+    let mut start = [0; 4];
+    let found = match id3::v2_tag_length(&header[..length]) {
+        Some(tag) => read_prefix(reader, tag, &mut start)?,
+        None => {
+            let found = length.min(start.len());
+            start[..found].copy_from_slice(&header[..found]);
+            found
+        }
+    };
+    let container = if found == 4 && &start == b"fLaC" {
+        "flac"
+    } else if length >= 8 && &header[4..8] == b"ftyp" {
+        "m4a"
+    } else if found >= 2 && start[0] == 0xff && start[1] & 0xe6 == 0xe2 {
+        // MPEG audio Layer III. ADTS shares the sync word with layer 0.
+        "mp3"
+    } else {
+        ""
     };
     reader
         .seek(SeekFrom::Start(0))
@@ -107,7 +142,13 @@ pub fn extract_cover(
         failure: None,
     };
     let format = read_container_format(&mut observed, format)?;
-    let mut reader = BufReader::new(&mut observed);
+    let mut reader = TagReader {
+        reader: BufReader::new(CheckedReader {
+            reader: &mut observed,
+            check: &|| Ok(()),
+        }),
+        position: 0,
+    };
     let result = match format {
         "flac" => containers::flac_cover(&mut reader),
         "m4a" | "aac" => mp4::cover(&mut reader),
@@ -228,6 +269,16 @@ fn read_tags(
     check: &dyn Fn() -> Result<(), String>,
     cover: Option<&mut Option<CoverArt>>,
 ) -> Result<AudioMetadata, String> {
+    read_tags_with_quality(reader, format, check, cover, None)
+}
+
+fn read_tags_with_quality(
+    reader: &mut (impl Read + Seek),
+    format: &str,
+    check: &dyn Fn() -> Result<(), String>,
+    cover: Option<&mut Option<CoverArt>>,
+    quality: Option<&mut Option<crate::media::AudioQuality>>,
+) -> Result<AudioMetadata, String> {
     check()?;
     reader
         .seek(SeekFrom::Start(0))
@@ -238,18 +289,29 @@ fn read_tags(
     };
     let format = read_container_format(&mut reader, format)?;
     let result = match format {
-        "flac" => match cover {
-            Some(cover) => containers::flac_with_cover(&mut reader, cover),
-            None => containers::flac(&mut reader),
+        "flac" => containers::flac_with_options(&mut reader, cover, quality),
+        "m4a" | "mp4" | "aac" => match cover {
+            Some(cover) => mp4::read_with_cover(&mut reader, cover),
+            None => mp4::read(&mut reader),
         },
-        "m4a" | "mp4" | "aac" => mp4::read(&mut reader),
-        "mp3" => id3::read(&mut reader),
+        "mp3" => match cover {
+            Some(cover) => id3::read_with_cover(&mut reader, cover),
+            None => id3::read(&mut reader),
+        },
         // ADTS has no tag format of its own; taggers use ID3 or APEv2.
-        "adts" => id3::read(&mut reader).or_else(|_| containers::ape(&mut reader)),
-        "ogg" | "opus" => containers::ogg(&mut reader),
+        "adts" => match cover {
+            Some(cover) => {
+                id3::read_with_cover(&mut reader, cover).or_else(|_| containers::ape(&mut reader))
+            }
+            None => id3::read(&mut reader).or_else(|_| containers::ape(&mut reader)),
+        },
+        "ogg" | "opus" => match cover {
+            Some(cover) => containers::ogg_with_cover(&mut reader, cover),
+            None => containers::ogg(&mut reader),
+        },
         "ape" | "wv" | "mpc" => containers::ape(&mut reader),
-        "wav" => containers::riff(&mut reader, false),
-        "aiff" | "aif" | "aifc" => containers::riff(&mut reader, true),
+        "wav" => containers::riff(&mut reader, false, cover),
+        "aiff" | "aif" | "aifc" => containers::riff(&mut reader, true, cover),
         _ => Err("unsupported audio tag format".into()),
     };
     check()?;
@@ -313,6 +375,27 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn sniff_container_reads_the_bytes_instead_of_the_name() {
+        let tag = b"ID3\x04\0\0\0\0\0\x02\0\0";
+        for (bytes, expected) in [
+            (b"fLaC\x80\0\0\x22".to_vec(), "flac"),
+            ([tag.as_slice(), b"fLaC"].concat(), "flac"),
+            (b"\0\0\0\x18ftypM4A ".to_vec(), "m4a"),
+            (b"\xff\xfb\x90\x00".to_vec(), "mp3"),
+            ([tag.as_slice(), b"\xff\xf3\x90\x00"].concat(), "mp3"),
+            // ADTS AAC and text bodies are neither FLAC nor MP3.
+            (b"\xff\xf1\x50\x80".to_vec(), ""),
+            (b"<!DOCTYPE html>".to_vec(), ""),
+            (b"fL".to_vec(), ""),
+            (Vec::new(), ""),
+        ] {
+            let mut reader = Cursor::new(&bytes);
+            assert_eq!(sniff_container(&mut reader).unwrap(), expected, "{bytes:?}");
+            assert_eq!(reader.position(), 0);
+        }
+    }
+
+    #[test]
     fn library_scan_preserves_replaygain_values_written_to_flac() {
         let mut source = b"fLaC\x80\0\0\x22".to_vec();
         source.resize(42, 0);
@@ -359,6 +442,153 @@ mod tests {
             body,
         ]
         .concat()
+    }
+
+    #[test]
+    fn mp4_library_filters_movies_and_reads_only_the_audio_bitrate() {
+        fn track(handler: &[u8; 4], codec: &[u8; 4], samples: u32, declared_bps: u32) -> Vec<u8> {
+            let handler = atom(b"hdlr", &[&[0; 8][..], handler].concat());
+            let mut entry = vec![0; 28];
+            entry[24..26].copy_from_slice(&48_000u16.to_be_bytes());
+            if declared_bps != 0 {
+                let rate = [&[0; 8][..], &declared_bps.to_be_bytes()].concat();
+                entry.extend(atom(b"btrt", &rate));
+            }
+            let mut descriptions = vec![0; 8];
+            descriptions[7] = 1;
+            descriptions.extend(atom(codec, &entry));
+            let mut sizes = vec![0; 8];
+            sizes.extend(samples.to_be_bytes());
+            for _ in 0..samples {
+                sizes.extend(15_000u32.to_be_bytes());
+            }
+            let table = [atom(b"stsd", &descriptions), atom(b"stsz", &sizes)].concat();
+            let mut timing = vec![0; 12];
+            timing.extend(1000u32.to_be_bytes());
+            timing.extend(2000u32.to_be_bytes());
+            let media = [
+                handler,
+                atom(b"mdhd", &timing),
+                atom(b"minf", &atom(b"stbl", &table)),
+            ]
+            .concat();
+            atom(b"trak", &atom(b"mdia", &media))
+        }
+        let audio = track(b"soun", b"mp4a", 2, 119_055);
+        let video = track(b"vide", b"avc1", 2, 0);
+        let poster = track(b"vide", b"avc1", 1, 0);
+        let empty = track(b"vide", b"avc1", 0, 0);
+        let vp9 = track(b"vide", b"vp09", 1, 0);
+        let picture = track(b"vide", b"jpeg", 1, 0);
+        for (path, hint, allow_poster) in [
+            ("recording.mp4", "", false),
+            ("recording.m4a", "", true),
+            ("content://provider/document/42", "song.M4A", true),
+        ] {
+            for (tracks, is_video, bitrate) in [
+                (audio.clone(), false, 119),
+                (track(b"soun", b"mp4a", 2, 0), false, 120),
+                ([picture.clone(), audio.clone()].concat(), false, 119),
+                ([audio.clone(), video.clone()].concat(), true, 119),
+                ([video.clone(), audio.clone()].concat(), true, 119),
+                (
+                    [audio.clone(), track(b"vide", b"mjpg", 2, 0)].concat(),
+                    true,
+                    119,
+                ),
+                ([poster.clone(), audio.clone()].concat(), !allow_poster, 119),
+                ([audio.clone(), empty.clone()].concat(), !allow_poster, 119),
+                ([vp9.clone(), audio.clone()].concat(), !allow_poster, 119),
+                (
+                    [audio.clone(), track(b"vide", b"av01", 1, 0)].concat(),
+                    !allow_poster,
+                    119,
+                ),
+                (
+                    [audio.clone(), track(b"vide", b"vp09", 2, 0)].concat(),
+                    true,
+                    119,
+                ),
+                (
+                    [audio.clone(), empty.clone(), atom(b"mvex", &[])].concat(),
+                    true,
+                    119,
+                ),
+                (
+                    [audio.clone(), track(b"vide", b"avc3", 1, 0)].concat(),
+                    !allow_poster,
+                    119,
+                ),
+                (
+                    [audio.clone(), poster.clone(), video.clone()].concat(),
+                    true,
+                    119,
+                ),
+                (
+                    [audio.clone(), poster.clone(), atom(b"mvex", &[])].concat(),
+                    true,
+                    119,
+                ),
+                (video.clone(), true, 0),
+                (picture.clone(), true, 0),
+                (poster.clone(), true, 0),
+                (vp9.clone(), true, 0),
+                (empty.clone(), true, 0),
+            ] {
+                let bytes = [
+                    atom(b"ftyp", b"isom\0\0\0\0"),
+                    atom(b"moov", &tracks),
+                    atom(b"mdat", &vec![0; 250_000]),
+                ]
+                .concat();
+                let mut reader = Cursor::new(&bytes);
+                let scan =
+                    read_library_metadata(&mut reader, path, hint, "", 0, &|| Ok(())).unwrap();
+                let full = read_file_metadata(&mut reader, path, hint, &|| Ok(())).unwrap();
+                assert_eq!(full["isVideo"].as_bool().unwrap_or(false), is_video);
+                if is_video {
+                    assert_eq!(scan, serde_json::json!({"isVideo": true}));
+                } else {
+                    assert_eq!(scan["format"], "m4a");
+                    assert_eq!(scan["bitrate"], bitrate);
+                    assert_eq!(full["bitrate"], bitrate);
+                }
+            }
+        }
+
+        // ALAC details were measured by file size, covers and all.
+        let bytes = [
+            atom(b"ftyp", b"M4A \0\0\0\0"),
+            atom(b"moov", &track(b"soun", b"alac", 2, 0)),
+            atom(b"mdat", &vec![0; 250_000]),
+        ]
+        .concat();
+        let mut reader = Cursor::new(&bytes);
+        let scan = read_library_metadata(&mut reader, "song.m4a", "", "", 0, &|| Ok(())).unwrap();
+        let full = read_file_metadata(&mut reader, "song.m4a", "", &|| Ok(())).unwrap();
+        assert_eq!(scan["format"], "alac");
+        assert_eq!(scan["bitrate"], 120);
+        assert_eq!(full["bitrate"], 120);
+
+        // Without a sample table only mdat counts, not a cover in moov.
+        let bytes = [
+            atom(b"ftyp", b"M4A \0\0\0\0"),
+            atom(
+                b"moov",
+                &[
+                    track(b"soun", b"alac", 0, 0),
+                    atom(b"udta", &vec![0x42; 500_000]),
+                ]
+                .concat(),
+            ),
+            atom(b"mdat", &vec![0; 250_000]),
+        ]
+        .concat();
+        let mut reader = Cursor::new(&bytes);
+        let scan = read_library_metadata(&mut reader, "song.m4a", "", "", 0, &|| Ok(())).unwrap();
+        let full = read_file_metadata(&mut reader, "song.m4a", "", &|| Ok(())).unwrap();
+        assert_eq!(scan["bitrate"], 1000);
+        assert_eq!(full["bitrate"], 1000);
     }
 
     #[test]

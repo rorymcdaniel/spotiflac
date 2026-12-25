@@ -4,12 +4,13 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/utils/logger.dart';
 
 class _Preferences implements SharedPreferences {
   final writes = <Map<String, dynamic>>[];
+  final lists = <String, List<String>>{};
   final _started = <int, Completer<void>>{};
   final _released = <int, Completer<bool>>{};
 
@@ -17,6 +18,15 @@ class _Preferences implements SharedPreferences {
       (_started[index] ??= Completer<void>()).future;
 
   Completer<bool> release(int index) => _released[index] ??= Completer<bool>();
+
+  @override
+  List<String>? getStringList(String key) => lists[key];
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    lists[key] = List.of(value);
+    return true;
+  }
 
   @override
   Future<bool> setString(String key, String value) {
@@ -46,6 +56,85 @@ class _Settings extends SettingsNotifier {
 }
 
 void main() {
+  test(
+    'lock screen lyrics keep their choice while off and on restart',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(
+            () => _Settings.withLoader(() async => prefs),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      const choice = LockScreenLyricsPreference.romanization;
+      final notifier = container.read(settingsProvider.notifier);
+      notifier.setLockScreenLyrics(true);
+      notifier.setLockScreenLyricsPreference(choice);
+      notifier.setLockScreenLyrics(false);
+      await Future<void>.delayed(Duration.zero);
+      final restored = loadBootstrapSettings(prefs);
+      expect(restored.lockScreenLyrics, isFalse);
+      expect(restored.lockScreenLyricsPreference, choice);
+      notifier.setLockScreenLyrics(true);
+      expect(
+        container.read(settingsProvider).lockScreenLyricsPreference,
+        choice,
+      );
+    },
+  );
+
+  test('the saved startup tab is available before the first frame', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(
+          () => _Settings.withLoader(() async => prefs),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    for (final tab in [
+      StartupTab.search,
+      StartupTab.library,
+      StartupTab.radio,
+      StartupTab.home,
+    ]) {
+      await container.read(settingsProvider.notifier).setStartupTab(tab);
+      expect(loadBootstrapSettings(prefs).startupTab, tab);
+    }
+  });
+
+  test(
+    'changing the app folder durably remembers the old root for moved files',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(
+            () => _Settings.withLoader(() async => preferences),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(settingsProvider.notifier);
+      await notifier.useAppFolderStorage('/storage/emulated/0/xxx');
+      await notifier.useAppFolderStorage('/storage/emulated/0/yyy');
+      expect(preferences.getStringList('download_previous_directories_v1'), [
+        '/storage/emulated/0/xxx',
+      ]);
+      expect(
+        (jsonDecode(preferences.getString('app_settings')!)
+            as Map)['downloadDirectory'],
+        '/storage/emulated/0/yyy',
+      );
+    },
+  );
+
   test(
     'setup completes only after folder and completion flag are durable',
     () async {
@@ -80,6 +169,36 @@ void main() {
       expect(container.read(settingsProvider).isFirstLaunch, isFalse);
     },
   );
+
+  test('a backup restored in setup neither ends it nor the tutorial', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(
+          () => _Settings.withLoader(() async => prefs),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(settingsProvider.notifier);
+    await notifier.restoreFromBackup(
+      const AppSettings(
+        isFirstLaunch: false,
+        hasCompletedTutorial: true,
+        locale: 'de',
+      ).toJson(),
+    );
+    AppSettings settings() => container.read(settingsProvider);
+    expect(settings().locale, 'de');
+    expect(settings().isFirstLaunch, isTrue);
+    expect(settings().hasCompletedTutorial, isFalse);
+
+    await notifier.setFirstLaunchComplete(skipTutorial: true);
+    expect(settings().isFirstLaunch, isFalse);
+    expect(settings().hasCompletedTutorial, isTrue);
+  });
 
   test('failed setup persistence keeps the user in setup', () async {
     final preferences = _Preferences();

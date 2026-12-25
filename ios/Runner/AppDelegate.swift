@@ -7,13 +7,13 @@ import UniformTypeIdentifiers
 @objc class AppDelegate: FlutterAppDelegate {
     // Widget playback intents can launch the process before any scene exists.
     // Keep one headless-capable engine and attach that same player to the UI.
-    lazy var playerEngine = FlutterEngine(name: "spotiflac-player", project: nil, allowHeadlessExecution: true)
-    private let CHANNEL = "com.spotiflac.app/backend"
-    private let DOWNLOAD_PROGRESS_STREAM_CHANNEL = "com.spotiflac.app/download_progress_stream"
-    private let LIBRARY_SCAN_PROGRESS_STREAM_CHANNEL = "com.spotiflac.app/library_scan_progress_stream"
+    lazy var playerEngine = FlutterEngine(name: "mornye-player", project: nil, allowHeadlessExecution: true)
+    private let CHANNEL = "com.zarz.mornye/backend"
+    private let DOWNLOAD_PROGRESS_STREAM_CHANNEL = "com.zarz.mornye/download_progress_stream"
+    private let LIBRARY_SCAN_PROGRESS_STREAM_CHANNEL = "com.zarz.mornye/library_scan_progress_stream"
     private let LARGE_JSON_RESULT_FILE_KEY = "__json_file"
     private let LARGE_JSON_RESULT_FILE_THRESHOLD_BYTES = 256 * 1024
-    private let streamQueue = DispatchQueue(label: "com.spotiflac.app.progress_stream", qos: .utility)
+    private let streamQueue = DispatchQueue(label: "com.zarz.mornye.progress_stream", qos: .utility)
     private lazy var downloadProgressSubscription = DownloadProgressSubscription(connect: { [weak self] in
         guard let self else { throw NSError(domain: "CoreBackend", code: 1) }
         return try self.coreBackend.openDownloadProgress()
@@ -25,8 +25,14 @@ import UniformTypeIdentifiers
     private var backendChannel: FlutterMethodChannel?
     private var concertCalendar: ConcertCalendarBridge?
     private var playbackNotification: PlaybackNotificationBridge?
+    private var linkNowPlaying: LinkNowPlayingBridge?
     private var audioRouteInfo: AudioRouteInfoBridge?
+    private var spatialAudio: SpatialAudioBridge?
     private var musicHaptics: MusicHapticsBridge?
+    private var audioOutput: AudioOutputBridge?
+    private var castOutput: CastOutputPlugin?
+    private var linkHost: LinkHostPlugin?
+    private var codeScanner: CodeScannerPlugin?
     private let coreBackend: CoreBackend = createCoreBackend()
     private var pendingSessionGrantEvents: [[String: Any]] = []
 
@@ -34,6 +40,51 @@ import UniformTypeIdentifiers
     private var securityScopedAccesses: [String: (URL, CoreDirectoryScope)] = [:]
 
     private var pendingDirectoryPickerResult: FlutterResult?
+    private var audioOpenChannel: FlutterMethodChannel?
+    private var appIconChannel: FlutterMethodChannel?
+    private var pendingAudio: [[String]] = []
+    private var audioOpenReady = false
+    private let audioOpenQueue = DispatchQueue(label: "com.zarz.mornye.open_audio", qos: .userInitiated)
+
+    /// Keep imported documents readable after the sender releases its grant.
+    func handleAudioOpen(url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let allowed = ["flac", "alac", "wav", "aiff", "aif", "opus", "ogg", "mp3", "aac", "m4a"]
+        guard allowed.contains(url.pathExtension.lowercased()) else { return false }
+        audioOpenQueue.async { [weak self] in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("open_audio", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let target = folder.appendingPathComponent(url.lastPathComponent)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var coordinationError: NSError?
+                var copyError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
+                    do { try FileManager.default.copyItem(at: readable, to: target) }
+                    catch { copyError = error }
+                }
+                if let error = coordinationError ?? copyError as NSError? { throw error }
+            } catch {
+                // Deliver the failed path as well so Flutter shows its normal
+                // cannot-open feedback instead of silently ignoring the request.
+                NSLog("Could not import audio document: %@", error.localizedDescription)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let files = [target.path]
+                if self.audioOpenReady {
+                    self.audioOpenChannel?.invokeMethod("open", arguments: files)
+                } else {
+                    if self.pendingAudio.count >= 32 { self.pendingAudio.removeFirst() }
+                    self.pendingAudio.append(files)
+                }
+            }
+        }
+        return true
+    }
 
     /// Whether a download queue is active; while true a background assertion
     /// is acquired before work starts and renewed on later background entries.
@@ -43,6 +94,8 @@ import UniformTypeIdentifiers
     /// Library scans and similar user-started work, by kind. Separate from
     /// downloads so ending one never drops the other's assertion.
     private var backgroundWorkTasks: [String: UIBackgroundTaskIdentifier] = [:]
+    private var libraryBatches: [String: ContinuedWorkTask] = [:]
+    private var continuedDownload: ContinuedWorkTask?
 
     /// Strong reference to the in-flight ASWebAuthenticationSession; the
     /// session is deallocated (and its sheet dismissed) without it.
@@ -60,11 +113,93 @@ import UniformTypeIdentifiers
         return super.application(application, didFinishLaunchingWithOptions: launchOptions)
     }
 
+    // Icon ids of lib/models/app_icon.dart to the asset catalog's alternate
+    // icon sets; the brand icon is the primary AppIcon.
+    private static let alternateIcons: [String: String] = [
+        "green": "AppIconGreen",
+        "purple": "AppIconPurple",
+        "blue": "AppIconBlue",
+        "red": "AppIconRed",
+        "orange": "AppIconOrange",
+        "pink": "AppIconPink",
+        "ink": "AppIconInk",
+        "holiday": "AppIconHoliday",
+    ]
+
+    private func appIconState() -> [String: Any] {
+        let name = UIApplication.shared.alternateIconName
+        let id = AppDelegate.alternateIcons.first { $0.value == name }?.key ?? "brand"
+        return ["supported": UIApplication.shared.supportsAlternateIcons, "icon": id, "applied": true]
+    }
+
+    // iOS refuses an icon change until the app is active, as during launch.
+    private func whenActive(_ action: @escaping () -> Void) {
+        guard UIApplication.shared.applicationState != .active else {
+            action()
+            return
+        }
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            action()
+        }
+    }
+
+    private func configureAppIconChannel(_ messenger: FlutterBinaryMessenger) {
+        let channel = FlutterMethodChannel(name: "com.zarz.mornye/app_icon", binaryMessenger: messenger)
+        appIconChannel = channel
+        channel.setMethodCallHandler { [weak self] call, result in
+            guard let self else { result(nil); return }
+            switch call.method {
+            case "state":
+                result(self.appIconState())
+            case "choose":
+                let name = AppDelegate.alternateIcons[call.arguments as? String ?? ""]
+                let app = UIApplication.shared
+                guard app.supportsAlternateIcons, app.alternateIconName != name else {
+                    result(self.appIconState())
+                    return
+                }
+                // iOS shows its own notice that the icon changed.
+                self.whenActive {
+                    app.setAlternateIconName(name) { error in
+                        DispatchQueue.main.async {
+                            if let error {
+                                NSLog("Could not change the app icon: %@", error.localizedDescription)
+                            }
+                            result(self.appIconState())
+                        }
+                    }
+                }
+            default:
+                result(FlutterMethodNotImplemented)
+            }
+        }
+    }
+
     private func configureFlutterEngine(_ messenger: FlutterBinaryMessenger, registry: FlutterPluginRegistry) {
+        let audioChannel = FlutterMethodChannel(name: "com.zarz.mornye/open_audio", binaryMessenger: messenger)
+        audioOpenChannel = audioChannel
+        audioChannel.setMethodCallHandler { [weak self] call, result in
+            guard let self else { result(nil); return }
+            guard call.method == "takePending" else { result(FlutterMethodNotImplemented); return }
+            self.audioOpenReady = true
+            result(self.pendingAudio)
+            self.pendingAudio.removeAll()
+        }
         concertCalendar = ConcertCalendarBridge(messenger: messenger) { [weak self] in
             self?.activeWindow?.rootViewController
         }
         PlayerWidgetBridge.shared.attach(messenger)
+        AppActionsBridge.shared.attach(messenger)
+        SpotlightIndex.shared.attach(messenger)
+        if #available(iOS 17.0, *) { WorkActivities.shared.takeOver() }
+        configureAppIconChannel(messenger)
         let channel = FlutterMethodChannel(
             name: CHANNEL,
             binaryMessenger: messenger
@@ -116,12 +251,14 @@ import UniformTypeIdentifiers
 
         GeneratedPluginRegistrant.register(with: registry)
         playbackNotification = PlaybackNotificationBridge(messenger: messenger)
+        linkNowPlaying = LinkNowPlayingBridge(messenger: messenger)
         audioRouteInfo = AudioRouteInfoBridge(messenger: messenger)
+        spatialAudio = SpatialAudioBridge(messenger: messenger)
         musicHaptics = MusicHapticsBridge(messenger: messenger)
-        registry.registrar(forPlugin: "AudioOutputView")?.register(
-            AudioOutputViewFactory(messenger: messenger),
-            withId: "com.spotiflac.app/audio_output"
-        )
+        audioOutput = AudioOutputBridge(messenger: messenger) { [weak self] in self?.activeWindow }
+        castOutput = CastOutputPlugin(messenger: messenger)
+        linkHost = LinkHostPlugin(messenger: messenger)
+        codeScanner = CodeScannerPlugin(messenger: messenger) { [weak self] in self?.activeWindow }
     }
 
     /// The window of the foreground scene. Under the UIScene lifecycle the
@@ -133,11 +270,11 @@ import UniformTypeIdentifiers
     }
 
     /// Extension return URLs:
-    /// - OAuth: spotiflac://callback?code=...&state=<one_time_nonce>
-    /// - Signed session: spotiflac://session-grant?grant=...&state=<one_time_nonce>
+    /// - OAuth: mornye://callback?code=...&state=<one_time_nonce>
+    /// - Signed session: mornye://session-grant?grant=...&state=<one_time_nonce>
     @discardableResult
     func handleExtensionOAuthRedirect(url: URL) -> Bool {
-        if url.scheme == "spotiflac", url.host == "player" {
+        if url.scheme == "mornye", url.host == "player" {
             Task { _ = await PlayerWidgetBridge.shared.perform("open") }
             return true
         }
@@ -155,9 +292,9 @@ import UniformTypeIdentifiers
                 }
             } catch {
                 if extensionId.isEmpty {
-                    NSLog("SpotiFLAC: Rejected invalid or expired extension callback")
+                    NSLog("Mornye: Rejected invalid or expired extension callback")
                 } else {
-                    NSLog("SpotiFLAC: Extension callback failed (code \((error as NSError).code))")
+                    NSLog("Mornye: Extension callback failed (code \((error as NSError).code))")
                 }
             }
         }
@@ -181,7 +318,7 @@ import UniformTypeIdentifiers
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        if handleExtensionOAuthRedirect(url: url) {
+        if handleAudioOpen(url: url) || handleExtensionOAuthRedirect(url: url) {
             return true
         }
         return super.application(app, open: url, options: options)
@@ -209,16 +346,17 @@ import UniformTypeIdentifiers
 
         let timer = DispatchSource.makeTimerSource(queue: streamQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(800))
+        var lastPayload: String?
         timer.setEventHandler { [weak self] in
-            guard let self, self.libraryScanProgressGeneration == generation else { return }
+            guard let self else { return }
             let payload = (try? self.coreBackend.getLibraryScanProgress()) ?? "{}"
-            if payload == self.lastLibraryScanProgressPayload {
-                return
-            }
-            self.lastLibraryScanProgressPayload = payload
+            guard payload != lastPayload else { return }
+            lastPayload = payload
+            let parsed = self.parseJsonPayload(payload)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.libraryScanProgressGeneration == generation else { return }
-                eventSink(self.parseJsonPayload(payload))
+                self.lastLibraryScanProgressPayload = payload
+                eventSink(parsed)
             }
         }
         libraryScanProgressTimer = timer
@@ -256,13 +394,14 @@ import UniformTypeIdentifiers
             try payload.write(to: url, atomically: true, encoding: .utf8)
             return [LARGE_JSON_RESULT_FILE_KEY: url.path]
         } catch {
-            NSLog("SpotiFLAC: failed to spill large bridge JSON result to file: \(error.localizedDescription)")
+            NSLog("Mornye: failed to spill large bridge JSON result to file: \(error.localizedDescription)")
             return payload
         }
     }
 
     private func handleMethodCall(call: FlutterMethodCall, result: @escaping FlutterResult) {
-        let osMethods: Set<String> = ["getBackendImplementations", "startWebAuthSession", "beginBackgroundDownloadTask", "endBackgroundDownloadTask",
+        let osMethods: Set<String> = ["getBackendImplementations", "startWebAuthSession",
+            "beginBackgroundDownloadTask", "updateBackgroundDownloadTask", "endBackgroundDownloadTask", "setBackgroundDownloadCover",
             "startBackgroundWork", "updateBackgroundWork", "stopBackgroundWork",
             "pickIosDirectory", "startAccessingIosBookmark", "stopAccessingIosBookmark", "downloadCoverToFile", "releaseMemory", "releaseMemoryUnderPressure",
             "setLibraryCoverCacheDir", "scanLibraryFolderToNDJSONFile", "scanLibraryFolderIncremental",
@@ -311,24 +450,85 @@ import UniformTypeIdentifiers
             // Waiting for applicationDidEnterBackground is too late: iOS may
             // suspend the process before the assertion is granted.
             beginBackgroundDownloadTask()
-            result(nil)
+            let args = call.arguments as? [String: Any] ?? [:]
+            result(continueDownloads(title: args["title"] as? String ?? "")
+                || startActivity(WorkKind.downloads, args))
+            return
+        case "updateBackgroundDownloadTask":
+            let args = call.arguments as? [String: Any] ?? [:]
+            #if compiler(>=6.2)
+            if let task = continuedDownload {
+                task.update(percent: args["progress"] as? Int ?? 0, subtitle: args["text"] as? String ?? "",
+                            title: args["title"] as? String)
+                result(true)
+                return
+            }
+            #endif
+            result(updateActivity(WorkKind.downloads, args))
+            return
+        case "setBackgroundDownloadCover":
+            let args = call.arguments as? [String: Any]
+            let picture = (args?["picture"] as? FlutterStandardTypedData)?.data
+            if #available(iOS 17.0, *) {
+                result(WorkActivities.shared.setCover(picture))
+            } else {
+                result(false)
+            }
             return
         case "endBackgroundDownloadTask":
             downloadsActive = false
-            endBackgroundDownloadTask()
+            let args = call.arguments as? [String: Any]
+            #if compiler(>=6.2)
+            continuedDownload?.finish(success: args?["success"] as? Bool ?? true)
+            continuedDownload = nil
+            #endif
+            finishActivity(WorkKind.downloads, paused: (args?["paused_songs"] as? Int ?? 0) > 0) { [weak self] in
+                if self?.downloadsActive == false { self?.endBackgroundDownloadTask() }
+            }
             result(nil)
             return
         case "startBackgroundWork":
-            let kind = (call.arguments as? [String: Any])?["kind"] as? String ?? ""
+            let args = call.arguments as? [String: Any] ?? [:]
+            let kind = args["kind"] as? String ?? ""
+            // Work with a Cancel reports its progress, so iOS can show it.
+            let shown = kind.hasPrefix("batch_") || kind.hasPrefix("link_transfer_") && args["cancellable"] as? Bool == true
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), shown,
+               let title = args["title"] as? String,
+               let batch = ContinuedWorkTask(title: title, onCancel: { [weak self] in
+                   self?.libraryBatches.removeValue(forKey: kind)
+                   self?.backendChannel?.invokeMethod("iosBatchExpired", arguments: kind)
+               }) {
+                libraryBatches[kind] = batch
+                result(true)
+                return
+            }
+            #endif
             beginBackgroundWorkTask(kind: kind)
-            result(true)
+            let started = shown && startActivity(kind, args)
+            result(started || !kind.hasPrefix("batch_"))
             return
         case "updateBackgroundWork":
-            result(nil)
+            let args = call.arguments as? [String: Any] ?? [:]
+            let kind = args["kind"] as? String ?? ""
+            #if compiler(>=6.2)
+            if let batch = libraryBatches[kind] {
+                let percent = args["progress"] as? Int ?? 0
+                let text = args["text"] as? String ?? ""
+                batch.update(percent: percent, subtitle: text.isEmpty ? "\(percent)%" : text)
+                result(true)
+                return
+            }
+            #endif
+            result(updateActivity(kind, args))
             return
         case "stopBackgroundWork":
-            let kind = (call.arguments as? [String: Any])?["kind"] as? String ?? ""
-            endBackgroundWorkTask(kind: kind)
+            let args = call.arguments as? [String: Any]
+            let kind = args?["kind"] as? String ?? ""
+            #if compiler(>=6.2)
+            libraryBatches.removeValue(forKey: kind)?.finish(success: args?["success"] as? Bool ?? true)
+            #endif
+            finishActivity(kind) { [weak self] in self?.endBackgroundWorkTask(kind: kind) }
             result(nil)
             return
         case "pickIosDirectory":
@@ -337,7 +537,7 @@ import UniformTypeIdentifiers
         case "startWebAuthSession":
             let args = call.arguments as? [String: Any] ?? [:]
             let urlString = (args["url"] as? String) ?? ""
-            let callbackScheme = (args["callback_scheme"] as? String) ?? "spotiflac"
+            let callbackScheme = (args["callback_scheme"] as? String) ?? "mornye"
             startWebAuthSession(
                 urlString: urlString,
                 callbackScheme: callbackScheme,
@@ -378,7 +578,7 @@ import UniformTypeIdentifiers
             result(false)
             return
         }
-        let scheme = callbackScheme.isEmpty ? "spotiflac" : callbackScheme
+        let scheme = callbackScheme.isEmpty ? "mornye" : callbackScheme
         let session = ASWebAuthenticationSession(
             url: url,
             callbackURLScheme: scheme
@@ -386,7 +586,7 @@ import UniformTypeIdentifiers
             self?.activeWebAuthSession = nil
             guard let callbackURL = callbackURL else {
                 if let error = error {
-                    NSLog("SpotiFLAC: web auth session ended: \(error.localizedDescription)")
+                    NSLog("Mornye: web auth session ended: \(error.localizedDescription)")
                 }
                 return
             }
@@ -429,21 +629,76 @@ import UniformTypeIdentifiers
     private func beginBackgroundDownloadTask() {
         if downloadBackgroundTask != .invalid { return }
         downloadBackgroundTask = UIApplication.shared.beginBackgroundTask(
-            withName: "SpotiFLACDownloads"
+            withName: "MornyeDownloads"
         ) { [weak self] in
-            if self?.downloadsActive == true {
-                NSLog("SpotiFLAC: download background task expired")
-                // Flutter channel delivery is asynchronous and iOS may suspend
-                // us immediately after this callback. Cancel live requests
-                // synchronously first; Dart then persists/requeues the items.
-                let cancelledItemIDs = (try? self?.coreBackend.cancelActiveDownloads()) ?? "[]"
-                self?.backendChannel?.invokeMethod(
-                    "iosBackgroundDownloadExpired",
-                    arguments: cancelledItemIDs
-                )
+            guard let self else { return }
+            guard !self.downloadsContinue else { self.endBackgroundDownloadTask(); return }
+            self.deferDownloads()
+            let expired = self.downloadBackgroundTask
+            self.waitInActivity(WorkKind.downloads) {
+                // The app may have come back and asked for a new one.
+                if self.downloadBackgroundTask == expired { self.endBackgroundDownloadTask() }
             }
-            self?.endBackgroundDownloadTask()
         }
+    }
+
+    // The app's own Live Activity, where iOS shows no progress itself.
+
+    private func startActivity(_ kind: String, _ values: [String: Any]) -> Bool {
+        guard #available(iOS 17.0, *) else { return false }
+        return WorkActivities.shared.start(kind, values)
+    }
+
+    private func updateActivity(_ kind: String, _ values: [String: Any]) -> Bool {
+        guard #available(iOS 17.0, *) else { return false }
+        return WorkActivities.shared.update(kind, values)
+    }
+
+    private func waitInActivity(_ kind: String, then done: @escaping () -> Void) {
+        guard #available(iOS 17.0, *) else { done(); return }
+        WorkActivities.shared.wait(kind, then: done)
+    }
+
+    private func finishActivity(_ kind: String, paused: Bool = false, then done: @escaping () -> Void) {
+        guard #available(iOS 17.0, *) else { done(); return }
+        WorkActivities.shared.finish(kind, paused: paused, then: done)
+    }
+
+    /// Whether iOS itself keeps the downloads running, past the short grace
+    /// period of a background task.
+    private var downloadsContinue: Bool {
+        #if compiler(>=6.2)
+        return continuedDownload?.isRunning == true
+        #else
+        return false
+        #endif
+    }
+
+    /// Asks iOS 26 to keep the downloads running in the background, with
+    /// their progress as a Live Activity. Returns whether it accepted.
+    private func continueDownloads(title: String) -> Bool {
+        #if compiler(>=6.2)
+        guard #available(iOS 26.0, *), !title.isEmpty else { return false }
+        continuedDownload?.finish(success: false)
+        continuedDownload = ContinuedWorkTask(title: title, onCancel: { [weak self] in
+            self?.continuedDownload = nil
+            // In front the downloads need no such task and go on.
+            if UIApplication.shared.applicationState == .background { self?.deferDownloads() }
+        })
+        return continuedDownload != nil
+        #else
+        return false
+        #endif
+    }
+
+    private func deferDownloads() {
+        guard downloadsActive else { return }
+        NSLog("Mornye: background time for downloads expired")
+        // Flutter channel delivery is asynchronous and iOS may suspend
+        // us immediately after this callback. Cancel live requests
+        // synchronously first; Dart then persists/requeues the items.
+        let cancelledItemIDs = (try? coreBackend.cancelActiveDownloads()) ?? "[]"
+        backendChannel?.invokeMethod("iosBackgroundDownloadExpired", arguments: cancelledItemIDs)
     }
 
     private func endBackgroundDownloadTask() {
@@ -459,13 +714,13 @@ import UniformTypeIdentifiers
     private func beginBackgroundWorkTask(kind: String) {
         guard !kind.isEmpty, backgroundWorkTasks[kind] == nil else { return }
         backgroundWorkTasks[kind] = UIApplication.shared.beginBackgroundTask(
-            withName: "SpotiFLAC-\(kind)"
+            withName: "Mornye-\(kind)"
         ) { [weak self] in
-            NSLog("SpotiFLAC: \(kind) background task expired")
+            NSLog("Mornye: \(kind) background task expired")
             if kind == "library_scan" {
                 try? self?.coreBackend.cancelLibraryScan()
             }
-            self?.endBackgroundWorkTask(kind: kind)
+            self?.waitInActivity(kind) { self?.endBackgroundWorkTask(kind: kind) }
         }
     }
 
@@ -548,7 +803,7 @@ import UniformTypeIdentifiers
 
         case "releaseMemoryUnderPressure":
             try coreBackend.releaseMemoryUnderPressure()
-            NSLog("SpotiFLAC: Backend memory pressure release completed")
+            NSLog("Mornye: Backend memory pressure release completed")
             return nil
 
 
@@ -628,7 +883,7 @@ import UniformTypeIdentifiers
 
         default:
             throw NSError(
-                domain: "SpotiFLAC",
+                domain: "Mornye",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Method not implemented: \(call.method)"]
             )
@@ -664,6 +919,12 @@ import UniformTypeIdentifiers
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
         picker.delegate = self
         picker.allowsMultipleSelection = false
+        // Opened without a folder the picker returns to its last tab, and on
+        // Recents its Open button looks active but does nothing.
+        picker.directoryURL = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask
+        ).first
         topController.present(picker, animated: true)
     }
 
@@ -671,7 +932,7 @@ import UniformTypeIdentifiers
 
     private func invalidArgumentsError(_ method: String) -> NSError {
         return NSError(
-            domain: "SpotiFLAC",
+            domain: "Mornye",
             code: -1,
             userInfo: [NSLocalizedDescriptionKey: "Invalid arguments for \(method)"]
         )
@@ -681,7 +942,7 @@ import UniformTypeIdentifiers
     private func startAccessingIosBookmark(_ bookmarkBase64: String) throws -> [String: String] {
         guard let bookmarkData = Data(base64Encoded: bookmarkBase64) else {
             throw NSError(
-                domain: "SpotiFLAC",
+                domain: "Mornye",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Invalid base64 bookmark data"]
             )
@@ -703,7 +964,7 @@ import UniformTypeIdentifiers
             )
         } catch {
             throw NSError(
-                domain: "SpotiFLAC",
+                domain: "Mornye",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to resolve bookmark: \(error.localizedDescription)"]
             )
@@ -711,7 +972,7 @@ import UniformTypeIdentifiers
 
         guard url.startAccessingSecurityScopedResource() else {
             throw NSError(
-                domain: "SpotiFLAC",
+                domain: "Mornye",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to start accessing security-scoped resource at \(url.path)"]
             )
@@ -758,30 +1019,37 @@ extension AppDelegate: UIDocumentPickerDelegate {
             result(nil)
             return
         }
-        // The bookmark must be created here, from the picker's own URL, while
-        // its security-scoped grant is active. A URL rebuilt from the path
-        // string later has no grant, so bookmark creation either fails or
-        // yields a bookmark that cannot re-open the folder.
-        let didStartAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didStartAccess { url.stopAccessingSecurityScopedResource() }
-        }
-        do {
-            let bookmarkData = try url.bookmarkData(
-                options: [],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            result([
-                "path": url.path,
-                "bookmark": bookmarkData.base64EncodedString(),
-            ])
-        } catch {
-            result(FlutterError(
-                code: "BOOKMARK_FAILED",
-                message: "Failed to create bookmark for \(url.path): \(error.localizedDescription)",
-                details: nil
-            ))
+        // The bookmark must be created from the picker's own URL while its
+        // security-scoped grant is active; run off the main thread because
+        // cloud/network providers (iCloud Drive, SMB) can perform blocking IPC.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let didStartAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccess { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let bookmarkData = try url.bookmarkData(
+                    options: [],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                let response: [String: Any] = [
+                    "path": url.path,
+                    "bookmark": bookmarkData.base64EncodedString(),
+                ]
+                DispatchQueue.main.async {
+                    result(response)
+                }
+            } catch {
+                let errorResponse = FlutterError(
+                    code: "BOOKMARK_FAILED",
+                    message: "Failed to create bookmark for \(url.path): \(error.localizedDescription)",
+                    details: nil
+                )
+                DispatchQueue.main.async {
+                    result(errorResponse)
+                }
+            }
         }
     }
 
@@ -838,13 +1106,40 @@ class SceneDelegate: FlutterSceneDelegate {
         }
         super.scene(scene, willConnectTo: session, options: connectionOptions)
         for context in connectionOptions.urlContexts {
-            _ = appDelegate?.handleExtensionOAuthRedirect(url: context.url)
+            if appDelegate?.handleAudioOpen(url: context.url) != true {
+                _ = appDelegate?.handleExtensionOAuthRedirect(url: context.url)
+            }
+        }
+        if let item = connectionOptions.shortcutItem {
+            _ = AppActionsBridge.shared.open(item)
+        }
+        if let id = connectionOptions.userActivities.lazy.compactMap(SpotlightIndex.identifier).first {
+            AppActionsBridge.shared.open(id)
+        }
+    }
+
+    override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        if let id = SpotlightIndex.identifier(userActivity) {
+            AppActionsBridge.shared.open(id)
+        } else {
+            super.scene(scene, continue: userActivity)
+        }
+    }
+
+    override func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        if !AppActionsBridge.shared.open(shortcutItem, done: completionHandler) {
+            super.windowScene(windowScene, performActionFor: shortcutItem, completionHandler: completionHandler)
         }
     }
 
     override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         let unhandled = URLContexts.filter {
-            appDelegate?.handleExtensionOAuthRedirect(url: $0.url) != true
+            appDelegate?.handleAudioOpen(url: $0.url) != true &&
+                appDelegate?.handleExtensionOAuthRedirect(url: $0.url) != true
         }
         if !unhandled.isEmpty {
             super.scene(scene, openURLContexts: unhandled)

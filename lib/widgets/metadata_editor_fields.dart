@@ -1,12 +1,17 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/app_switch.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
-import 'package:spotiflac/widgets/metadata_text_field.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/widgets/app_switch.dart';
+import 'package:mornye/widgets/desktop/desktop_info_section.dart';
+import 'package:mornye/widgets/settings_form.dart'
+    show SettingsFormPushButton, settingsFormButtonFace;
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/metadata_text_field.dart';
+import 'package:mornye/widgets/settings_group.dart';
 
 /// Grouped option list used by the metadata editor pickers.
 class MetadataEditorOptions extends StatelessWidget {
@@ -16,11 +21,14 @@ class MetadataEditorOptions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!context.isSpotiFLAC) return SettingsGroup(children: children);
+    if (!context.isMornye) {
+      // Every option is one row of the connected group.
+      return SettingsGroup(connected: children.isNotEmpty, children: children);
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Material(
-        color: SpotiFLACTheme.controlFill(context),
+        color: MornyeTheme.controlFill(context),
         borderRadius: BorderRadius.circular(28),
         clipBehavior: Clip.antiAlias,
         child: Column(mainAxisSize: MainAxisSize.min, children: children),
@@ -45,7 +53,13 @@ class MetadataEditorQuickSelectButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (context.isSpotiFLAC) {
+    if (desktopInfoLayout(context)) {
+      return SettingsFormPushButton(
+        title: label,
+        onPressed: fetching ? null : onTap,
+      );
+    }
+    if (context.isMornye) {
       return CupertinoButton(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         onPressed: fetching ? null : onTap,
@@ -88,20 +102,64 @@ class MetadataEditorSwitchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = colorScheme;
+    if (desktopInfoLayout(context)) {
+      // A checkbox in the field column, its title and note beside it.
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(
+              width: metadataEditorLabelWidth + desktopInfoLabelGap - 4,
+            ),
+            SizedBox.square(
+              dimension: 24,
+              child: CupertinoCheckbox(
+                value: value,
+                activeColor: cs.primary,
+                onChanged: (checked) => onChanged(checked ?? false),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onChanged(!value),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label, style: desktopInfoValueStyle(context)),
+                      Text(
+                        subtitle,
+                        style: desktopInfoNoteStyle(
+                          context,
+                        ).copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         children: [
           Material(
             color: metadataEditorFieldFill(context, cs),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(metadataEditorBoxRadius),
             clipBehavior: Clip.antiAlias,
             child: AppSwitchListTile(
               adaptive: true,
               value: value,
               onChanged: onChanged,
               contentPadding: EdgeInsets.symmetric(
-                horizontal: context.isSpotiFLAC ? 4 : 16,
+                horizontal: context.isMornye ? 4 : 16,
               ),
               title: Text(label, style: Theme.of(context).textTheme.bodyLarge),
               subtitle: Text(
@@ -112,7 +170,7 @@ class MetadataEditorSwitchField extends StatelessWidget {
               ),
             ),
           ),
-          if (context.isSpotiFLAC) const Divider(height: 0.5),
+          if (context.isMornye) const Divider(height: 0.5),
         ],
       ),
     );
@@ -138,7 +196,65 @@ class MetadataEditorSelectionField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = colorScheme;
-    if (context.isSpotiFLAC) {
+    if (desktopInfoLayout(context)) {
+      // A label beside a pop-up button showing the choice.
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          children: [
+            SizedBox(
+              width: metadataEditorLabelWidth,
+              child: Text(
+                label,
+                textAlign: TextAlign.end,
+                style: desktopInfoNoteStyle(context),
+              ),
+            ),
+            const SizedBox(width: desktopInfoLabelGap),
+            Flexible(
+              child: MouseRegion(
+                cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+                child: GestureDetector(
+                  onTap: enabled ? onTap : null,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 22),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: settingsFormButtonFace(
+                      context,
+                      enabled: enabled,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            value,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: desktopInfoValueStyle(context).copyWith(
+                              color: enabled
+                                  ? cs.onSurface
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          CupertinoIcons.chevron_up_chevron_down,
+                          size: 11,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (context.isMornye) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: Column(
@@ -185,14 +301,17 @@ class MetadataEditorSelectionField extends StatelessWidget {
         ),
       );
     }
-    final radius = BorderRadius.circular(14);
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsetsDirectional.only(start: 4, bottom: 6),
+            // A phone lines the label up with the text in the box.
+            padding: EdgeInsetsDirectional.only(
+              start: materialPhoneLayout(context) ? 16 : 4,
+              bottom: 6,
+            ),
             child: Text(
               label,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
@@ -202,37 +321,73 @@ class MetadataEditorSelectionField extends StatelessWidget {
               ),
             ),
           ),
-          Material(
-            color: metadataEditorFieldFill(context, cs),
-            borderRadius: radius,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: enabled ? onTap : null,
-              child: Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(16, 14, 12, 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        value,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color: enabled ? cs.onSurface : cs.outline,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      Icons.expand_more_rounded,
-                      color: enabled ? cs.onSurfaceVariant : cs.outline,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          _OpenerBox(
+            colorScheme: cs,
+            text: value,
+            onTap: enabled ? onTap : null,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The box of a row that opens something: a choice, or a section set as
+/// [MetadataEditorSectionCard.boxed].
+class _OpenerBox extends StatelessWidget {
+  const _OpenerBox({
+    required this.colorScheme,
+    required this.text,
+    required this.onTap,
+    this.open = false,
+  });
+
+  final ColorScheme colorScheme;
+  final String text;
+  final VoidCallback? onTap;
+  final bool open;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = colorScheme;
+    final enabled = onTap != null;
+    final turn = AppMotion.spatialFast(
+      context,
+      const AppMotionSpec(Duration.zero, Curves.linear),
+    );
+    return Material(
+      color: metadataEditorFieldFill(context, cs),
+      borderRadius: BorderRadius.circular(metadataEditorBoxRadius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 14, 12, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    color: enabled ? cs.onSurface : cs.outline,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              AnimatedRotation(
+                turns: open ? 0.5 : 0,
+                duration: turn.duration,
+                curve: turn.curve,
+                child: Icon(
+                  Icons.expand_more_rounded,
+                  color: enabled ? cs.onSurfaceVariant : cs.outline,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -248,6 +403,10 @@ class MetadataEditorSectionCard extends StatelessWidget {
   final VoidCallback? onHeaderTap;
   final bool expanded;
 
+  /// On a phone, a folding section opens from a choice's box instead of a
+  /// bare label.
+  final bool boxed;
+
   const MetadataEditorSectionCard({
     super.key,
     required this.colorScheme,
@@ -256,6 +415,7 @@ class MetadataEditorSectionCard extends StatelessWidget {
     required this.children,
     this.onHeaderTap,
     this.expanded = true,
+    this.boxed = false,
   });
 
   RoundedRectangleBorder _sectionCardShape(ColorScheme cs) {
@@ -270,6 +430,45 @@ class MetadataEditorSectionCard extends StatelessWidget {
     final cs = colorScheme;
     final collapsible = onHeaderTap != null;
     const inset = 16.0;
+    // The chevron turns on the fast spatial spring. The card's height moves
+    // the sections below it, so it unfolds on springs that stop at its size
+    // (an expressive overshoot would be several fields tall); reduced motion
+    // changes both at once.
+    const still = AppMotionSpec(Duration.zero, Curves.linear);
+    final turn = AppMotion.spatialFast(
+      context,
+      still,
+      mornye: MornyeMotion.fast,
+    );
+    final unfold = AppMotion.surface(context);
+
+    if (desktopInfoLayout(context)) {
+      // A plain group: hairline, 15pt title (a disclosure when it folds)
+      // and the fields, with no card or icon.
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: DesktopInfoSection(
+          title: title,
+          trailing: collapsible
+              ? DesktopGlyphButton(
+                  icon: expanded
+                      ? CupertinoIcons.chevron_up
+                      : CupertinoIcons.chevron_down,
+                  label: title,
+                  size: 22,
+                  glyphSize: 13,
+                  onPressed: onHeaderTap,
+                )
+              : null,
+          onHeaderTap: onHeaderTap,
+          children: children,
+        ),
+      );
+    }
+
+    if (materialPhoneLayout(context)) {
+      return _buildPhone(context, turn: turn, unfold: unfold);
+    }
 
     final headerRow = Row(
       children: [
@@ -287,10 +486,10 @@ class MetadataEditorSectionCard extends StatelessWidget {
         if (collapsible)
           AnimatedRotation(
             turns: expanded ? 0.5 : 0,
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
+            duration: turn.duration,
+            curve: turn.curve,
             child: Icon(
-              context.isSpotiFLAC
+              context.isMornye
                   ? CupertinoIcons.chevron_down
                   : Icons.expand_more,
               size: 22,
@@ -313,36 +512,40 @@ class MetadataEditorSectionCard extends StatelessWidget {
             child: headerRow,
           );
 
-    final content = AnimatedSize(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          header,
-          if (children.isNotEmpty)
-            Padding(
-              padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: children,
-              ),
+    final column = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        header,
+        if (children.isNotEmpty)
+          Padding(
+            padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children,
             ),
-        ],
-      ),
+          ),
+      ],
     );
+    // A zero-length AnimatedSize re-dirties itself during layout.
+    final content = unfold.duration == Duration.zero
+        ? column
+        : AnimatedSize(
+            duration: unfold.duration,
+            curve: unfold.curve,
+            alignment: Alignment.topCenter,
+            child: column,
+          );
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: context.isSpotiFLAC
+      child: context.isMornye
           ? Material(
-              color: SpotiFLACTheme.controlFill(context),
+              color: MornyeTheme.controlFill(context),
               borderRadius: BorderRadius.circular(28),
               clipBehavior: Clip.antiAlias,
               child: DividerTheme(
                 data: DividerTheme.of(
                   context,
-                ).copyWith(color: SpotiFLACTheme.metadataDividerColor(context)),
+                ).copyWith(color: MornyeTheme.metadataDividerColor(context)),
                 child: content,
               ),
             )
@@ -353,6 +556,91 @@ class MetadataEditorSectionCard extends StatelessWidget {
               shape: _sectionCardShape(cs),
               clipBehavior: Clip.antiAlias,
               child: content,
+            ),
+    );
+  }
+
+  /// A phone's section: a quiet label over fields that are boxes of their
+  /// own, with no card around them. A folding section's label is the row.
+  Widget _buildPhone(
+    BuildContext context, {
+    required AppMotionSpec turn,
+    required AppMotionSpec unfold,
+  }) {
+    final cs = colorScheme;
+    final tokens = context.tokens;
+    // Lined up with the text inside the fields below.
+    const inset = 16.0;
+    final label = Text(
+      title,
+      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+        color: cs.onSurfaceVariant,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+    final collapsible = onHeaderTap != null;
+    final Widget header = collapsible && boxed
+        ? Padding(
+            padding: EdgeInsets.only(bottom: expanded ? tokens.gapMd : 0),
+            child: Semantics(
+              button: true,
+              expanded: expanded,
+              child: _OpenerBox(
+                colorScheme: cs,
+                text: title,
+                onTap: onHeaderTap,
+                open: expanded,
+              ),
+            ),
+          )
+        : collapsible
+        ? Semantics(
+            button: true,
+            expanded: expanded,
+            child: InkWell(
+              onTap: onHeaderTap,
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: tokens.minTouchTarget),
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(inset, 0, 8, 0),
+                  child: Row(
+                    children: [
+                      Expanded(child: label),
+                      AnimatedRotation(
+                        turns: expanded ? 0.5 : 0,
+                        duration: turn.duration,
+                        curve: turn.curve,
+                        child: Icon(
+                          Icons.expand_more,
+                          size: 22,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        : Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(inset, 0, inset, 12),
+            child: Semantics(header: true, child: label),
+          );
+    final column = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [header, ...children],
+    );
+    return Padding(
+      // The fields keep 14 below each; a section starts 32 under the last.
+      padding: EdgeInsets.only(top: collapsible && !boxed ? 4 : 18),
+      child: unfold.duration == Duration.zero
+          ? column
+          : AnimatedSize(
+              duration: unfold.duration,
+              curve: unfold.curve,
+              alignment: Alignment.topCenter,
+              child: column,
             ),
     );
   }

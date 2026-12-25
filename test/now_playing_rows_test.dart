@@ -1,17 +1,25 @@
+import 'dart:math' as math;
+
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/theme/player_artwork_theme.dart';
-import 'package:spotiflac/widgets/album_track_tile.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/desktop/track_table.dart';
-import 'package:spotiflac/widgets/now_playing_indicator.dart';
-import 'package:spotiflac/widgets/track_card.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/player_artwork_theme.dart';
+import 'package:mornye/widgets/album_track_tile.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/widgets/decorative_phase.dart';
+import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/now_playing_indicator.dart';
+import 'package:mornye/widgets/song_row_tap.dart';
+import 'package:mornye/widgets/track_card.dart';
+
+import 'support/tooltip_finder.dart';
 
 /// Long enough for the effect and spatial springs to settle.
 const _settle = Duration(seconds: 1);
@@ -32,13 +40,16 @@ class _CachedPalette extends PlayerArtworkPalette {
 
 Widget _app(
   Widget child, {
-  bool spotiflac = false,
+  bool mornye = false,
   String? currentId,
   String? artUri,
   bool playing = true,
   bool reduceMotion = false,
+  bool? tapPlays,
 }) => ProviderScope(
   overrides: [
+    // Without a choice these tests play songs with a tap on the row.
+    librarySongTapPlaysProvider.overrideWithValue(tapPlays ?? true),
     currentMediaItemProvider.overrideWithBuild(
       (ref, notifier) => Stream.value(
         currentId == null
@@ -54,9 +65,7 @@ Widget _app(
     playbackLoadingProvider.overrideWith((ref) => false),
   ],
   child: MaterialApp(
-    theme: spotiflac
-        ? SpotiFLACTheme.build(Brightness.light)
-        : AppTheme.light(),
+    theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, child) => MediaQuery(
@@ -153,23 +162,23 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.binding.hasScheduledFrame, isTrue);
+      expect(DecorativePhase.debugClockRunning, isTrue);
 
       playing.value = false;
       await tester.pump();
       await tester.pump();
-      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(DecorativePhase.debugClockRunning, isFalse);
 
       playing.value = true;
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.binding.hasScheduledFrame, isTrue);
+      expect(DecorativePhase.debugClockRunning, isTrue);
     });
 
     testWidgets('stays still under reduced motion', (tester) async {
       await tester.pumpWidget(host(playing: true, reduceMotion: true));
       await tester.pump();
-      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(DecorativePhase.debugClockRunning, isFalse);
     });
 
     testWidgets('stops its ticker while hidden', (tester) async {
@@ -183,7 +192,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(DecorativePhase.debugClockRunning, isFalse);
     });
 
     testWidgets('is a 16dp glyph outside the semantics tree', (tester) async {
@@ -220,7 +229,7 @@ void main() {
       expect(title?.fontWeight, FontWeight.w700);
       expect(_textStyle(tester, 'Alpha')?.fontWeight, FontWeight.w500);
       // The glyph moves while the track plays.
-      expect(tester.binding.hasScheduledFrame, isTrue);
+      expect(DecorativePhase.debugClockRunning, isTrue);
     });
 
     testWidgets('keeps row height and title alignment', (tester) async {
@@ -294,9 +303,9 @@ void main() {
       );
     });
 
-    testWidgets('SpotiFLAC keeps the plain row', (tester) async {
+    testWidgets('Mornye keeps the plain row', (tester) async {
       await tester.pumpWidget(
-        _app(_table(), spotiflac: true, currentId: 'media-0'),
+        _app(_table(), mornye: true, currentId: 'media-0'),
       );
       await tester.pump();
 
@@ -391,6 +400,116 @@ void main() {
       expect(_scheme(tester, find.text('Other')).primary, isNot(cover.primary));
     });
 
+    testWidgets('a row that becomes current or stops being current swaps its '
+        'colours in one step', (tester) async {
+      final cover = ColorScheme.fromSeed(seedColor: Colors.orange);
+      PlayerArtworkTheme.debugPalette = _CachedPalette(cover);
+      addTearDown(() => PlayerArtworkTheme.debugPalette = null);
+      // Built once, so the app theme does not animate between two copies.
+      final current = ValueNotifier(0);
+      addTearDown(current.dispose);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<int>(
+            valueListenable: current,
+            builder: (context, playing, _) => Column(
+              children: [
+                for (final index in [0, 1])
+                  TrackCard(
+                    key: ValueKey(index),
+                    leading: const SizedBox.square(dimension: 56),
+                    title: 'Song $index',
+                    isCurrent: index == playing,
+                    isPlaying: true,
+                    leadingArtwork: true,
+                  ),
+              ],
+            ),
+          ),
+          currentId: 'media',
+          artUri: 'https://example.com/cover.jpg',
+        ),
+      );
+      await _pumpFor(tester, _settle);
+      final app = _scheme(tester, find.text('Song 1'));
+      expect(app, isNot(cover));
+      expect(_scheme(tester, find.text('Song 0')), cover);
+
+      current.value = 1;
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        expect(_scheme(tester, find.text('Song 0')), app);
+        expect(_scheme(tester, find.text('Song 1')), cover);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await _pumpFor(tester, _settle);
+    });
+
+    testWidgets('text and controls on the fill take its content colour', (
+      tester,
+    ) async {
+      // A black and white cover fills the row with a container close to
+      // the app's supporting colour, which would hide uncoloured text.
+      final cover = ColorScheme.fromSeed(
+        seedColor: Colors.grey,
+        brightness: Brightness.dark,
+        dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
+      );
+      PlayerArtworkTheme.debugPalette = _CachedPalette(cover);
+      addTearDown(() => PlayerArtworkTheme.debugPalette = null);
+      Widget row(
+        String title,
+        String number,
+        String duration, {
+        bool current = false,
+        bool selected = false,
+      }) => TrackCard(
+        leading: Text(number),
+        title: title,
+        durationLabel: duration,
+        subtitle: Text('$title artist'),
+        trailing: Icon(Icons.more_vert, key: ValueKey(title)),
+        isCurrent: current,
+        isSelected: selected,
+      );
+      await tester.pumpWidget(
+        _app(
+          Column(
+            children: [
+              row('Song', '1', '3:46', current: true),
+              row('Other', '2', '2:58'),
+              row('Selected', '3', '4:21', selected: true),
+            ],
+          ),
+          currentId: 'media',
+          artUri: 'https://example.com/cover.jpg',
+        ),
+      );
+      await _pumpFor(tester, _settle);
+
+      Color? textColor(String text) => tester
+          .renderObject<RenderParagraph>(find.text(text))
+          .text
+          .style
+          ?.color;
+      ColorScheme trailing(String title) =>
+          _scheme(tester, find.byKey(ValueKey(title)));
+
+      expect(textColor('Song artist'), cover.onPrimaryContainer);
+      expect(textColor('3:46'), cover.onPrimaryContainer);
+      expect(textColor('1'), cover.onPrimaryContainer);
+      expect(trailing('Song').onSurfaceVariant, cover.onPrimaryContainer);
+      expect(trailing('Song').primary, cover.onPrimaryContainer);
+      expect(trailing('Song').onPrimary, cover.primaryContainer);
+      // Other rows keep the app's supporting colour.
+      final app = _scheme(tester, find.text('Other'));
+      expect(textColor('4:21'), app.onSecondaryContainer);
+      expect(textColor('Other artist'), app.onSurfaceVariant);
+      expect(textColor('2:58'), app.onSurfaceVariant);
+      expect(textColor('2'), app.onSurfaceVariant);
+      expect(trailing('Other'), app);
+    });
+
     testWidgets('reduced motion switches the shape in place', (tester) async {
       // The route caches its page, so the change comes from inside it.
       final current = ValueNotifier(false);
@@ -446,6 +565,106 @@ void main() {
       expect(rowClip(tester).clipBehavior, Clip.none);
     });
 
+    testWidgets('changing songs keeps the cover and ink mounted', (
+      tester,
+    ) async {
+      final current = ValueNotifier(false);
+      addTearDown(current.dispose);
+      const cover = SizedBox.square(key: ValueKey('cover'), dimension: 56);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<bool>(
+            valueListenable: current,
+            builder: (context, value, _) => TrackCard(
+              leading: cover,
+              leadingArtwork: true,
+              title: 'Song',
+              isCurrent: value,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final artwork = find.byWidget(cover);
+      final ink = find.descendant(
+        of: find.byType(AppContentCard),
+        matching: find.byType(InkWell),
+      );
+      final initialCover = tester.element(artwork);
+      final initialInk = tester.element(ink);
+      void checkRow() {
+        expect(tester.element(artwork), same(initialCover));
+        expect(tester.element(ink), same(initialInk));
+      }
+
+      // Reverse twice while both the clip and fill are still changing.
+      for (final active in [true, false, true]) {
+        current.value = active;
+        await tester.pump();
+        final inkDuringFade = tester.widget(ink);
+        await tester.pump(const Duration(milliseconds: 32));
+        checkRow();
+        expect(tester.widget(ink), same(inkDuringFade));
+      }
+      await _pumpFor(tester, _settle);
+      checkRow();
+      expect(rowClip(tester).clipBehavior, Clip.antiAlias);
+
+      current.value = false;
+      await _pumpFor(tester, _settle);
+      checkRow();
+      expect(rowClip(tester).clipBehavior, Clip.none);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    });
+
+    testWidgets('a flat row fades its fill in without passing through dark', (
+      tester,
+    ) async {
+      final current = ValueNotifier(false);
+      addTearDown(current.dispose);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<bool>(
+            valueListenable: current,
+            builder: (context, value, _) => TrackCard(
+              leading: const SizedBox.square(dimension: 56),
+              title: 'Song',
+              style: TrackCardStyle.flat,
+              isCurrent: value,
+              isPlaying: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final scheme = _scheme(tester, find.text('Song'));
+      Color fill() => Color.alphaBlend(
+        (tester
+                    .renderObject<RenderDecoratedBox>(
+                      find
+                          .descendant(
+                            of: find.byType(AppContentCard),
+                            matching: find.byType(DecoratedBox),
+                          )
+                          .first,
+                    )
+                    .decoration
+                as BoxDecoration)
+            .color!,
+        scheme.surface,
+      );
+      expect(fill(), scheme.surface);
+
+      current.value = true;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final low = scheme.primaryContainer.computeLuminance();
+      final high = scheme.surface.computeLuminance();
+      final mid = fill().computeLuminance();
+      expect(mid, inInclusiveRange(math.min(low, high), math.max(low, high)));
+    });
+
     testWidgets('selection uses solid secondaryContainer', (tester) async {
       await tester.pumpWidget(_app(card(selected: true)));
       await tester.pump();
@@ -472,8 +691,10 @@ void main() {
       expect(find.byType(NowPlayingIndicator), findsOneWidget);
     });
 
-    testWidgets('SpotiFLAC ignores the current track', (tester) async {
-      await tester.pumpWidget(_app(card(current: true), spotiflac: true));
+    testWidgets('Mornye shows the current track in its title colour alone', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_app(card(current: true), mornye: true));
       await tester.pump();
 
       expect(find.byType(NowPlayingIndicator), findsNothing);
@@ -482,10 +703,97 @@ void main() {
       );
       expect(surface.color, Colors.transparent);
       expect(_textStyle(tester, 'Song')?.fontWeight, FontWeight.w500);
+      final accent = _scheme(tester, find.text('Song')).primary;
+      expect(_textStyle(tester, 'Song')?.color, accent);
+
+      await tester.pumpWidget(_app(card(), mornye: true));
+      await tester.pump();
+      expect(_textStyle(tester, 'Song')?.color, isNot(accent));
     });
 
-    testWidgets('SpotiFLAC keeps its selection tint', (tester) async {
-      await tester.pumpWidget(_app(card(selected: true), spotiflac: true));
+    testWidgets('Mornye marks the current track with bars where its accent '
+        'is white', (tester) async {
+      Widget tinted(Widget child) => Builder(
+        builder: (context) {
+          final theme = Theme.of(context);
+          return Theme(
+            data: theme.copyWith(
+              colorScheme: theme.colorScheme.copyWith(primary: Colors.white),
+            ),
+            child: child,
+          );
+        },
+      );
+      await tester.pumpWidget(_app(tinted(card(current: true)), mornye: true));
+      await tester.pump();
+      expect(
+        tester
+            .widget<NowPlayingIndicator>(find.byType(NowPlayingIndicator))
+            .color,
+        Colors.white,
+      );
+      // Without a button after them they end with the separator.
+      await tester.pumpWidget(
+        _app(
+          tinted(
+            const TrackCard(
+              style: TrackCardStyle.flat,
+              isCurrent: true,
+              leading: SizedBox.square(dimension: 56),
+              title: 'Song',
+              subtitle: Text('Artist'),
+            ),
+          ),
+          mornye: true,
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.getTopRight(find.byType(NowPlayingIndicator)).dx,
+        tester.getTopRight(find.byType(Divider)).dx,
+      );
+
+      await tester.pumpWidget(_app(tinted(card()), mornye: true));
+      await tester.pump();
+      expect(find.byType(NowPlayingIndicator), findsNothing);
+    });
+
+    testWidgets('a Mornye separator starts under the title', (tester) async {
+      for (final (style, width, artwork) in const [
+        (TrackCardStyle.flat, null, true),
+        (TrackCardStyle.flat, 48.0, true),
+        (TrackCardStyle.flat, 24.0, false),
+        (TrackCardStyle.filled, null, true),
+        (TrackCardStyle.filled, 48.0, true),
+      ]) {
+        await tester.pumpWidget(
+          _app(
+            Builder(
+              builder: (context) => TrackCard(
+                style: style,
+                leadingArtwork: artwork,
+                leadingWidth: width,
+                leading: SizedBox.square(
+                  dimension: width ?? context.tokens.coverList,
+                ),
+                title: 'Song',
+                subtitle: const Text('Artist'),
+              ),
+            ),
+            mornye: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getTopLeft(find.byType(Divider)).dx,
+          tester.getTopLeft(find.text('Song')).dx,
+          reason: '$style $width',
+        );
+      }
+    });
+
+    testWidgets('Mornye keeps its selection tint', (tester) async {
+      await tester.pumpWidget(_app(card(selected: true), mornye: true));
       await tester.pump();
 
       final scheme = _scheme(tester, find.text('Song'));
@@ -494,16 +802,74 @@ void main() {
       );
       expect(surface.color, scheme.primaryContainer.withValues(alpha: 0.3));
     });
+
+    testWidgets('a Mornye flat row takes its selection tint without dark', (
+      tester,
+    ) async {
+      final selected = ValueNotifier(false);
+      addTearDown(selected.dispose);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<bool>(
+            valueListenable: selected,
+            builder: (context, value, _) => TrackCard(
+              leading: const SizedBox.square(dimension: 56),
+              title: 'Song',
+              style: TrackCardStyle.flat,
+              isSelectionMode: true,
+              isSelected: value,
+            ),
+          ),
+          mornye: true,
+        ),
+      );
+      await tester.pump();
+      final scheme = _scheme(tester, find.text('Song'));
+      final target = Color.alphaBlend(
+        scheme.primaryContainer.withValues(alpha: 0.3),
+        scheme.surface,
+      );
+      final low = math.min(
+        target.computeLuminance(),
+        scheme.surface.computeLuminance(),
+      );
+      final high = math.max(
+        target.computeLuminance(),
+        scheme.surface.computeLuminance(),
+      );
+      Color fill() {
+        final box = tester.renderObject<RenderPhysicalShape>(
+          find
+              .descendant(
+                of: find.byType(AppContentCard),
+                matching: find.byType(PhysicalShape),
+              )
+              .first,
+        );
+        return Color.alphaBlend(box.color, scheme.surface);
+      }
+
+      selected.value = true;
+      await tester.pump();
+      // The Mornye card does not animate its colour: the tint cuts in, as
+      // an iOS selection does, so there is no frame between the two.
+      expect(fill(), target);
+      for (var frame = 0; frame < 20; frame++) {
+        expect(fill().computeLuminance(), inInclusiveRange(low, high));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(fill(), target);
+    });
   });
 
   group('AlbumTrackTile', () {
-    Widget tile({required bool current}) => AlbumTrackTile(
-      trackNumber: 1,
+    Widget tile({required bool current, int? number = 1}) => AlbumTrackTile(
+      trackNumber: number,
       trackName: 'Song',
-      subtitle: const Text('Artist'),
+      artist: 'Artist',
+      filePath: '/music/song.flac',
       isSelectionMode: false,
       isSelected: false,
-      colorScheme: AppTheme.light().colorScheme,
       onToggleSelection: () {},
       onOpen: () {},
       onEnterSelectionMode: () {},
@@ -512,12 +878,25 @@ void main() {
       isPlaying: current,
     );
 
+    testWidgets('a missing number is a dash, not 0', (tester) async {
+      for (final number in [null, 0]) {
+        await tester.pumpWidget(_app(tile(current: false, number: number)));
+        await _pumpFor(tester, _settle);
+        expect(find.text('-'), findsOneWidget);
+        expect(find.text('0'), findsNothing);
+      }
+    });
+
     testWidgets('marks the current track and offers pause', (tester) async {
-      await tester.pumpWidget(_app(tile(current: true)));
+      // A phone row ends in the tonal circle; a tablet's is a plain icon.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_app(tile(current: true), tapPlays: false));
       await _pumpFor(tester, _settle);
 
       expect(find.byType(NowPlayingIndicator), findsOneWidget);
-      expect(find.byTooltip('Pause'), findsOneWidget);
+      expect(findByTooltip('Pause'), findsOneWidget);
       final button = tester.widget<IconButton>(find.byType(IconButton));
       final scheme = _scheme(tester, find.text('Song'));
       expect(
@@ -527,11 +906,22 @@ void main() {
     });
 
     testWidgets('other tracks show no glyph', (tester) async {
-      await tester.pumpWidget(_app(tile(current: false)));
+      await tester.pumpWidget(_app(tile(current: false), tapPlays: false));
       await tester.pump();
 
       expect(find.byType(NowPlayingIndicator), findsNothing);
-      expect(find.byTooltip('Play'), findsOneWidget);
+      expect(findByTooltip('Play'), findsOneWidget);
+    });
+
+    testWidgets('a tap that plays keeps the current track marked', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_app(tile(current: true)));
+      await _pumpFor(tester, _settle);
+
+      expect(find.byType(NowPlayingIndicator), findsOneWidget);
+      expect(findByTooltip('Show details'), findsOneWidget);
+      expect(findByTooltip('Pause'), findsNothing);
     });
   });
 }

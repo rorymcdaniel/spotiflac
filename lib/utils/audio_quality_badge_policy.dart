@@ -1,6 +1,6 @@
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/utils/audio_format_utils.dart';
-import 'package:spotiflac/utils/string_utils.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 const highQualityBadgeBitrateThresholdKbps = 900;
 
@@ -8,6 +8,23 @@ final RegExp _bitDepthQualityPattern = RegExp(
   r'\b\d+\s*(?:-\s*)?bit\b',
   caseSensitive: false,
 );
+final RegExp _storedBitratePattern = RegExp(
+  r'\b(\d+(?:\.\d+)?)\s*(k(?:bps)?|mbps)\b',
+  caseSensitive: false,
+);
+final RegExp _storedBitDepthPattern = RegExp(
+  r'\b(\d{1,3})(?:\s*[- ]?\s*bit\b|(?=/))',
+  caseSensitive: false,
+);
+final RegExp _leadingDotPattern = RegExp(r'^\.');
+final RegExp _gridBitrateTextPattern = RegExp(
+  r'(\d+)\s*k(?:bps)?',
+  caseSensitive: false,
+);
+final RegExp _gridBitrateIdPattern = RegExp(r'_(\d+)$');
+final RegExp _highlightBitDepthPattern = RegExp(r'\b24(?:\s*[- ]?\s*bit|/)');
+final RegExp _highlightKbpsPattern = RegExp(r'\b(\d+(?:\.\d+)?)\s*k(?:bps)?\b');
+final RegExp _highlightMbpsPattern = RegExp(r'\b(\d+(?:\.\d+)?)\s*mbps\b');
 
 String normalizeLibraryQualityLabelMode(String? mode) {
   return switch (mode) {
@@ -21,9 +38,35 @@ String normalizeLibraryQualityLabelMode(String? mode) {
       AppSettings.libraryQualityLabelBitDepthBitrate,
     AppSettings.libraryQualityLabelBitrate =>
       AppSettings.libraryQualityLabelBitrate,
+    AppSettings.libraryQualityLabelSimple =>
+      AppSettings.libraryQualityLabelSimple,
     _ => AppSettings.libraryQualityLabelBitDepthOnly,
   };
 }
+
+const simpleQualityHiRes = 'Hi-Res';
+const simpleQualityLossless = 'Lossless';
+const simpleQualityDolby = 'Dolby';
+
+/// The short label: a tier for lossless audio, "Dolby" for Dolby codecs and
+/// the format's name for anything else.
+String? simpleAudioQualityLabel({String? format, int? bitDepth}) {
+  final known = normalizeAudioFormatValue(format);
+  if (const {'eac3', 'ac3', 'ac4'}.contains(known)) return simpleQualityDolby;
+  final depth = bitDepth ?? 0;
+  final lossless =
+      const {'flac', 'alac', 'wav', 'aiff'}.contains(known) ||
+      (normalizeOptionalString(format) == null && depth > 0);
+  if (!lossless) return _libraryFileFormatLabel(format);
+  return depth >= 24 ? simpleQualityHiRes : simpleQualityLossless;
+}
+
+/// The Mornye player's wording of [simpleAudioQualityLabel]: its Hi-Res tier
+/// is lossless too, and says so.
+String? playerQualityBadgeLabel(String? simpleLabel) =>
+    simpleLabel == simpleQualityHiRes
+    ? '$simpleQualityHiRes $simpleQualityLossless'
+    : simpleLabel;
 
 String? _libraryFileFormatLabel(String? format) {
   final rawFormat = normalizeOptionalString(format);
@@ -41,8 +84,30 @@ String? _libraryFileFormatLabel(String? format) {
     'mp3' => 'MP3',
     'opus' => 'OPUS',
     'm4a' => 'M4A',
-    _ => rawFormat.replaceFirst(RegExp(r'^\.'), '').toUpperCase(),
+    _ => rawFormat.replaceFirst(_leadingDotPattern, '').toUpperCase(),
   };
+}
+
+String? libraryTrackFileFormat(
+  String? format,
+  String filePath, {
+  String? fileName,
+}) => _libraryFileFormatLabel(
+  normalizeOptionalString(format) ??
+      audioFormatForPath(filePath, fileName: fileName),
+);
+
+String albumTrackCredit(String artist, String? format) =>
+    [if (artist.isNotEmpty) artist, ?format].join(' • ');
+
+/// Album rows show the file format in the artist line when requested. Keep
+/// the measured quality in its own desktop column.
+String? albumTrackQuality(String? quality, String? format) {
+  if (quality == null || quality == format) return null;
+  if (format != null && quality.startsWith('$format ')) {
+    return quality.substring(format.length + 1);
+  }
+  return quality;
 }
 
 /// Builds a Library label from metadata already held in memory. Lossy formats
@@ -88,6 +153,12 @@ String? buildLibraryAudioQualityLabel({
   if (normalizedMode == AppSettings.libraryQualityLabelFileFormat) {
     return _libraryFileFormatLabel(effectiveFormat);
   }
+  if (normalizedMode == AppSettings.libraryQualityLabelSimple) {
+    return simpleAudioQualityLabel(
+      format: effectiveFormat,
+      bitDepth: effectiveBitDepth,
+    );
+  }
 
   if (isLossyAudioFormat(effectiveFormat)) {
     // Older rows may know the codec before their bitrate has been backfilled.
@@ -117,10 +188,7 @@ String? buildLibraryAudioQualityLabel({
 }
 
 int? _bitrateFromStoredQuality(String? quality) {
-  final match = RegExp(
-    r'\b(\d+(?:\.\d+)?)\s*(k(?:bps)?|mbps)\b',
-    caseSensitive: false,
-  ).firstMatch(quality ?? '');
+  final match = _storedBitratePattern.firstMatch(quality ?? '');
   final value = double.tryParse(match?.group(1) ?? '');
   if (value == null || value <= 0) return null;
   final unit = match?.group(2)?.toLowerCase();
@@ -128,10 +196,7 @@ int? _bitrateFromStoredQuality(String? quality) {
 }
 
 int? _bitDepthFromStoredQuality(String? quality) {
-  final match = RegExp(
-    r'\b(\d{1,3})(?:\s*[- ]?\s*bit\b|(?=/))',
-    caseSensitive: false,
-  ).firstMatch(quality ?? '');
+  final match = _storedBitDepthPattern.firstMatch(quality ?? '');
   final value = int.tryParse(match?.group(1) ?? '');
   return value != null && value > 0 ? value : null;
 }
@@ -152,15 +217,12 @@ String formatLibraryGridAudioQualityLabel(String quality) {
   final normalized = quality.trim().toLowerCase();
   if (_bitDepthQualityPattern.hasMatch(normalized)) return quality;
 
-  final bitrateTextMatch = RegExp(
-    r'(\d+)\s*k(?:bps)?',
-    caseSensitive: false,
-  ).firstMatch(quality);
+  final bitrateTextMatch = _gridBitrateTextPattern.firstMatch(quality);
   if (bitrateTextMatch != null) {
     return '${bitrateTextMatch.group(1)}k';
   }
 
-  final bitrateIdMatch = RegExp(r'_(\d+)$').firstMatch(normalized);
+  final bitrateIdMatch = _gridBitrateIdPattern.firstMatch(normalized);
   if (bitrateIdMatch != null) {
     return '${bitrateIdMatch.group(1)}k';
   }
@@ -178,21 +240,18 @@ bool isDetailedLibraryAudioQualityLabel(String quality) {
 /// also supporting newer labels that display a measured bitrate instead.
 bool shouldHighlightAudioQualityBadge(String quality) {
   final normalized = quality.trim().toLowerCase();
-  if (RegExp(r'\b24(?:\s*[- ]?\s*bit|/)').hasMatch(normalized)) {
+  if (_highlightBitDepthPattern.hasMatch(normalized) ||
+      normalized == simpleQualityHiRes.toLowerCase()) {
     return true;
   }
 
-  final kbpsMatch = RegExp(
-    r'\b(\d+(?:\.\d+)?)\s*k(?:bps)?\b',
-  ).firstMatch(normalized);
+  final kbpsMatch = _highlightKbpsPattern.firstMatch(normalized);
   final kbps = double.tryParse(kbpsMatch?.group(1) ?? '');
   if (kbps != null) {
     return kbps > highQualityBadgeBitrateThresholdKbps;
   }
 
-  final mbpsMatch = RegExp(
-    r'\b(\d+(?:\.\d+)?)\s*mbps\b',
-  ).firstMatch(normalized);
+  final mbpsMatch = _highlightMbpsPattern.firstMatch(normalized);
   final mbps = double.tryParse(mbpsMatch?.group(1) ?? '');
   return mbps != null && mbps * 1000 > highQualityBadgeBitrateThresholdKbps;
 }

@@ -1,24 +1,53 @@
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/theme_settings.dart';
-import 'package:spotiflac/providers/runtime_profile_provider.dart';
-import 'package:spotiflac/providers/theme_provider.dart';
-import 'package:spotiflac/screens/settings/appearance_settings_page.dart';
-import 'package:spotiflac/theme/dynamic_color_wrapper.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/home_layout.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/screens/settings/appearance_settings_page.dart';
+import 'package:mornye/theme/dynamic_color_wrapper.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/settings_search_catalog.dart';
+import 'package:mornye/widgets/animation_utils.dart' show slidePageRoute;
+import 'package:mornye/widgets/app_slider.dart';
+import 'package:mornye/widgets/app_switch.dart';
+import 'package:mornye/widgets/desktop/desktop_navigation.dart'
+    show DesktopSidebar;
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/settings_form.dart';
+import 'package:mornye/widgets/settings_group.dart';
+
+import 'support/app_icon_finder.dart';
+import 'support/page_back.dart';
+import 'support/tooltip_finder.dart';
 
 void main() {
+  test('full liquid glass defaults to off and round-trips', () {
+    const enabled = ThemeSettings(mornyeFullLiquidGlass: true);
+    expect(ThemeSettings.fromJson({}).mornyeFullLiquidGlass, isFalse);
+    expect(ThemeSettings.fromJson(enabled.toJson()), enabled);
+    expect(
+      enabled.copyWith(mornyeFullLiquidGlass: false),
+      const ThemeSettings(),
+    );
+  });
+
   test(
     'old themes retain outlines and new themes serialize the preference',
     () {
-      expect(ThemeSettings.fromJson({}).spotiflacGlassOutlines, isTrue);
-      const settings = ThemeSettings(spotiflacGlassOutlines: false);
+      expect(ThemeSettings.fromJson({}).mornyeGlassOutlines, isTrue);
+      const settings = ThemeSettings(mornyeGlassOutlines: false);
       expect(ThemeSettings.fromJson(settings.toJson()), settings);
       expect(
-        settings.copyWith(spotiflacGlassClarity: 1).spotiflacGlassOutlines,
+        settings.copyWith(mornyeGlassClarity: 1).mornyeGlassOutlines,
         isFalse,
       );
       expect(settings, isNot(const ThemeSettings()));
@@ -26,20 +55,18 @@ void main() {
   );
   test('glass clarity restores safely from old and invalid settings', () {
     expect(
-      ThemeSettings.fromJson({}).spotiflacGlassClarity,
-      kDefaultSpotiFLACGlassClarity,
+      ThemeSettings.fromJson({}).mornyeGlassClarity,
+      kDefaultMornyeGlassClarity,
     );
     for (final (saved, expected) in [
       (0, 0.0),
       (1, 1.0),
       (-1, 0.0),
       (2, 1.0),
-      (double.nan, kDefaultSpotiFLACGlassClarity),
+      (double.nan, kDefaultMornyeGlassClarity),
     ]) {
-      final settings = ThemeSettings.fromJson({
-        kSpotiFLACGlassClarityKey: saved,
-      });
-      expect(settings.spotiflacGlassClarity, expected);
+      final settings = ThemeSettings.fromJson({kMornyeGlassClarityKey: saved});
+      expect(settings.mornyeGlassClarity, expected);
       expect(ThemeSettings.fromJson(settings.toJson()), settings);
     }
   });
@@ -55,8 +82,8 @@ void main() {
       final cell = brightness == Brightness.dark
           ? const Color(0xff1c1c1e)
           : Colors.white;
-      for (final accent in SpotiFLACAccent.values) {
-        final scheme = SpotiFLACTheme.build(
+      for (final accent in MornyeAccent.values) {
+        final scheme = MornyeTheme.build(
           brightness,
           accent: accent,
         ).colorScheme;
@@ -83,8 +110,11 @@ void main() {
     WidgetTester tester,
     SharedPreferences prefs, {
     bool lowEnd = false,
+    Locale? locale,
+    Size window = const Size(390, 1000),
+    Widget home = const MornyeSettingsTheme(child: AppearanceSettingsPage()),
   }) async {
-    tester.view.physicalSize = const Size(390, 1000);
+    tester.view.physicalSize = window;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -101,15 +131,375 @@ void main() {
             theme: light,
             darkTheme: dark,
             themeMode: mode,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            locale: locale,
+            localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: const SpotiFLACSettingsTheme(child: AppearanceSettingsPage()),
+            home: home,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
   }
+
+  // Material keeps some rows on part pages of their own.
+  Future<void> openPart(WidgetTester tester, String title) async {
+    final part = find.text(title);
+    await tester.scrollUntilVisible(
+      part,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(part);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openTextAndMotion(WidgetTester tester) =>
+      openPart(tester, 'Text and motion');
+
+  test('closing the desktop window quits by default and keeps the choice', () {
+    expect(
+      AppSettings.fromJson({}).desktopCloseBehavior,
+      DesktopCloseBehavior.quit,
+    );
+    expect(
+      AppSettings.fromJson({
+        'desktopCloseBehavior': 'unknown',
+      }).desktopCloseBehavior,
+      DesktopCloseBehavior.quit,
+    );
+    for (final choice in DesktopCloseBehavior.values) {
+      final settings = AppSettings().copyWith(desktopCloseBehavior: choice);
+      expect(
+        AppSettings.fromJson(settings.toJson()).desktopCloseBehavior,
+        choice,
+      );
+    }
+  });
+
+  test(
+    'old and unknown borderless title bar settings default to Now Playing',
+    () {
+      for (final json in [
+        <String, dynamic>{},
+        {'borderlessTitleBarAutoHide': 'future'},
+      ]) {
+        expect(
+          AppSettings.fromJson(json).borderlessTitleBarAutoHide,
+          BorderlessTitleBarAutoHide.nowPlaying,
+        );
+      }
+      for (final choice in BorderlessTitleBarAutoHide.values) {
+        final settings = AppSettings(borderlessTitleBarAutoHide: choice);
+        expect(
+          AppSettings.fromJson(
+            settings.toJson(),
+          ).copyWith(animationSpeed: 0.5).borderlessTitleBarAutoHide,
+          choice,
+        );
+      }
+    },
+  );
+
+  for (final mornye in [false, true]) {
+    testWidgets('desktop Appearance finds and saves title bar auto-hide '
+        '(Mornye: $mornye)', (tester) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        kThemeStyleKey: mornye ? 'mornye' : 'material',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await openSettings(
+        tester,
+        prefs,
+        locale: Locale(mornye ? 'id' : 'en'),
+        window: const Size(800, 600),
+        home: mornye
+            ? const MornyeSettingsTheme(
+                child: MornyeSettingsForm(child: AppearanceSettingsPage()),
+              )
+            : const AppearanceSettingsPage(
+                section: AppearanceSettingsSection.layout,
+              ),
+      );
+      final l10n = tester.element(find.byType(AppearanceSettingsPage)).l10n;
+      expect(l10n.localeName, mornye ? 'id' : 'en');
+      final entry = SettingsSearchCatalog(l10n).appearance.singleWhere(
+        (entry) => entry.matches(SettingsSearchQuery('auto hide title bar')),
+      );
+      expect(entry.targetLabel, l10n.desktopTitleBarAutoHide);
+      expect(
+        appearanceSectionFor(l10n, entry.targetLabel),
+        AppearanceSettingsSection.layout,
+      );
+      expect(find.textContaining(entry.title), findsOneWidget);
+      await tester.tap(find.text(l10n.desktopTitleBarNowPlaying));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.desktopTitleBarNever), findsOneWidget);
+      await tester.tap(find.text(l10n.desktopTitleBarAlways));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.desktopTitleBarAlways), findsOneWidget);
+      expect(
+        loadBootstrapSettings(prefs).borderlessTitleBarAutoHide,
+        BorderlessTitleBarAutoHide.always,
+      );
+      final close = SettingsSearchCatalog(l10n).appearance.singleWhere(
+        (entry) => entry.matches(SettingsSearchQuery('system tray')),
+      );
+      expect(close.title, l10n.desktopCloseBehavior);
+      expect(
+        appearanceSectionFor(l10n, close.targetLabel),
+        AppearanceSettingsSection.layout,
+      );
+      await tester.ensureVisible(find.text(l10n.updateQuitApp));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.updateQuitApp));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.desktopCloseWhileActive));
+      await tester.pumpAndSettle();
+      expect(
+        loadBootstrapSettings(prefs).desktopCloseBehavior,
+        DesktopCloseBehavior.whileActive,
+      );
+      debugDesktopPlatformOverride = false;
+      expect(
+        SettingsSearchCatalog(
+          l10n,
+        ).appearance.any((entry) => entry.title == l10n.desktopCloseBehavior),
+        isFalse,
+      );
+      expect(
+        SettingsSearchCatalog(l10n).appearance.any(
+          (entry) => entry.title == l10n.desktopTitleBarAutoHide,
+        ),
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'Android Appearance opens the player widget editor (mornye: $mornye)',
+      (tester) async {
+        debugDesktopPlatformOverride = false;
+        addTearDown(() => debugDesktopPlatformOverride = null);
+        SharedPreferences.setMockInitialValues({
+          kThemeStyleKey: mornye ? 'mornye' : 'material',
+        });
+        const backend = MethodChannel('com.zarz.mornye/backend');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        var opens = 0;
+        messenger.setMockMethodCallHandler(backend, (call) async {
+          if (call.method != 'openPlayerWidgetSettings') return null;
+          opens++;
+          return true;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(backend, null));
+        const page = AppearanceSettingsPage();
+        await openSettings(
+          tester,
+          await SharedPreferences.getInstance(),
+          home: mornye ? const MornyeSettingsTheme(child: page) : page,
+        );
+        final l10n = AppLocalizations.of(
+          tester.element(find.byType(AppearanceSettingsPage)),
+        );
+        final entry = SettingsSearchCatalog(l10n).appearance.singleWhere(
+          (entry) => entry.title == l10n.appearancePlayerWidget,
+        );
+        expect(entry.matches(SettingsSearchQuery('widget')), isTrue);
+        // Material keeps the row with the Home rows, on Layout and Home.
+        expect(
+          appearanceSectionFor(l10n, entry.targetLabel),
+          AppearanceSettingsSection.layout,
+        );
+        if (!mornye) await openPart(tester, 'Layout and Home');
+        final target = find.text(entry.targetLabel);
+        await tester.scrollUntilVisible(
+          target,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(opens, 1);
+        expect(find.text(l10n.appearancePlayerWidgetUnavailable), findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets('a Mornye computer can go pure black in the dark', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    SharedPreferences.setMockInitialValues({
+      kThemeStyleKey: 'mornye',
+      kThemeModeKey: ThemeMode.dark.name,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs);
+    final toggle = find.text('AMOLED Dark');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    var context = tester.element(toggle);
+    expect(
+      MornyeTheme.fromContext(context).colorScheme.surface,
+      const Color(0xff232323),
+    );
+    expect(DesktopSidebar.panelColor(context, null), const Color(0xff282828));
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(kUseAmoledKey), isTrue);
+    context = tester.element(toggle);
+    expect(MornyeTheme.pureBlackOf(context), isTrue);
+    final local = MornyeTheme.fromContext(context).colorScheme;
+    expect(local.surface, Colors.black);
+    expect(local.onSurface, Colors.white);
+    expect(DesktopSidebar.panelColor(context, null), const Color(0xff1e1e20));
+  });
+
+  testWidgets('a Mornye phone has no AMOLED switch: it is black already', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = false;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    SharedPreferences.setMockInitialValues({
+      kThemeStyleKey: 'mornye',
+      kThemeModeKey: ThemeMode.dark.name,
+    });
+    await openSettings(tester, await SharedPreferences.getInstance());
+    expect(find.text('AMOLED Dark'), findsNothing);
+  });
+
+  testWidgets('full liquid glass can be saved on a low-end phone', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs, lowEnd: true);
+    final toggle = find.byKey(const ValueKey('mornye-full-liquid-glass'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsSwitchItem>(toggle).value, isFalse);
+    expect(
+      tester
+          .widget<AppSlider>(find.byKey(const ValueKey('mornye-glass-clarity')))
+          .onChanged,
+      isNotNull,
+    );
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(kMornyeFullLiquidGlassKey), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await openSettings(tester, prefs, lowEnd: true);
+    expect(tester.widget<SettingsSwitchItem>(toggle).value, isTrue);
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(kMornyeFullLiquidGlassKey), isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  Future<NavigatorState> pushAppearance(
+    WidgetTester tester, {
+    required bool lowEnd,
+    bool mornye = false,
+  }) async {
+    SharedPreferences.setMockInitialValues({
+      if (mornye) kThemeStyleKey: 'mornye',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(
+      tester,
+      prefs,
+      lowEnd: lowEnd,
+      home: const Scaffold(body: Text('Settings')),
+    );
+    final navigator = Navigator.of(tester.element(find.text('Settings')));
+    const page = AppearanceSettingsPage();
+    navigator.push(
+      slidePageRoute<void>(
+        page: mornye ? const MornyeSettingsTheme(child: page) : page,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    return navigator;
+  }
+
+  for (final lowEnd in [false, true]) {
+    testWidgets(
+      'the Material preview follows the device profile (low end $lowEnd)',
+      (tester) async {
+        await pushAppearance(tester, lowEnd: lowEnd);
+        final card = findAppIcon(Icons.play_circle_fill);
+        expect(card, findsOneWidget);
+        final preview = find.ancestor(
+          of: card,
+          matching: find.byType(SnapshotWidget),
+        );
+        if (lowEnd) {
+          final picture = tester.widget<SnapshotWidget>(preview).controller;
+          expect(picture.allowSnapshotting, isTrue);
+          await tester.pumpAndSettle();
+          expect(picture.allowSnapshotting, isFalse);
+        } else {
+          expect(preview, findsNothing);
+          await tester.pumpAndSettle();
+        }
+        expect(find.text('Mornye').hitTestable(), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets('the glass sample is cached only while Appearance slides', (
+    tester,
+  ) async {
+    final navigator = await pushAppearance(tester, lowEnd: true, mornye: true);
+    final preview = find.ancestor(
+      of: find.byType(MornyeMovingGlass),
+      matching: find.byType(SnapshotWidget),
+    );
+    final picture = tester.widget<SnapshotWidget>(preview).controller;
+    expect(picture.allowSnapshotting, isTrue);
+    final slider = find.byKey(const ValueKey('mornye-glass-clarity'));
+    expect(
+      find.ancestor(of: slider, matching: find.byType(SnapshotWidget)),
+      findsNothing,
+    );
+    await tester.pumpAndSettle();
+    expect(picture.allowSnapshotting, isFalse);
+    expect(tester.widget<AppSlider>(slider).onChanged, isNotNull);
+    expect(
+      tester
+          .widget<MornyeMovingGlass>(find.byType(MornyeMovingGlass))
+          .alwaysAdaptiveBlur,
+      isTrue,
+    );
+    await tester.tap(find.text('Full Liquid Glass'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MornyeMovingGlass>(find.byType(MornyeMovingGlass))
+          .alwaysAdaptiveBlur,
+      isFalse,
+    );
+    expect(picture.allowSnapshotting, isFalse);
+    navigator.pop();
+    await tester.pump();
+    expect(picture.allowSnapshotting, isTrue);
+    tester.binding.handleMemoryPressure();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(picture.allowSnapshotting, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('switching theme style updates the app in place', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -135,9 +525,7 @@ void main() {
     );
     final before = tester.state(find.byKey(const ValueKey('app-state')));
 
-    await container
-        .read(themeProvider.notifier)
-        .setStyle(AppThemeStyle.spotiflac);
+    await container.read(themeProvider.notifier).setStyle(AppThemeStyle.mornye);
     await tester.pumpAndSettle();
     expect(tester.state(find.byKey(const ValueKey('app-state'))), before);
 
@@ -148,41 +536,73 @@ void main() {
     expect(tester.state(find.byKey(const ValueKey('app-state'))), before);
   });
 
+  testWidgets('the Mornye style preview titles its page as a real page does', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs);
+    TextStyle resolved(Finder text) {
+      final widget = tester.widget<Text>(text);
+      return DefaultTextStyle.of(
+        tester.element(text),
+      ).style.merge(widget.style);
+    }
+
+    // The page's own large title, and the preview's above its tab bar.
+    final page = resolved(find.text('Appearance').first);
+    final preview = resolved(find.text('Library').first);
+    expect(preview.fontSize, page.fontSize);
+    expect(preview.fontWeight, page.fontWeight);
+    expect(preview.letterSpacing, page.letterSpacing);
+  });
+
   for (final mode in [ThemeMode.light, ThemeMode.dark]) {
     testWidgets(
       'glass outlines toggle survives restart and local themes ($mode)',
       (tester) async {
         SharedPreferences.setMockInitialValues({
-          kThemeStyleKey: 'spotiflac',
+          kThemeStyleKey: 'mornye',
           kThemeModeKey: mode.name,
         });
         final prefs = await SharedPreferences.getInstance();
         await openSettings(tester, prefs);
-        final toggle = find.byKey(const ValueKey('spotiflac-glass-outlines'));
+        final toggle = find.byKey(const ValueKey('mornye-glass-outlines'));
         await tester.ensureVisible(toggle);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Glass outlines'));
         await tester.pumpAndSettle();
-        expect(prefs.getBool(kSpotiFLACGlassOutlinesKey), isFalse);
+        expect(prefs.getBool(kMornyeGlassOutlinesKey), isFalse);
         final context = tester.element(toggle);
-        expect(SpotiFLACTheme.glassOutlinesOf(context), isFalse);
-        final local = SpotiFLACTheme.fromContext(
+        expect(MornyeTheme.glassOutlinesOf(context), isFalse);
+        final local = MornyeTheme.fromContext(
           context,
           brightness: Brightness.dark,
         );
-        expect(local.extension<SpotiFLACTheme>()!.glassOutlines, isFalse);
+        expect(local.extension<MornyeTheme>()!.glassOutlines, isFalse);
         expect(
-          local.extension<SpotiFLACTheme>()!.glassClarity,
-          kDefaultSpotiFLACGlassClarity,
+          local.extension<MornyeTheme>()!.glassClarity,
+          kDefaultMornyeGlassClarity,
         );
         await tester.pumpWidget(const SizedBox());
         await openSettings(tester, prefs);
-        expect(SpotiFLACTheme.glassOutlinesOf(tester.element(toggle)), isFalse);
+        expect(MornyeTheme.glassOutlinesOf(tester.element(toggle)), isFalse);
         await tester.ensureVisible(toggle);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Glass outlines'));
         await tester.pumpAndSettle();
-        expect(prefs.getBool(kSpotiFLACGlassOutlinesKey), isTrue);
+        expect(prefs.getBool(kMornyeGlassOutlinesKey), isTrue);
+        final picker = find.byType(MornyeSegmentedControl);
+        await tester.scrollUntilVisible(
+          picker,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        // The theme picker sits on an opaque group card.
+        expect(
+          find.descendant(of: picker, matching: find.byType(BackdropFilter)),
+          findsNothing,
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -191,65 +611,67 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({
-        kThemeStyleKey: 'spotiflac',
+        kThemeStyleKey: 'mornye',
         kThemeModeKey: mode.name,
       });
       final prefs = await SharedPreferences.getInstance();
       await openSettings(tester, prefs);
-      final slider = find.byKey(const ValueKey('spotiflac-glass-clarity'));
+      final slider = find.byKey(const ValueKey('mornye-glass-clarity'));
       await tester.ensureVisible(slider);
       await tester.pumpAndSettle();
       await tester.drag(slider, const Offset(160, 0));
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).value, 1);
-      expect(prefs.getDouble(kSpotiFLACGlassClarityKey), 1);
+      expect(tester.widget<AppSlider>(slider).value, 1);
+      expect(prefs.getDouble(kMornyeGlassClarityKey), 1);
       final context = tester.element(slider);
-      expect(SpotiFLACTheme.glassClarityOf(context), 1);
+      expect(MornyeTheme.glassClarityOf(context), 1);
       expect(
-        find.byKey(const ValueKey('spotiflac-glass-clear-performance')),
+        find.byKey(const ValueKey('mornye-glass-clear-performance')),
         findsOneWidget,
       );
       expect(
-        SpotiFLACTheme.fromContext(
+        MornyeTheme.fromContext(
           context,
           brightness: Brightness.dark,
-        ).extension<SpotiFLACTheme>()!.glassClarity,
+        ).extension<MornyeTheme>()!.glassClarity,
         1,
       );
       await tester.pumpWidget(const SizedBox());
       await openSettings(tester, prefs);
-      expect(tester.widget<Slider>(slider).value, 1);
+      expect(tester.widget<AppSlider>(slider).value, 1);
       await tester.ensureVisible(slider);
       await tester.pumpAndSettle();
       await tester.drag(slider, const Offset(-320, 0));
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).value, 0);
-      expect(prefs.getDouble(kSpotiFLACGlassClarityKey), 0);
+      expect(tester.widget<AppSlider>(slider).value, 0);
+      expect(prefs.getDouble(kMornyeGlassClarityKey), 0);
       expect(
-        find.byKey(const ValueKey('spotiflac-glass-clear-performance')),
+        find.byKey(const ValueKey('mornye-glass-clear-performance')),
         findsNothing,
       );
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('glass clarity waits for blur on flat devices ($mode)', (
+    testWidgets('glass clarity waits for blur outside the phone UI ($mode)', (
       tester,
     ) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
       SharedPreferences.setMockInitialValues({
-        kThemeStyleKey: 'spotiflac',
+        kThemeStyleKey: 'mornye',
         kThemeModeKey: mode.name,
       });
       final prefs = await SharedPreferences.getInstance();
       await openSettings(tester, prefs, lowEnd: true);
-      final slider = find.byKey(const ValueKey('spotiflac-glass-clarity'));
+      final slider = find.byKey(const ValueKey('mornye-glass-clarity'));
       final hint = find.byKey(
-        const ValueKey('spotiflac-glass-clarity-unavailable'),
+        const ValueKey('mornye-glass-clarity-unavailable'),
       );
       await tester.ensureVisible(slider);
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).onChanged, isNull);
+      expect(tester.widget<AppSlider>(slider).onChanged, isNull);
       expect(
-        find.byKey(const ValueKey('spotiflac-glass-clear-performance')),
+        find.byKey(const ValueKey('mornye-glass-clear-performance')),
         findsNothing,
       );
       expect(
@@ -260,10 +682,10 @@ void main() {
       await tester.drag(slider, const Offset(160, 0));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<Slider>(slider).value,
-        kDefaultSpotiFLACGlassClarity,
+        tester.widget<AppSlider>(slider).value,
+        kDefaultMornyeGlassClarity,
       );
-      expect(prefs.getDouble(kSpotiFLACGlassClarityKey), isNull);
+      expect(prefs.getDouble(kMornyeGlassClarityKey), isNull);
 
       final forceBlur = find.text('Always use blur effects');
       await tester.scrollUntilVisible(
@@ -282,10 +704,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(hint, findsNothing);
-      expect(tester.widget<Slider>(slider).onChanged, isNotNull);
+      expect(tester.widget<AppSlider>(slider).onChanged, isNotNull);
       await tester.drag(slider, const Offset(160, 0));
       await tester.pumpAndSettle();
-      expect(prefs.getDouble(kSpotiFLACGlassClarityKey), 1);
+      expect(prefs.getDouble(kMornyeGlassClarityKey), 1);
       expect(tester.takeException(), isNull);
     });
 
@@ -298,19 +720,19 @@ void main() {
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
       SharedPreferences.setMockInitialValues({
-        kThemeStyleKey: 'spotiflac',
+        kThemeStyleKey: 'mornye',
         kThemeModeKey: mode.name,
       });
       final prefs = await SharedPreferences.getInstance();
       await openSettings(tester, prefs);
-      final slider = find.byKey(const ValueKey('spotiflac-glass-clarity'));
+      final slider = find.byKey(const ValueKey('mornye-glass-clarity'));
       await tester.ensureVisible(slider);
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).onChanged, isNull);
+      expect(tester.widget<AppSlider>(slider).onChanged, isNull);
       expect(
         tester
             .widget<Text>(
-              find.byKey(const ValueKey('spotiflac-glass-clarity-unavailable')),
+              find.byKey(const ValueKey('mornye-glass-clarity-unavailable')),
             )
             .data,
         'Your system requests increased contrast, so glass stays opaque. '
@@ -332,33 +754,35 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).onChanged, isNotNull);
+      expect(tester.widget<AppSlider>(slider).onChanged, isNotNull);
       expect(
-        find.byKey(const ValueKey('spotiflac-glass-clarity-unavailable')),
+        find.byKey(const ValueKey('mornye-glass-clarity-unavailable')),
         findsNothing,
       );
       expect(MediaQuery.highContrastOf(tester.element(slider)), isTrue);
       expect(find.byType(BackdropFilter), findsWidgets);
       await tester.drag(slider, const Offset(160, 0));
       await tester.pumpAndSettle();
-      expect(prefs.getDouble(kSpotiFLACGlassClarityKey), 1);
+      expect(prefs.getDouble(kMornyeGlassClarityKey), 1);
 
       await tester.pumpWidget(const SizedBox());
       await openSettings(tester, prefs);
       await tester.ensureVisible(slider);
       await tester.pumpAndSettle();
-      expect(tester.widget<Slider>(slider).onChanged, isNotNull);
-      expect(tester.widget<Slider>(slider).value, 1);
+      expect(tester.widget<AppSlider>(slider).onChanged, isNotNull);
+      expect(tester.widget<AppSlider>(slider).value, 1);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('SpotiFLAC accent updates live and survives restart ($mode)', (
+    testWidgets('Mornye accent updates live and survives restart ($mode)', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({
-        kThemeStyleKey: 'spotiflac',
+        kThemeStyleKey: 'mornye',
         kThemeModeKey: mode.name,
         kSeedColorKey: 0xff123456,
+        kMornyeAccentKey: 'red',
+        kMornyeAccentMovedToBlueKey: true,
       });
       final prefs = await SharedPreferences.getInstance();
       await openSettings(tester, prefs);
@@ -366,28 +790,28 @@ void main() {
       final initial = Theme.of(tester.element(page));
       expect(
         initial.colorScheme.primary,
-        SpotiFLACTheme.accentColor(SpotiFLACAccent.red, initial.brightness),
+        MornyeTheme.accentColor(MornyeAccent.red, initial.brightness),
       );
 
-      final blue = find.byTooltip('Blue');
+      final blue = findByTooltip('Blue');
       await tester.ensureVisible(blue);
       await tester.tap(blue);
       await tester.pumpAndSettle();
       final theme = Theme.of(tester.element(page));
       expect(
         theme.colorScheme.primary,
-        SpotiFLACTheme.accentColor(SpotiFLACAccent.blue, theme.brightness),
+        MornyeTheme.accentColor(MornyeAccent.blue, theme.brightness),
       );
-      expect(prefs.getString(kSpotiFLACAccentKey), 'blue');
+      expect(prefs.getString(kMornyeAccentKey), 'blue');
       expect(prefs.getInt(kSeedColorKey), 0xff123456);
-      final overlay = SpotiFLACTheme.fromContext(
+      final overlay = MornyeTheme.fromContext(
         tester.element(page),
         brightness: Brightness.dark,
       );
-      expect(overlay.extension<SpotiFLACTheme>()!.accent, SpotiFLACAccent.blue);
+      expect(overlay.extension<MornyeTheme>()!.accent, MornyeAccent.blue);
       expect(
         overlay.colorScheme.primary,
-        SpotiFLACTheme.accentColor(SpotiFLACAccent.blue, Brightness.dark),
+        MornyeTheme.accentColor(MornyeAccent.blue, Brightness.dark),
       );
 
       await tester.pumpWidget(const SizedBox());
@@ -396,13 +820,169 @@ void main() {
         Theme.of(tester.element(page)).colorScheme.primary,
         theme.colorScheme.primary,
       );
-      await tester.ensureVisible(find.byTooltip('Red (default)'));
-      await tester.tap(find.byTooltip('Red (default)'));
+      await tester.ensureVisible(findByTooltip('Red (default)'));
+      await tester.tap(findByTooltip('Red (default)'));
       await tester.pumpAndSettle();
       expect(
         Theme.of(tester.element(page)).colorScheme.primary,
         initial.colorScheme.primary,
       );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'editing one Home section keeps the other switches and Appearance',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+      final prefs = await SharedPreferences.getInstance();
+      await openSettings(tester, prefs, lowEnd: true);
+      final edit = find.byKey(const ValueKey('home-edit'));
+      await tester.scrollUntilVisible(
+        edit,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+
+      final toggle = find.descendant(
+        of: find.byKey(const ValueKey(HomeSection.topPicks)),
+        matching: find.byType(AppSwitch),
+      );
+      expect(tester.widget<AppSwitch>(toggle).value, isTrue);
+      final switches = find.byType(AppSwitch).evaluate().toSet();
+      expect(switches.length, greaterThan(1));
+      var switchBuilds = 0;
+      var pageBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (switches.contains(element)) switchBuilds++;
+        if (element.widget is AppearanceSettingsPage) pageBuilds++;
+      };
+      try {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.widget<AppSwitch>(toggle).value, isFalse);
+        expect(switchBuilds, 1);
+        await pageBack(tester);
+        await tester.pumpAndSettle();
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(find.byType(AppearanceSettingsPage), findsOneWidget);
+      expect(pageBuilds, 0);
+    },
+  );
+
+  testWidgets('the Mornye preview shows the tabs the Mornye bar has', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs);
+    final bar = find.byType(MornyeTabBar);
+    expect(bar, findsOneWidget);
+    Finder inBar(String label) =>
+        find.descendant(of: bar, matching: find.text(label));
+    expect(inBar('Home'), findsWidgets);
+    expect(inBar('Library'), findsWidgets);
+    expect(inBar('Search'), findsWidgets);
+    expect(inBar('Settings'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Mornye accent swatches share one row on a phone', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({kThemeStyleKey: 'mornye'});
+    final prefs = await SharedPreferences.getInstance();
+    await openSettings(tester, prefs);
+    final first = findByTooltip('Red (default)');
+    await tester.ensureVisible(first);
+    await tester.pumpAndSettle();
+    final swatches = find.descendant(
+      of: find.ancestor(of: first, matching: find.byType(Row)).first,
+      matching: find.byType(IconButton),
+    );
+    expect(swatches, findsNWidgets(MornyeAccent.values.length));
+    final top = tester.getTopLeft(first).dy;
+    for (final swatch in swatches.evaluate()) {
+      final box = swatch.renderObject! as RenderBox;
+      expect(box.localToGlobal(Offset.zero).dy, top);
+      expect(box.size.width, inInclusiveRange(36, 48));
+      expect(box.size.height, box.size.width);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final style in AppThemeStyle.values) {
+    testWidgets('Custom font and App Language line up with their '
+        'neighbours ($style)', (tester) async {
+      SharedPreferences.setMockInitialValues({kThemeStyleKey: style.name});
+      final prefs = await SharedPreferences.getInstance();
+      await openSettings(tester, prefs);
+      Future<double> left(String title) async {
+        final text = find.text(title);
+        await tester.scrollUntilVisible(
+          text,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        return tester.getTopLeft(text).dx;
+      }
+
+      final styleRow = await left('Material');
+      // A style is chosen in place: one check, and no arrow on the other.
+      for (final name in ['Material', 'Mornye']) {
+        final row = find.ancestor(
+          of: find.text(name),
+          matching: find.byType(SettingsItem),
+        );
+        expect(
+          find.descendant(of: row, matching: find.byType(SettingsChoiceMark)),
+          findsOneWidget,
+        );
+        for (final arrow in [Icons.chevron_right, CupertinoIcons.forward]) {
+          expect(
+            find.descendant(of: row, matching: findAppIcon(arrow)),
+            findsNothing,
+          );
+        }
+      }
+      if (style == AppThemeStyle.material) {
+        // App Language comes first; type and motion wait in their part.
+        expect(await left('App Language'), styleRow);
+        expect(find.text('Use system font'), findsNothing);
+        await openTextAndMotion(tester);
+      }
+      final neighbour = await left('Use system font');
+      expect(styleRow, neighbour);
+      expect(await left('Custom font'), neighbour);
+      if (style == AppThemeStyle.mornye) {
+        expect(await left('App Language'), neighbour);
+      }
+      if (style == AppThemeStyle.mornye) {
+        // Library view is a row title over the same control as the theme.
+        expect(await left('Library view'), neighbour);
+        final block = find.ancestor(
+          of: find.text('Library view'),
+          matching: find.byType(SettingsSearchTarget),
+        );
+        expect(
+          find.descendant(
+            of: block,
+            matching: find.byType(MornyeSegmentedControl),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('List'));
+        await tester.pumpAndSettle();
+        expect(prefs.getString('app_settings'), contains('"list"'));
+      }
       expect(tester.takeException(), isNull);
     });
   }
@@ -413,7 +993,7 @@ void main() {
       (tester) async {
         SharedPreferences.setMockInitialValues({
           kThemeStyleKey: style.name,
-          kSpotiFLACAccentKey: 'blue',
+          kMornyeAccentKey: 'blue',
           kUseDynamicColorKey: false,
         });
         final prefs = await SharedPreferences.getInstance();
@@ -423,6 +1003,7 @@ void main() {
           tester.element(page),
         ).textTheme.bodyLarge!.fontFamily;
         final setting = find.text('Use system font');
+        if (style == AppThemeStyle.material) await openTextAndMotion(tester);
         await tester.scrollUntilVisible(
           setting,
           200,
@@ -436,16 +1017,13 @@ void main() {
         expect(systemFamily, isNot('Inter'));
         expect(systemFamily, isNot('Google Sans Flex'));
         expect(prefs.getBool(kUseSystemFontKey), isTrue);
-        if (style == AppThemeStyle.spotiflac) {
-          final overlay = SpotiFLACTheme.fromContext(
+        if (style == AppThemeStyle.mornye) {
+          final overlay = MornyeTheme.fromContext(
             tester.element(page),
             brightness: Brightness.dark,
           );
-          expect(overlay.extension<SpotiFLACTheme>()!.useSystemFont, isTrue);
-          expect(
-            overlay.extension<SpotiFLACTheme>()!.accent,
-            SpotiFLACAccent.blue,
-          );
+          expect(overlay.extension<MornyeTheme>()!.useSystemFont, isTrue);
+          expect(overlay.extension<MornyeTheme>()!.accent, MornyeAccent.blue);
           expect(overlay.textTheme.bodyLarge!.fontFamily, systemFamily);
         }
         await tester.pumpWidget(const SizedBox());
@@ -454,6 +1032,7 @@ void main() {
           Theme.of(tester.element(page)).textTheme.bodyLarge!.fontFamily,
           systemFamily,
         );
+        if (style == AppThemeStyle.material) await openTextAndMotion(tester);
         await tester.scrollUntilVisible(
           setting,
           200,

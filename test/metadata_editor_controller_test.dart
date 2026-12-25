@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/controllers/metadata_editor_controller.dart';
+import 'package:mornye/controllers/metadata_editor_controller.dart';
 
 void main() {
   test('save snapshots preserve empty tags and explicit track/disc totals', () {
@@ -26,6 +26,21 @@ void main() {
     expect(tags['artist_tag_mode'], 'all');
     expect(tags.containsKey('total_tracks'), isFalse);
     expect(tags.containsKey('total_discs'), isFalse);
+  });
+
+  test('hasChanges follows edits back to the opened values', () {
+    final editor = MetadataEditorController({'title': 'Song', 'explicit': '0'});
+    var notified = 0;
+    editor.textChanges.addListener(() => notified++);
+    expect(editor.hasChanges, isFalse);
+    editor['title']!.text = 'Other Song';
+    expect(editor.hasChanges, isTrue);
+    expect(notified, 1);
+    editor['title']!.text = 'Song';
+    expect(editor.hasChanges, isFalse);
+    editor.explicit = true;
+    expect(editor.hasChanges, isTrue);
+    editor.dispose();
   });
 
   test('edits and disposal invalidate asynchronous lookup results', () {

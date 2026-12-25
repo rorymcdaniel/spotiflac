@@ -90,12 +90,23 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
       print("Plugin createFFmpegSession error: ${e.message}");
       return Future.error("createFFmpegSession failed.", stack);
     }
+  }
+
+  /// The session's arguments as the native side holds them. A native library
+  /// that sends only the command gets it split again, which breaks an argument
+  /// that contains a space or a quote.
+  static List<String> _arguments(Map<dynamic, dynamic> sessionMap) {
+    final arguments = sessionMap["arguments"];
+    return arguments == null
+        ? FFmpegKitConfig.parseArguments(sessionMap["command"])
+        : List<String>.from(arguments);
   }
 
   /// Creates a new FFmpeg session from [sessionMap], which includes session
@@ -111,9 +122,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy =
         FFmpegKitFactory.getLogRedirectionStrategy(session._sessionId);
 
@@ -151,6 +160,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -172,9 +182,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy =
         FFmpegKitFactory.getLogRedirectionStrategy(session._sessionId);
 
@@ -208,6 +216,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         LogRedirectionStrategy.neverPrintLogs,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -229,9 +238,7 @@ abstract class AbstractSession extends Session {
     session._createTime = FFmpegKitFactory.validDate(sessionMap["createTime"]);
     session._startTime = FFmpegKitFactory.validDate(sessionMap["startTime"]);
     session._command = sessionMap["command"];
-    session._argumentsArray = FFmpegKitConfig.parseArguments(
-      sessionMap["command"],
-    );
+    session._argumentsArray = _arguments(sessionMap);
     session._logRedirectionStrategy = LogRedirectionStrategy.neverPrintLogs;
 
     if (sessionMap.containsKey("mediaInformation")) {
@@ -255,6 +262,10 @@ abstract class AbstractSession extends Session {
 
   /// Returns session start time.
   DateTime? getStartTime() => this._startTime;
+
+  /// The plugin calls this when the session completes: the start time is read
+  /// when the object is made, before the session runs.
+  void setStartTime(DateTime? startTime) => this._startTime = startTime;
 
   /// Returns session end time.
   Future<DateTime?> getEndTime() async {

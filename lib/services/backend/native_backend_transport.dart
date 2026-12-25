@@ -18,15 +18,15 @@ abstract final class NativeMessageKind {
 /// Raw access to the desktop backend's exported functions, injectable so the
 /// message handling can be tested without the native library.
 abstract interface class NativeBackendTransport {
-  /// `spotiflac_init`: installs [listener] and passes the config JSON.
+  /// `mornye_init`: installs [listener] and passes the config JSON.
   void init(Uint8List configJson, NativeMessageListener listener);
 
-  /// `spotiflac_call`: starts [method]; the answer arrives with the same [id].
+  /// `mornye_call`: starts [method]; the answer arrives with the same [id].
   void call(int id, String method, Uint8List argsJson, Uint8List? bytes);
 
-  /// `spotiflac_subscribe`: starts pushing an event [kind].
+  /// `mornye_subscribe`: starts pushing an event [kind].
   void subscribe(int kind);
 
-  /// `spotiflac_unsubscribe`: stops pushing an event [kind].
+  /// `mornye_unsubscribe`: stops pushing an event [kind].
   void unsubscribe(int kind);
 }

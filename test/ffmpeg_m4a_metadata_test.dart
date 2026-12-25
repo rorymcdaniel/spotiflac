@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/ffmpeg_service.dart';
+import 'package:mornye/services/ffmpeg_metadata.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -93,7 +94,7 @@ void main() {
       var calls = 0;
 
       expect(
-        await FFmpegService.embedMetadataToM4a(
+        await FFmpegMetadata.embedMetadataToM4a(
           m4aPath: input.path,
           execute: (arguments) async {
             calls++;
@@ -118,7 +119,7 @@ void main() {
       var calls = 0;
       String? outputPath;
 
-      final result = await FFmpegService.embedMetadataToM4a(
+      final result = await FFmpegMetadata.embedMetadataToM4a(
         m4aPath: input.path,
         execute: (arguments) async {
           calls++;
@@ -134,7 +135,7 @@ void main() {
               success: false,
               returnCode: 1,
               output:
-                  'Could not find tag for codec ac4 in stream #0, '
+                  'Could not find tag for codec pcm_s24le in stream #0, '
                   'codec not currently supported in container',
             );
           }
@@ -158,6 +159,31 @@ void main() {
   }
 
   test(
+    'AC-4 tag failure preserves the MP4 and its decoder configuration',
+    () async {
+      final input = File('${directory.path}/surround.mp4');
+      await input.writeAsBytes([1, 2, 3]);
+      var calls = 0;
+      final result = await FFmpegMetadata.embedMetadataToM4a(
+        m4aPath: input.path,
+        execute: (arguments) async {
+          calls++;
+          expect(arguments, isNot(contains('mov')));
+          return FFmpegResult(
+            success: false,
+            returnCode: 1,
+            output:
+                'Could not find tag for codec ac4 in stream #0, codec not currently supported in container',
+          );
+        },
+      );
+      expect(calls, 1);
+      expect(result, isNull);
+      expect(await input.readAsBytes(), [1, 2, 3]);
+    },
+  );
+
+  test(
     'M4A preserves input and avoids a MOV retry after a write failure',
     () async {
       final input = File('${directory.path}/track.m4a');
@@ -166,7 +192,7 @@ void main() {
       String? outputPath;
 
       expect(
-        await FFmpegService.embedMetadataToM4a(
+        await FFmpegMetadata.embedMetadataToM4a(
           m4aPath: input.path,
           execute: (arguments) async {
             calls++;
@@ -260,7 +286,7 @@ void main() {
         final beforeHash = await streamHash(path, '0:a:0');
         var calls = 0;
         expect(
-          await FFmpegService.embedMetadataToM4a(
+          await FFmpegMetadata.embedMetadataToM4a(
             m4aPath: path,
             coverPath:
                 replacementCover ??

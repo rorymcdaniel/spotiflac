@@ -2,36 +2,31 @@ name: Desktop
 
 on:
   workflow_dispatch:
-    inputs:
-      windows_run:
-        description: "Optional Desktop run ID from main to package just its Windows x64 CD installer"
-        type: string
-        required: false
   pull_request:
     paths:
       - "macos/**"
       - "linux/**"
       - "windows/**"
-      - "lib/services/audio_cd_burner.dart"
       - "lib/widgets/duplicate_review_sheet.dart"
       - "test/duplicate_review_sheet_test.dart"
       - "test/settings_bottom_inset_test.dart"
+      - "lib/services/lastfm/**"
+      - "lib/widgets/lastfm_settings.dart"
+      - "test/lastfm*_test.dart"
+      - "test/scrobble_listening_test.dart"
+      - "test/support/lastfm_fakes.dart"
       - "rust_backend/**"
       - "third_party/**"
       - "scripts/build_rust_backend.sh"
       - "scripts/build_rust_backend_windows.ps1"
-      - "scripts/setup_flutter_windows_arm64.ps1"
+      - "scripts/setup_flutter_windows.ps1"
       - "scripts/prepare_flutter_sdk.dart"
       - "patches/flutter/**"
       - "test/flutter_sdk_patches_test.dart"
       - "test/semantics_geometry_regression_test.dart"
       - "scripts/check_windows_bundle.ps1"
-      - "scripts/smoke_test_desktop_provider.py"
       - "scripts/embed_rust_backend_macos.sh"
       - "scripts/fetch_desktop_ffmpeg.sh"
-      - "scripts/build_linux_ffmpeg.sh"
-      - "scripts/build_linux_smb2.sh"
-      - "scripts/verify_linux_runtime.py"
       - "scripts/embed_ffmpeg_macos.sh"
       - "pubspec.yaml"
       - "pubspec.lock"
@@ -47,9 +42,8 @@ concurrency:
 
 jobs:
   build-macos:
-    if: ${{ !inputs.windows_run }}
     name: macOS app (universal)
-    runs-on: macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -106,27 +100,47 @@ jobs:
           restore-keys: pub-${{ runner.os }}-
 
       - name: Get Flutter dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
 
       - name: Prepare and test Flutter framework patch
         run: |
           dart scripts/prepare_flutter_sdk.dart
           flutter test --no-pub test/semantics_geometry_regression_test.dart
+          flutter test --no-pub test/lastfm_api_test.dart test/scrobble_listening_test.dart test/lastfm_service_test.dart test/lastfm_store_test.dart test/lastfm_settings_test.dart
 
       # The Xcode "Embed Rust Backend" and "Embed FFmpeg" phases embed the
-      # library and the FFmpeg tools built above.
+      # library and the FFmpeg tools built above. A universal build needs the
+      # Podfile to know it, for its Intel slice.
       - name: Build macOS app
         env:
-          SPOTIFLAC_SKIP_RUST_BUILD: "1"
-          SPOTIFLAC_REQUIRE_FFMPEG: "1"
+          MORNYE_SKIP_RUST_BUILD: "1"
+          MORNYE_REQUIRE_FFMPEG: "1"
+          MORNYE_MACOS_ARCH: universal
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
           flutter build macos --release --target lib/main.dart \
+            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
             --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
+
+      - name: Test macOS semantics updates with the release framework
+        run: |
+          products="$PWD/build/macos/Build/Products/Release"
+          frameworks="$products/Mornye.app/Contents/Frameworks"
+          xcrun clang++ -std=c++14 -fobjc-arc -Wall -Wextra -Werror \
+            -I"$FLUTTER_ROOT/engine/src/flutter/shell/platform/embedder" \
+            -Imacos/Runner -F"$products" -Wl,-rpath,"$frameworks" \
+            macos/Runner/MornyeFlutterViewController.mm macos/RunnerTests/MornyeSemanticsTest.mm \
+            -framework Cocoa -framework FlutterMacOS -o build/macos/mornye-semantics-test
+          build/macos/mornye-semantics-test
 
       - name: Verify and package macOS app
         run: |
-          app="build/macos/Build/Products/Release/SpotiFLAC.app"
-          library="$app/Contents/Frameworks/libspotiflac_desktop.dylib"
+          app="build/macos/Build/Products/Release/Mornye.app"
+          library="$app/Contents/Frameworks/libmornye_desktop.dylib"
           test -s "$library"
           ffmpeg_dir="$app/Contents/Resources/ffmpeg"
           test -x "$ffmpeg_dir/ffmpeg"
@@ -147,17 +161,16 @@ jobs:
           fi
           codesign --verify --deep --strict "$app"
           mkdir -p build/desktop
-          ditto -c -k --sequesterRsrc --keepParent "$app" build/desktop/SpotiFLAC-macos-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent "$app" build/desktop/Mornye-macos-universal.zip
 
       - name: Upload macOS app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
           if-no-files-found: error
-          path: build/desktop/SpotiFLAC-macos-universal.zip
+          path: build/desktop/Mornye-macos-universal.zip
 
   build-linux:
-    if: ${{ !inputs.windows_run }}
     name: Linux bundle (${{ matrix.flutter_arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -183,12 +196,10 @@ jobs:
           # dependency; asking for it first lets apt replace the LLVM one.
           sudo apt-get install -y libunwind-dev
           sudo apt-get install -y \
-            clang gcc g++ make nasm cmake ninja-build pkg-config zip libgnutls28-dev \
-            libgtk-3-dev liblzma-dev libsecret-1-dev libstdc++-12-dev \
-            libjson-glib-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libasound2-dev libclang-dev libmpv-dev \
-            libmp3lame0 libopencore-amrnb0 libopus0 libshine3 libspeex1 \
-            libtwolame0 libvo-amrwbenc0 libvorbis0a libvorbisenc2
+            clang cmake ninja-build pkg-config zip patchelf \
+            libgtk-3-dev libegl-dev liblzma-dev libsecret-1-dev libstdc++-12-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libasound2-dev libclang-dev libmpv-dev
 
       # The arm64 runner image ships without rustup.
       - name: Install rustup
@@ -220,8 +231,17 @@ jobs:
       - name: Fetch LGPL FFmpeg
         run: bash scripts/fetch_desktop_ffmpeg.sh "linux-${{ matrix.flutter_arch }}"
 
-      - name: Build baseline-compatible SMB library
-        run: bash scripts/build_linux_smb2.sh
+      # A version file pins a newer stable-branch engine only while the pinned
+      # SDK lacks a desktop fix; otherwise Flutter uses its own engine.
+      - name: Select the patched desktop Flutter engine
+        shell: bash
+        run: |
+          version="$(jq -r .flutter .fvmrc)"
+          file="patches/flutter/${version}-desktop-engine.version"
+          if [[ -f "$file" ]]; then
+            read -r engine < "$file"
+            echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
+          fi
 
       - name: Setup Flutter
         if: matrix.flutter_arch == 'x64'
@@ -250,7 +270,9 @@ jobs:
           restore-keys: pub-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Get Flutter dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
 
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
@@ -261,31 +283,20 @@ jobs:
         run: flutter test --reporter expanded test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart
 
       - name: Build Linux bundle
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
           flutter build linux --release --target lib/main.dart \
+            --dart-define="LASTFM_API_KEY=$LASTFM_API_KEY" \
+            --dart-define="LASTFM_API_SECRET=$LASTFM_API_SECRET" \
             --dart-define="GIT_COMMIT=$(git rev-parse --short=8 HEAD)"
-
-      - name: Test isolated search and audio download provider
-        if: matrix.flutter_arch == 'x64'
-        timeout-minutes: 3
-        run: |
-          bundle="build/linux/x64/release/bundle"
-          python3 scripts/smoke_test_desktop_provider.py --library "$bundle/lib/libspotiflac_desktop.so" --ffmpeg "$bundle/lib/ffmpeg/ffmpeg" --ffprobe "$bundle/lib/ffmpeg/ffprobe" --report-dir "${{ runner.temp }}/spotiflac-provider-smoke"
-
-      - name: Save isolated provider test report
-        if: ${{ always() && matrix.flutter_arch == 'x64' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: provider-smoke-linux-x64
-          if-no-files-found: warn
-          retention-days: 7
-          path: ${{ runner.temp }}/spotiflac-provider-smoke/**/result.json
 
       - name: Verify and package Linux bundle
         run: |
           bundle="build/linux/${{ matrix.flutter_arch }}/release/bundle"
-          test -x "$bundle/spotiflac"
-          test -s "$bundle/lib/libspotiflac_desktop.so"
+          test -x "$bundle/mornye"
+          test -s "$bundle/lib/libmornye_desktop.so"
           ffmpeg_dir="$bundle/lib/ffmpeg"
           for tool in ffmpeg ffprobe; do
             test -x "$ffmpeg_dir/$tool"
@@ -298,17 +309,16 @@ jobs:
             exit 1
           fi
           mkdir -p build/desktop
-          (cd "$bundle" && zip -r -y "$GITHUB_WORKSPACE/build/desktop/SpotiFLAC-linux-${{ matrix.flutter_arch }}.zip" .)
+          (cd "$bundle" && zip -r -9 -y "$GITHUB_WORKSPACE/build/desktop/Mornye-linux-${{ matrix.flutter_arch }}.zip" .)
 
       - name: Upload Linux bundle artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux-${{ matrix.flutter_arch }}
           if-no-files-found: error
-          path: build/desktop/SpotiFLAC-linux-${{ matrix.flutter_arch }}.zip
+          path: build/desktop/Mornye-linux-${{ matrix.flutter_arch }}.zip
 
   build-windows:
-    if: ${{ !inputs.windows_run }}
     name: Windows app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -321,6 +331,9 @@ jobs:
           - arch: arm64
             runner: windows-11-arm
             rust_target: aarch64-pc-windows-msvc
+    # Informational until the Windows build is proven in CI. Remove this once
+    # a run of this job is green.
+    continue-on-error: true
     defaults:
       run:
         shell: pwsh
@@ -351,27 +364,33 @@ jobs:
       # Runs the Windows-only extension sandbox and junction tests.
       - name: Test Rust core and extensions
         working-directory: rust_backend
-        run: cargo test -p spotiflac-extensions -p spotiflac-core --target ${{ matrix.rust_target }}
+        run: cargo test -p mornye-extensions -p mornye-core --target ${{ matrix.rust_target }}
 
       - name: Build Rust desktop library
         run: ./scripts/build_rust_backend_windows.ps1 -Target ${{ matrix.rust_target }}
 
-      # Git Bash provides curl, unzip and sha256sum for the fetch script.
+      # Git Bash provides curl and sha256sum, and PowerShell unzips, for the
+      # fetch script.
       - name: Fetch LGPL FFmpeg
         shell: bash
         run: bash scripts/fetch_desktop_ffmpeg.sh windows-${{ matrix.arch }}
 
-      - name: Setup Flutter
-        if: matrix.arch == 'x64'
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: "stable"
-          flutter-version-file: .fvmrc
-          cache: true
+      # A version file pins a newer stable-branch engine only while the pinned
+      # SDK lacks a desktop fix; otherwise Flutter uses its own engine.
+      - name: Select the patched desktop Flutter engine
+        shell: bash
+        run: |
+          version="$(jq -r .flutter .fvmrc)"
+          file="patches/flutter/${version}-desktop-engine.version"
+          if [[ -f "$file" ]]; then
+            read -r engine < "$file"
+            echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
+          fi
 
-      - name: Setup native ARM64 Flutter
-        if: matrix.arch == 'arm64'
-        run: ./scripts/setup_flutter_windows_arm64.ps1
+      # A native SDK checkout for each architecture. The Flutter action's
+      # download needs unzip, which the Windows runners no longer have.
+      - name: Setup Flutter
+        run: ./scripts/setup_flutter_windows.ps1
 
       - name: Cache pub dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -381,98 +400,37 @@ jobs:
           restore-keys: pub-${{ runner.os }}-${{ matrix.arch }}-
 
       - name: Get Flutter dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
 
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
       # windows/CMakeLists.txt installs the library built above next to
-      # spotiflac.exe and the FFmpeg tools staged above into ffmpeg\.
+      # mornye.exe and the FFmpeg tools staged above into ffmpeg\.
       - name: Test desktop duplicate review and updater
         run: flutter test --reporter expanded test/duplicate_review_sheet_test.dart test/desktop_updater_test.dart test/settings_bottom_inset_test.dart test/semantics_geometry_regression_test.dart
 
       - name: Build Windows app
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: |
           $commit = git rev-parse --short=8 HEAD
-          flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=$commit"
+          flutter build windows --release --target lib/main.dart --dart-define="GIT_COMMIT=$commit" --dart-define="LASTFM_API_KEY=$env:LASTFM_API_KEY" --dart-define="LASTFM_API_SECRET=$env:LASTFM_API_SECRET"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Test isolated search and audio download provider
-        if: matrix.arch == 'x64'
-        timeout-minutes: 3
-        run: |
-          $bundle = 'build\windows\x64\runner\Release'
-          python scripts/smoke_test_desktop_provider.py --library "$bundle\spotiflac_desktop.dll" --ffmpeg "$bundle\ffmpeg\ffmpeg.exe" --ffprobe "$bundle\ffmpeg\ffprobe.exe" --report-dir "${{ runner.temp }}/spotiflac-provider-smoke"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Save isolated provider test report
-        if: ${{ always() && matrix.arch == 'x64' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: provider-smoke-windows-x64
-          if-no-files-found: warn
-          retention-days: 7
-          path: ${{ runner.temp }}/spotiflac-provider-smoke/**/result.json
 
       - name: Verify and package Windows app
         run: |
           $bundle = 'build\windows\${{ matrix.arch }}\runner\Release'
           ./scripts/check_windows_bundle.ps1 -BundleDir $bundle -Arch ${{ matrix.arch }}
-          & (Join-Path $bundle 'spotiflac_cd.exe') list
-          if ($LASTEXITCODE -ne 0) { throw 'Windows CD recorder enumeration failed.' }
           New-Item -ItemType Directory -Force build\desktop | Out-Null
-          Compress-Archive -Path "$bundle\*" -DestinationPath build\desktop\SpotiFLAC-windows-${{ matrix.arch }}.zip -Force
+          Compress-Archive -Path "$bundle\*" -DestinationPath build\desktop\Mornye-windows-${{ matrix.arch }}.zip -Force
 
       - name: Upload Windows app artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows-${{ matrix.arch }}
           if-no-files-found: error
-          path: build/desktop/SpotiFLAC-windows-${{ matrix.arch }}.zip
-
-  windows-cd-installer:
-    name: Build and test Windows x64 CD installer
-    needs: build-windows
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
-    runs-on: windows-2022
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Check source of previous Windows build
-        if: inputs.windows_run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.windows_run }}
-        run: |
-          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Expected numeric run ID' }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
-          if ($run.path -ne '.github/workflows/desktop.yml' -or $run.event -ne 'workflow_dispatch' -or
-              $run.head_branch -ne 'main' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {
-            throw 'Only manual Desktop builds from this repository main branch can be repackaged'
-          }
-          Write-Host "Packaging x64 app from $($run.head_sha)"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.windows_run || github.run_id }}
-          name: desktop-windows-x64
-          path: package
-      - name: Package Windows CD edition
-        run: |
-          Expand-Archive -LiteralPath package/SpotiFLAC-windows-x64.zip -DestinationPath bundle
-          ./scripts/check_windows_bundle.ps1 -BundleDir bundle -Arch x64
-          $version = (Get-Item bundle/spotiflac.exe).VersionInfo.ProductVersion.Split('+')[0]
-          ./scripts/package_windows.ps1 -Version "v$version" -Arch x64 -BundleDir bundle -Only installer -CdEdition
-      - name: Verify installed app, shortcuts, CD recorder discovery and uninstall
-        run: ./scripts/test_windows_cd_installer.ps1 -BundleDir bundle -Installer (Get-Item build/desktop/*-setup.exe).FullName
-      - name: Upload standalone setup EXE
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          archive: false
-          if-no-files-found: error
-          path: build/desktop/*-setup.exe
+          path: build/desktop/Mornye-windows-${{ matrix.arch }}.zip

@@ -3,11 +3,11 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
@@ -42,7 +42,7 @@ void main() {
         format == 'large-json' ? 3000 : 2,
         (index) => {
           'id': '$index',
-          'name': 'Lagu $index — 日本語',
+          'name': 'Song $index · 日本語',
           'artist_name': 'Artist',
           'album_name': 'Album',
           'duration': 123000,

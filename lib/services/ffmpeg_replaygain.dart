@@ -1,9 +1,10 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:spotiflac/services/ffmpeg_models.dart';
-import 'package:spotiflac/services/ffmpeg_support.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:flutter/foundation.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_support.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('FFmpeg');
 
@@ -38,6 +39,7 @@ abstract final class FFmpegReplayGain {
     return parseScan(result, onUnsupportedDecoder: onUnsupportedDecoder);
   }
 
+  @visibleForTesting
   static ReplayGainResult? parseScan(
     FFmpegResult result, {
     void Function()? onUnsupportedDecoder,

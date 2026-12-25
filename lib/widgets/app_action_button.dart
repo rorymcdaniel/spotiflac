@@ -1,10 +1,12 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/spotiflac_chrome.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/settings_form.dart';
 
 /// Shared sheet actions follow the selected design on every platform.
 class AppActionButton extends StatelessWidget {
@@ -33,35 +35,80 @@ class AppActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!context.isSpotiFLAC) {
+    final scheme = Theme.of(context).colorScheme;
+    // The desktop Settings form draws a plain push button with the label's
+    // text; it keeps its own width unless its parent stretches it.
+    final label = this.label;
+    if (label is Text && label.data != null && MornyeSettingsForm.of(context)) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: SettingsFormPushButton(title: label.data!, onPressed: onPressed),
+      );
+    }
+    // A computer's Settings takes the capsule push button at its own width.
+    if (MornyeSettingsTheme.desktopList(context)) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: DesktopPushButton(
+          onPressed: onPressed,
+          accent: !isDestructive && !outlined && !tonal,
+          destructive: isDestructive,
+          child: label,
+        ),
+      );
+    }
+    if (!context.isMornye) {
+      final resolvedStyle =
+          style ??
+          (!isDestructive
+              ? null
+              : outlined
+              ? OutlinedButton.styleFrom(
+                  foregroundColor: scheme.error,
+                  side: BorderSide(color: scheme.error),
+                )
+              : FilledButton.styleFrom(
+                  backgroundColor: scheme.error,
+                  foregroundColor: scheme.onError,
+                ));
       return ExpressiveButton(
         onPressed: onPressed,
         icon: icon,
-        style: style,
+        style: resolvedStyle,
         outlined: outlined,
-        tonal: tonal,
+        tonal: tonal && !isDestructive,
         child: label,
       );
     }
-    final scheme = Theme.of(context).colorScheme;
+    final destructiveColor = Theme.of(context).brightness == Brightness.dark
+        ? CupertinoColors.systemRed.darkColor
+        : CupertinoColors.systemRed.highContrastColor;
     final prominent = isDestructive || !outlined;
     final foreground = onPressed == null
         ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
+        : isDestructive
+        ? Colors.white
         : prominent
         ? scheme.onPrimary
         : scheme.primary;
     final action = CupertinoButton(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       borderRadius: BorderRadius.circular(28),
-      color: prominent
+      color: isDestructive
+          ? destructiveColor
+          : prominent
           ? scheme.primary
           : tonal
-          ? SpotiFLACTheme.controlFill(context)
+          ? MornyeTheme.controlFill(context)
           : Colors.transparent,
       disabledColor: !prominent && !tonal && !glass
           ? Colors.transparent
           : tonal && !prominent
-          ? SpotiFLACTheme.controlFill(context, enabled: false)
+          ? MornyeTheme.controlFill(context, enabled: false)
           : scheme.surfaceContainerHighest,
       onPressed: onPressed,
       child: DefaultTextStyle(
@@ -77,7 +124,7 @@ class AppActionButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon case Icon(:final icon?) || AppIcon(:final icon?))
-                Icon(spotiflacIconFor(icon), size: 20)
+                Icon(mornyeIconFor(icon), size: 20)
               else
                 icon,
               const SizedBox(width: 8),
@@ -90,10 +137,6 @@ class AppActionButton extends StatelessWidget {
     // These buttons sit inside glass sheets/groups; avoid another blur pass.
     return prominent || tonal || !glass
         ? action
-        : SpotiFLACGlass.navigation(
-            radius: 28,
-            blurEnabled: false,
-            child: action,
-          );
+        : MornyeGlass.navigation(radius: 28, blurEnabled: false, child: action);
   }
 }

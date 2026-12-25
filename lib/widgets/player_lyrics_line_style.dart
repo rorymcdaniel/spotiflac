@@ -14,18 +14,18 @@ Iterable<(String, TextStyle, List<LyricWord>, bool)> _lyricSupplements(
       text,
       base.copyWith(
         fontSize:
-            (context.isSpotiFLAC
+            (context.isMornye
                 ? (translation ? 18.0 : 22.0)
                 : isDesktopPlatform
                 ? (translation ? 18.0 : 20.0)
                 : (translation ? 14.0 : 16.0)) *
             (line.isBackground ? 0.8 : 1),
         height: 1.35,
-        fontWeight: context.isSpotiFLAC
+        fontWeight: context.isMornye
             ? (translation ? FontWeight.w600 : FontWeight.bold)
             : FontWeight.w500,
       ),
-      translation ? const <LyricWord>[] : line.romanizationWords,
+      translation ? line.translationWords : line.romanizationWords,
       translation,
     );
   }
@@ -34,8 +34,8 @@ Iterable<(String, TextStyle, List<LyricWord>, bool)> _lyricSupplements(
 TextStyle _primaryLyricStyle(BuildContext context, {bool background = false}) =>
     DefaultTextStyle.of(context).style.merge(
       (Theme.of(context).textTheme.headlineSmall ?? const TextStyle()).copyWith(
-        fontSize: context.isSpotiFLAC
-            ? _spotiflacLyricFontSize * (background ? 0.68 : 1)
+        fontSize: context.isMornye
+            ? _mornyeLyricFontSize * (background ? 0.68 : 1)
             : background
             ? _materialBackgroundLyricFontSize
             : _materialLyricFontSize,
@@ -46,9 +46,7 @@ TextStyle _primaryLyricStyle(BuildContext context, {bool background = false}) =>
 
 TextAlign _lyricTextAlign(BuildContext context, LyricLine line) {
   final voice = line.voice;
-  if (voice == null) {
-    return context.isSpotiFLAC ? TextAlign.start : TextAlign.center;
-  }
+  if (voice == null) return TextAlign.start;
   // The lead voice keeps the reading start, so duets mirror in right-to-left
   // layouts.
   if (voice.isGroup) return TextAlign.start;
@@ -64,11 +62,50 @@ TextAlign _lyricTextAlign(BuildContext context, LyricLine line) {
   return voice.index.isEven ? TextAlign.start : TextAlign.end;
 }
 
+/// [textAlign] of a line in [lineDirection], for a translation or
+/// pronunciation under it that reads in [supplementDirection]: it stays on
+/// the line's side, so an English translation sits under the right edge of
+/// an Arabic line.
+TextAlign _supplementTextAlign(
+  TextAlign textAlign,
+  TextDirection lineDirection,
+  TextDirection supplementDirection,
+) {
+  if (lineDirection == supplementDirection) return textAlign;
+  return switch (textAlign) {
+    TextAlign.start =>
+      lineDirection == TextDirection.rtl ? TextAlign.right : TextAlign.left,
+    TextAlign.end =>
+      lineDirection == TextDirection.rtl ? TextAlign.left : TextAlign.right,
+    _ => textAlign,
+  };
+}
+
+/// A translation or pronunciation [text] in its own direction, on the side
+/// of a line in [lineDirection].
+Widget _supplementText(
+  String text,
+  TextDirection lineDirection,
+  TextAlign textAlign,
+  TextStyle style,
+) {
+  final direction = strongTextDirection(text) ?? lineDirection;
+  return Text(
+    text,
+    textDirection: direction,
+    textAlign: _supplementTextAlign(textAlign, lineDirection, direction),
+    style: style,
+  );
+}
+
+/// [primary] with the line's pronunciation and translation under it.
+/// [direction] is the line's own, which the caller lays the row out in.
 Widget _withLyricSupplements(
   BuildContext context,
   LyricLine line,
   Widget primary,
   Color color, {
+  required TextDirection direction,
   required Offset visibility,
   required LyricPronunciationLayout? pronunciationLayout,
   required TextAlign textAlign,
@@ -96,10 +133,11 @@ Widget _withLyricSupplements(
               padding: const EdgeInsets.only(top: 6),
               child: words.isNotEmpty && timedSupplementText != null
                   ? timedSupplementText(text, words, style)
-                  : Text(
+                  : _supplementText(
                       text,
-                      textAlign: textAlign,
-                      style: style.copyWith(
+                      direction,
+                      textAlign,
+                      style.copyWith(
                         color: color.withValues(alpha: color.a * 0.8),
                       ),
                     ),
@@ -107,7 +145,7 @@ Widget _withLyricSupplements(
           ),
     ],
   );
-  if (!context.isSpotiFLAC ||
+  if (!context.isMornye ||
       line.romanizationWords.isEmpty ||
       line.romanization?.trim().isNotEmpty != true) {
     return withSupplements(primary);

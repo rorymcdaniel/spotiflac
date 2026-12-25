@@ -2,24 +2,27 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:clock/clock.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/controllers/player_metadata_controller.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/services/shell_navigation_service.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/lyrics_parser.dart';
-import 'package:spotiflac/widgets/desktop/desktop_commands.dart';
-import 'package:spotiflac/widgets/desktop/desktop_navigation.dart';
-import 'package:spotiflac/widgets/desktop/desktop_player_bar.dart';
-import 'package:spotiflac/widgets/desktop/desktop_window.dart';
-import 'package:spotiflac/widgets/player_lyrics.dart';
+import 'package:mornye/controllers/player_metadata_controller.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/lyrics_parser.dart';
+import 'package:mornye/utils/page_choices.dart';
+import 'package:mornye/widgets/desktop/desktop_commands.dart';
+import 'package:mornye/widgets/desktop/desktop_navigation.dart';
+import 'package:mornye/widgets/desktop/desktop_player_bar.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart';
+import 'package:mornye/widgets/player_lyrics.dart';
 
 const _track = MediaItem(
   id: 'track',
@@ -42,7 +45,7 @@ const _ttml =
     '<span begin="12s" end="14s">words</span></p>'
     '</div></body></tt>';
 
-const _channel = MethodChannel('com.spotiflac.app/window');
+const _channel = MethodChannel('com.zarz.mornye/window');
 
 Future<List<int>> _wordPixels(WidgetTester tester) async {
   final paint = find.descendant(
@@ -88,6 +91,7 @@ void main() {
     debugDesktopTitleBarInContentOverride = null;
     desktopMiniPlayerOpen.value = false;
     desktopMiniPlayerLyrics.value = false;
+    desktopPlayerDismissed.value = false;
   });
 
   test('shrinks the window and returns it', () async {
@@ -116,8 +120,10 @@ void main() {
 
   test('shrinks the framed Windows and Linux window too', () async {
     debugDesktopTitleBarInContentOverride = false;
+    desktopPlayerDismissed.value = true;
     await setDesktopMiniPlayer(open: true);
     expect(desktopMiniPlayerOpen.value, isTrue);
+    expect(desktopPlayerDismissed.value, isFalse);
     expect(calls.single.method, 'openMiniPlayer');
   });
 
@@ -173,6 +179,48 @@ void main() {
     await tester.drag(find.byType(DesktopWindowDragArea), const Offset(40, 0));
     expect(calls, isEmpty);
   });
+
+  for (final mornye in [false, true]) {
+    testWidgets('lyrics with nothing loaded say nothing plays '
+        '(Mornye: $mornye)', (tester) async {
+      tester.view.physicalSize = const Size(360, 248);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      desktopMiniPlayerOpen.value = true;
+      desktopMiniPlayerLyrics.value = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentMediaItemProvider.overrideWithBuild(
+              (ref, notifier) => Stream.value(null),
+            ),
+            playbackStateProvider.overrideWith(
+              (ref) => Stream.value(PlaybackState()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.dark)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DesktopMiniPlayer(
+              metadataControllerFactory: () => PlayerMetadataController(
+                readMetadata: (_) async => const {},
+                parseLyrics: (raw) async => LyricsParser.parse(raw ?? ''),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Nothing is playing'), findsOneWidget);
+      expect(find.text('No lyrics in this file'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('word-timed TTML lines advance while playing', (tester) async {
     tester.view.physicalSize = const Size(360, 248);
@@ -230,8 +278,99 @@ void main() {
     );
   });
 
-  for (final spotiflac in [false, true]) {
-    final style = spotiflac ? 'SpotiFLAC' : 'Material';
+  for (final mornye in [false, true]) {
+    final style = mornye ? 'Mornye' : 'Material';
+
+    for (final hiddenByLifecycle in [false, true]) {
+      testWidgets(
+        '$style compact lyrics suspend while hidden ($hiddenByLifecycle)',
+        (tester) async {
+          var now = DateTime(2026);
+          await withClock(Clock(() => now), () async {
+            tester.view.physicalSize = const Size(360, 248);
+            tester.view.devicePixelRatio = 1;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetDevicePixelRatio);
+            addTearDown(
+              () => tester.binding.handleAppLifecycleStateChanged(
+                AppLifecycleState.resumed,
+              ),
+            );
+            final playback = StreamController<PlaybackState>();
+            final visible = ValueNotifier(true);
+            addTearDown(playback.close);
+            addTearDown(visible.dispose);
+            void report(int seconds, {bool playing = false}) => playback.add(
+              PlaybackState(
+                processingState: AudioProcessingState.ready,
+                updatePosition: Duration(seconds: seconds),
+                playing: playing,
+              ),
+            );
+            report(1);
+            desktopMiniPlayerLyrics.value = true;
+            await tester.pumpWidget(
+              ProviderScope(
+                overrides: [
+                  currentMediaItemProvider.overrideWithBuild(
+                    (ref, notifier) => Stream.value(_track),
+                  ),
+                  playbackStateProvider.overrideWith((ref) => playback.stream),
+                ],
+                child: MaterialApp(
+                  theme: mornye
+                      ? MornyeTheme.build(Brightness.dark)
+                      : AppTheme.dark(),
+                  localizationsDelegates:
+                      AppLocalizations.localizationsDelegates,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  home: ValueListenableBuilder<bool>(
+                    valueListenable: visible,
+                    builder: (context, visible, child) =>
+                        TickerMode(enabled: visible, child: child!),
+                    child: DesktopMiniPlayer(
+                      metadataControllerFactory: () => PlayerMetadataController(
+                        readMetadata: (_) async => {'lyrics': _lrc},
+                        parseLyrics: (raw) async => LyricsParser.parse(raw!),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.text('First line'), findsOneWidget);
+            report(1, playing: true);
+            await tester.pump();
+            if (hiddenByLifecycle) {
+              tester.binding.handleAppLifecycleStateChanged(
+                AppLifecycleState.paused,
+              );
+            } else {
+              visible.value = false;
+            }
+            await tester.pump();
+            now = now.add(const Duration(seconds: 11));
+            await tester.pump(const Duration(seconds: 11));
+            expect(find.text('First line'), findsOneWidget);
+            expect(find.text('Third line'), findsNothing);
+            if (hiddenByLifecycle) {
+              tester.binding.handleAppLifecycleStateChanged(
+                AppLifecycleState.resumed,
+              );
+            } else {
+              visible.value = true;
+            }
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(find.text('First line'), findsNothing);
+            expect(find.text('Third line'), findsOneWidget);
+            expect(tester.takeException(), isNull);
+            await tester.pumpWidget(const SizedBox.shrink());
+          });
+        },
+      );
+    }
 
     testWidgets(
       '$style TTML words follow pause and seeks during panel resizing',
@@ -260,8 +399,8 @@ void main() {
               playbackStateProvider.overrideWith((ref) => playback.stream),
             ],
             child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.light)
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.light)
                   : AppTheme.light(),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
@@ -307,6 +446,65 @@ void main() {
       },
     );
 
+    for (final reducedMotion in [false, true]) {
+      testWidgets('$style panel fades the title on a track change '
+          '(reduced motion: $reducedMotion)', (tester) async {
+        tester.view.physicalSize = const Size(360, 140);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        if (reducedMotion) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(disableAnimations: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        final items = StreamController<MediaItem?>();
+        addTearDown(items.close);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentMediaItemProvider.overrideWithBuild(
+                (ref, notifier) => items.stream,
+              ),
+              playbackStateProvider.overrideWith(
+                (ref) => Stream.value(PlaybackState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.dark)
+                  : AppTheme.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: DesktopMiniPlayer(
+                metadataControllerFactory: () => PlayerMetadataController(
+                  readMetadata: (_) async => const {},
+                ),
+              ),
+            ),
+          ),
+        );
+        items.add(_track);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        items.add(_track.copyWith(id: 'next', title: 'Next song'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          find.text('A song'),
+          reducedMotion ? findsNothing : findsOneWidget,
+        );
+        expect(find.text('Next song'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text('A song'), findsNothing);
+        expect(find.text('Next song'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
     testWidgets('$style switches the retained shell through native resizing', (
       tester,
     ) async {
@@ -333,8 +531,8 @@ void main() {
             ),
           ],
           child: MaterialApp(
-            theme: spotiflac
-                ? SpotiFLACTheme.build(Brightness.light)
+            theme: mornye
+                ? MornyeTheme.build(Brightness.light)
                 : AppTheme.light(),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
@@ -378,7 +576,8 @@ void main() {
           .widget<Opacity>(find.byKey(ValueKey(key), skipOffstage: false))
           .opacity;
       for (var attempt = 0; attempt < 3; attempt++) {
-        await tester.tap(find.byKey(const ValueKey('desktop-player-mini')));
+        // The menu command, which needs no song as the player's More does.
+        unawaited(toggleDesktopMiniPlayer());
         await tester.pump();
         expect(opacity('desktop-mini-player-fade'), 0);
         expect(opacity('desktop-mini-player-shell-fade'), 1);
@@ -443,29 +642,38 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final playback = StreamController<PlaybackState>();
       addTearDown(playback.close);
+      final items = StreamController<MediaItem?>();
+      addTearDown(items.close);
       PlaybackState pausedAt(int seconds) => PlaybackState(
         processingState: AudioProcessingState.ready,
         updatePosition: Duration(seconds: seconds),
       );
       playback.add(pausedAt(6));
+      items.add(_track);
       desktopMiniPlayerOpen.value = true;
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             currentMediaItemProvider.overrideWithBuild(
-              (ref, notifier) => Stream.value(_track),
+              (ref, notifier) => items.stream,
             ),
             playbackStateProvider.overrideWith((ref) => playback.stream),
           ],
           child: MaterialApp(
-            theme: spotiflac
-                ? SpotiFLACTheme.build(Brightness.light)
+            theme: mornye
+                ? MornyeTheme.build(Brightness.light)
                 : AppTheme.light(),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: DesktopMiniPlayer(
               metadataControllerFactory: () => PlayerMetadataController(
-                readMetadata: (_) async => {'lyrics': _lrc},
+                readMetadata: (path) async => {
+                  'lyrics': path.endsWith('next.flac')
+                      ? '[00:00.00]New opening\n[00:12.00]New ending'
+                      : '[00:10.00]Third line\n[00:00.00]First line\n'
+                            '[00:05.00]Other singer\n[00:05.00]Second line\n'
+                            '[bg:[00:05.00]Backing voice]\n[00:07.00]',
+                },
                 parseLyrics: (raw) async => LyricsParser.parse(raw!),
               ),
             ),
@@ -475,20 +683,51 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('A song'), findsOneWidget);
       expect(find.text('Second line'), findsNothing);
+      PageChoices.restore(await SharedPreferences.getInstance());
+      addTearDown(PageChoices.debugReset);
 
       await tester.tap(
         find.byKey(const ValueKey('desktop-mini-player-lyrics')),
       );
       await tester.pumpAndSettle();
       expect(desktopMiniPlayerLyrics.value, isTrue);
+      expect(PageChoices.miniPlayerLyrics, isTrue);
       expect(calls.last.arguments, {'width': 360.0, 'height': 248.0});
       expect(find.text('Second line'), findsOneWidget);
       expect(find.text('Third line'), findsOneWidget);
+      expect(find.text('Other singer'), findsNothing);
+      expect(find.text('Backing voice'), findsNothing);
 
       playback.add(pausedAt(11));
       await tester.pumpAndSettle();
       expect(find.text('Second line'), findsNothing);
       expect(find.text('Third line'), findsOneWidget);
+
+      playback.add(pausedAt(5));
+      await tester.pumpAndSettle();
+      expect(find.text('Second line'), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(DesktopMiniPlayer)),
+      );
+      await container
+          .read(themeProvider.notifier)
+          .setLyricsOffsetMs(1000, persist: false);
+      await tester.pumpAndSettle();
+      expect(find.text('First line'), findsOneWidget);
+      expect(find.text('Other singer'), findsOneWidget);
+      expect(find.text('Second line'), findsNothing);
+
+      items.add(
+        _track.copyWith(
+          id: 'next',
+          title: 'Next song',
+          extras: {'source': '/music/next.flac'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('New opening'), findsOneWidget);
+      expect(find.text('New ending'), findsOneWidget);
+      expect(find.text('First line'), findsNothing);
 
       await tester.tap(
         find.byKey(const ValueKey('desktop-mini-player-expand')),

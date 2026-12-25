@@ -1,5 +1,15 @@
 part of 'files_settings_page.dart';
 
+/// The folder tree as a drawing, which a wide page sets beside its rows.
+class _TreeDrawing extends StatelessWidget with SettingsDrawing {
+  const _TreeDrawing({required this.child});
+
+  final FolderTreePreview child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
 class _FolderOption extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -18,7 +28,11 @@ class _FolderOption extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return AppSheetOption(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+      // In line with the other rows of the connected group.
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: context.isMornye ? 24 : context.tokens.rowPaddingH,
+        vertical: 4,
+      ),
       title: Text(title),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -98,8 +112,40 @@ class _FilenameFormatEditorSheetState
   String? _preview;
   bool _previewFailed = false;
 
-  bool get _validTemplate =>
-      !widget.folderTemplate || FolderPathTemplate.isValid(_controller.text);
+  // The tags the filename formatter fills in; any other one would stay in
+  // every file name as typed.
+  static final _filenameToken = RegExp(
+    r'^(title|artist|album|track|track_raw|disc|disc_raw|playlist_position|'
+    r'playlist position|playlistPosition|position|playlist_position_raw|'
+    r'year|date|quality|quality_variant|isrc|provider|platform|provider_id|'
+    r'id|(track|disc|playlist_position|playlistPosition|position):[0-9]+|'
+    r'date:[^{}]+)$',
+  );
+
+  late bool _validTemplate = _isValid(widget.initialText);
+
+  bool _isValid(String text) => widget.folderTemplate
+      ? FolderPathTemplate.isValid(text)
+      : _isValidFilenameFormat(text);
+
+  static bool _isValidFilenameFormat(String format) {
+    if (format.trim().isEmpty) return false;
+    var tokenStart = -1;
+    for (var i = 0; i < format.length; i++) {
+      final char = format[i];
+      if (char == '{') {
+        if (tokenStart >= 0) return false;
+        tokenStart = i;
+      } else if (char == '}') {
+        if (tokenStart < 0 ||
+            !_filenameToken.hasMatch(format.substring(tokenStart + 1, i))) {
+          return false;
+        }
+        tokenStart = -1;
+      }
+    }
+    return tokenStart < 0;
+  }
 
   @override
   void initState() {
@@ -112,7 +158,14 @@ class _FilenameFormatEditorSheetState
     if (widget.folderTemplate) {
       _controller.addListener(_updateFolderPreview);
       _updateFolderPreview();
+    } else {
+      _controller.addListener(_updateFilenameValidity);
     }
+  }
+
+  void _updateFilenameValidity() {
+    final valid = _isValid(_controller.text);
+    if (valid != _validTemplate) setState(() => _validTemplate = valid);
   }
 
   @override
@@ -126,6 +179,7 @@ class _FilenameFormatEditorSheetState
     _previewTimer?.cancel();
     final generation = ++_previewGeneration;
     setState(() {
+      _validTemplate = _isValid(_controller.text);
       _preview = null;
       _previewFailed = false;
     });
@@ -179,7 +233,7 @@ class _FilenameFormatEditorSheetState
   }
 
   Widget _tagChip(ColorScheme colorScheme, String tag) {
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       return AppChoiceChip(
         label: Text(tag),
         selected: false,
@@ -196,24 +250,17 @@ class _FilenameFormatEditorSheetState
         ),
       );
     }
-    return ActionChip(
-      label: Text(tag),
-      onPressed: () => _insertTag(tag),
-      backgroundColor: colorScheme.surfaceContainerHighest.withValues(
-        alpha: 0.5,
-      ),
-      side: BorderSide.none,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      labelStyle: TextStyle(
-        color: colorScheme.onSurface,
-        fontWeight: FontWeight.w500,
-      ),
-    );
+    return ActionChip(label: Text(tag), onPressed: () => _insertTag(tag));
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final errorText = _validTemplate
+        ? null
+        : widget.folderTemplate
+        ? context.l10n.folderTemplateInvalid
+        : context.l10n.filenameFormatInvalid;
     return SingleChildScrollView(
       controller: widget.scrollController,
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -223,9 +270,7 @@ class _FilenameFormatEditorSheetState
         children: [
           AppTextField(
             controller: _controller,
-            errorText: _validTemplate
-                ? null
-                : context.l10n.folderTemplateInvalid,
+            errorText: errorText,
             hint: widget.folderTemplate
                 ? FolderPathTemplate.defaultTemplate
                 : '{artist} - {title}',
@@ -233,9 +278,7 @@ class _FilenameFormatEditorSheetState
               hintText: widget.folderTemplate
                   ? FolderPathTemplate.defaultTemplate
                   : '{artist} - {title}',
-              errorText: _validTemplate
-                  ? null
-                  : context.l10n.folderTemplateInvalid,
+              errorText: errorText,
               filled: true,
               fillColor: colorScheme.surfaceContainerHighest.withValues(
                 alpha: 0.3,

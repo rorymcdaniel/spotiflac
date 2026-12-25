@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 const _rounded = [FontVariation('ROND', AppTheme.brandRoundness)];
 
@@ -63,7 +63,17 @@ void main() {
       fontFamily: AppTheme.bundledFontFamily,
     );
 
-    test('brand roles are rounded and keep their weight', () {
+    test('brand roles are rounded; headings are bold and tight', () {
+      // Size, weight and letter spacing of the roles the theme restyles.
+      const headings = {
+        'displayLarge': (57.0, FontWeight.w700, -1.14),
+        'displayMedium': (45.0, FontWeight.w700, -0.9),
+        'displaySmall': (36.0, FontWeight.w700, -0.72),
+        'headlineLarge': (32.0, FontWeight.w700, -0.64),
+        'headlineMedium': (28.0, FontWeight.w700, -0.56),
+        'headlineSmall': (26.0, FontWeight.w700, -0.4),
+        'titleLarge': (20.0, FontWeight.w700, -0.2),
+      };
       for (final theme in [AppTheme.light(), AppTheme.dark()]) {
         for (final (text, base) in [
           (theme.textTheme, plain.textTheme),
@@ -75,8 +85,23 @@ void main() {
           ).entries) {
             final reason = '${theme.brightness} $role';
             expect(style!.fontFamily, AppTheme.bundledFontFamily);
-            expect(style.fontWeight, baseRoles[role]!.fontWeight);
-            expect(style.fontSize, baseRoles[role]!.fontSize);
+            final heading = headings[role];
+            if (heading != null) {
+              expect(style.fontSize, heading.$1, reason: reason);
+              expect(style.fontWeight, heading.$2, reason: reason);
+              expect(
+                style.letterSpacing,
+                closeTo(heading.$3, 0.001),
+                reason: reason,
+              );
+            } else if (role == 'titleMedium' || role == 'titleSmall') {
+              expect(style.fontSize, baseRoles[role]!.fontSize);
+              expect(style.fontWeight, FontWeight.w600, reason: reason);
+            } else {
+              expect(style.fontWeight, baseRoles[role]!.fontWeight);
+              expect(style.fontSize, baseRoles[role]!.fontSize);
+              expect(style.letterSpacing, baseRoles[role]!.letterSpacing);
+            }
             if (_isBrandRole(role)) {
               // No wght entry: the engine derives it from fontWeight.
               expect(style.fontVariations, _rounded, reason: reason);
@@ -96,7 +121,31 @@ void main() {
       expect(title.fontVariations, _rounded);
     });
 
-    test('system and imported fonts get no axes', () {
+    test('expressive roles preserve Google Sans Flex and the brand axes', () {
+      for (final theme in [AppTheme.light(), AppTheme.dark(isAmoled: true)]) {
+        for (final text in [theme.textTheme, theme.primaryTextTheme]) {
+          for (final heading in [
+            text.displayLargeEmphasized,
+            text.headlineSmallEmphasized,
+            text.titleMediumEmphasized,
+          ]) {
+            expect(heading!.fontFamily, AppTheme.bundledFontFamily);
+            expect(heading.fontFamilyFallback, contains('Inter'));
+            expect(heading.fontVariations, _rounded);
+            expect(heading.fontWeight, FontWeight.w700);
+          }
+          expect(text.headlineSmallEmphasized!.fontSize, 26);
+          expect(
+            text.labelLargeEmphasized!.fontFamily,
+            AppTheme.bundledFontFamily,
+          );
+          expect(text.labelLargeEmphasized!.fontVariations, isNull);
+          expect(text.bodyMediumEmphasized!.fontVariations, isNull);
+        }
+      }
+    });
+
+    test('system and imported fonts get no axes but the same headings', () {
       for (final theme in [
         AppTheme.light(useSystemFont: true),
         AppTheme.dark(fontFamily: 'ImportedFont_test'),
@@ -104,14 +153,17 @@ void main() {
         for (final style in _roles(theme.textTheme).values) {
           expect(style!.fontVariations, isNull);
         }
+        expect(theme.textTheme.headlineSmall!.fontSize, 26);
+        expect(theme.textTheme.titleLarge!.fontWeight, FontWeight.w700);
+        expect(theme.textTheme.titleLargeEmphasized!.fontVariations, isNull);
       }
     });
   });
 
-  test('SpotiFLAC type does not change', () {
+  test('Mornye type does not change', () {
     for (final brightness in Brightness.values) {
       for (final style in _roles(
-        SpotiFLACTheme.build(brightness).textTheme,
+        MornyeTheme.build(brightness).textTheme,
       ).values) {
         expect(style!.fontVariations, isNull);
         expect(style.fontFamily, isNot(AppTheme.bundledFontFamily));
@@ -129,11 +181,11 @@ void main() {
       )..addFont(Future.value(font))).load();
     });
 
-    test('keeps the weight, width and rounded axes', () {
+    // The width axis was dropped from the bundled file as unused.
+    test('keeps the weight and rounded axes', () {
       final axes = _fvarAxes(font);
-      expect(axes.keys, unorderedEquals(['wght', 'wdth', 'ROND']));
+      expect(axes.keys, unorderedEquals(['wght', 'ROND']));
       expect(axes['wght']!.$2, 400);
-      expect(axes['wdth']!.$2, 100);
       expect(axes['ROND'], (0, 0, 100));
     });
 

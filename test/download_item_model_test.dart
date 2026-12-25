@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
 
 void main() {
   group('DownloadItem', () {
@@ -65,6 +65,16 @@ void main() {
       expect(
         base.copyWith(errorType: DownloadErrorType.notFound).errorMessage,
         'Song not found on any service',
+      );
+      // One provider asked: the message names it, not "any service".
+      expect(
+        base
+            .copyWith(
+              error: notFoundOnProvider('Example Music'),
+              errorType: DownloadErrorType.notFound,
+            )
+            .errorMessage,
+        'Not found on Example Music',
       );
       expect(
         base.copyWith(errorType: DownloadErrorType.rateLimit).errorMessage,

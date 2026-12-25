@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/settings/metadata_settings_page.dart';
-import 'package:spotiflac/utils/artist_utils.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/settings/metadata_settings_page.dart';
+import 'package:mornye/utils/artist_utils.dart';
 
 import 'support/fixed_settings.dart';
 
@@ -46,6 +46,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // A phone shows the tag card first, so the row can start off screen.
+      await tester.scrollUntilVisible(
+        find.text('Artist Tag Mode'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Single joined value'), findsOneWidget);
       await tester.tap(find.text('Artist Tag Mode'));
       await tester.pumpAndSettle();

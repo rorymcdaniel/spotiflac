@@ -1,10 +1,37 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/download_result.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/download_result.dart';
 
 void main() {
+  test('gateway limits never create a second queue retry budget', () {
+    for (final type in [
+      'server_busy',
+      'transfer_pending',
+      'clock_skew',
+      'rate_limited',
+      'rate_limit',
+    ]) {
+      final failure = DownloadResult.fromMap({
+        'error_type': type,
+        'retry_after_seconds': 8,
+      }).failure!;
+      expect(
+        failure.type,
+        type.startsWith('rate_limit')
+            ? DownloadErrorType.rateLimit
+            : DownloadErrorType.unknown,
+      );
+      expect(failure.allowsQueueRetry, type == 'rate_limit');
+    }
+    final daily = DownloadResult.fromMap({
+      'error_type': 'rate_limit',
+      'retry_after_seconds': 86400,
+    }).failure!;
+    expect(daily.allowsQueueRetry, isFalse);
+  });
+
   test('typed updates retain unknown extension fields in the original map', () {
     final original = <String, dynamic>{
       'success': true,
@@ -123,6 +150,15 @@ void main() {
     }).failure!;
     expect(rateLimit.type, DownloadErrorType.rateLimit);
     expect(rateLimit.retryMessage, 'Busy retry-after: 30');
+    expect(rateLimit.providersTried, isNull);
+    final notFound = DownloadResult.fromMap({
+      'error': 'All providers failed. Last error: no match',
+      'error_type': 'not_found',
+      'service': 'ext:example',
+      'providers_tried': 1,
+    }).failure!;
+    expect(notFound.type, DownloadErrorType.notFound);
+    expect(notFound.providersTried, 1);
     expect(
       DownloadResult.fromMap({'error_type': 'cancelled'}).failure!.cancelled,
       isTrue,

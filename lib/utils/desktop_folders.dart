@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:mornye/utils/desktop_platform.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider_windows/path_provider_windows.dart';
 
@@ -9,8 +11,8 @@ typedef DesktopProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 
 /// Folder created inside the OS Music folder for desktop downloads, matching
-/// the mobile `Download/SpotiFLAC` and `Documents/SpotiFLAC` defaults.
-const desktopOutputFolderName = 'SpotiFLAC';
+/// the mobile `Download/Mornye` and `Documents/Mornye` defaults.
+const desktopOutputFolderName = 'Mornye';
 
 /// Replaces the host Music folder in widget tests, which must not depend on
 /// the test machine's OS or run `xdg-user-dir`.
@@ -57,7 +59,9 @@ Future<String?> resolveDesktopMusicDirectory({
     case 'windows':
       try {
         final known = await (windowsMusicFolder ?? _windowsKnownMusicFolder)();
-        if (known != null && known.isNotEmpty) return known;
+        if (known != null && known.isNotEmpty) {
+          return p.windows.normalize(known);
+        }
       } catch (_) {
         // Fall back to the profile folder below.
       }
@@ -66,7 +70,7 @@ Future<String?> resolveDesktopMusicDirectory({
   return null;
 }
 
-/// The default download folder on desktop: `<Music>/SpotiFLAC`.
+/// The default download folder on desktop: `<Music>/Mornye`.
 Future<String?> resolveDesktopDefaultOutputDirectory({
   String? operatingSystem,
   Map<String, String>? environment,
@@ -82,7 +86,22 @@ Future<String?> resolveDesktopDefaultOutputDirectory({
   if (music == null) return null;
   final os = operatingSystem ?? Platform.operatingSystem;
   final context = os == 'windows' ? p.windows : p.posix;
-  return context.join(music, desktopOutputFolderName);
+  return context.normalize(context.join(music, desktopOutputFolderName));
+}
+
+/// A late album name can replace the last component of the download path.
+/// Scope that operation to siblings inside the selected folder.
+String desktopAlbumDownloadScope(
+  String selected,
+  String output, {
+  p.Context? context,
+}) {
+  final paths = context ?? p.context;
+  if (!paths.isAbsolute(selected) || !paths.isWithin(selected, output)) {
+    return output;
+  }
+  final parent = paths.dirname(output);
+  return paths.equals(parent, paths.dirname(parent)) ? output : parent;
 }
 
 /// Starts the native picker in an existing folder without creating the output.
@@ -93,7 +112,7 @@ Future<String?> resolveDesktopPickerInitialDirectory(String? preferred) async {
       : preferred;
   if (path == null || path.isEmpty || !p.isAbsolute(path)) return null;
 
-  var directory = Directory(path);
+  var directory = Directory(p.normalize(path));
   while (true) {
     try {
       if (await directory.exists()) return directory.path;
@@ -106,6 +125,28 @@ Future<String?> resolveDesktopPickerInitialDirectory(String? preferred) async {
   }
 }
 
+/// Shows the system folder picker on desktop and returns the folder's path,
+/// without the trailing separator of the picker's directory URI.
+Future<String?> pickDesktopDirectoryPath({
+  String? dialogTitle,
+  String? initialDirectory,
+}) async {
+  Uri? uri;
+  try {
+    uri = await FilePicker.pickDirectory(
+      dialogTitle: dialogTitle,
+      initialDirectory: initialDirectory,
+    );
+  } catch (_) {
+    if (initialDirectory == null) rethrow;
+    // An unavailable share or a path the shell cannot parse fails before
+    // the dialog opens. Let the system choose its own starting folder.
+    uri = await FilePicker.pickDirectory(dialogTitle: dialogTitle);
+  }
+  if (uri == null || !uri.isScheme('file')) return null;
+  return p.normalize(uri.toFilePath(windows: Platform.isWindows));
+}
+
 String? _join(p.Context context, String? root, String child) {
   if (root == null || root.isEmpty) return null;
   return context.join(root, child);
@@ -115,5 +156,6 @@ String? _join(p.Context context, String? root, String child) {
 // which does not declare WindowsKnownFolder.Music.
 const _windowsMusicFolderId = '{4BD8D571-6D19-48D3-BE97-422220080E43}';
 
-Future<String?> _windowsKnownMusicFolder() =>
-    PathProviderWindows().getPath(_windowsMusicFolderId);
+Future<String?> _windowsKnownMusicFolder() => kMornyeMobileBuild
+    ? Future<String?>.value()
+    : PathProviderWindows().getPath(_windowsMusicFolderId);

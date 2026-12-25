@@ -1,3 +1,12 @@
+import 'package:unorm_dart/unorm_dart.dart' as unicode;
+
+/// Joins a letter and its loose accent into the one character, so an "n" with
+/// a separate tilde draws as "ñ". Tags and file names written on some
+/// systems store accents apart, and the bundled fonts do not place a loose
+/// accent over its letter. Plain ASCII text comes back untouched.
+String composeUnicode(String value) =>
+    value.codeUnits.every((unit) => unit < 128) ? value : unicode.nfc(value);
+
 String? normalizeOptionalString(String? value) {
   if (value == null) return null;
   final trimmed = value.trim();
@@ -46,6 +55,16 @@ String? normalizeCoverReference(String? value) {
   return null;
 }
 
+/// [normalizeCoverReference] that also keeps a `network://` cover source,
+/// for stores whose readers resolve one, such as listening statistics.
+String? normalizeStoredCoverReference(String? value) {
+  final normalized = normalizeOptionalString(value);
+  if (normalized != null && normalized.startsWith('network://')) {
+    return normalized;
+  }
+  return normalizeCoverReference(normalized);
+}
+
 String? normalizeRemoteHttpUrl(String? value) {
   final normalized = normalizeCoverReference(value);
   if (normalized == null) return null;
@@ -69,22 +88,6 @@ String formatBytes(int bytes) {
   }
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
-
-/// English month abbreviations indexed by `DateTime.month - 1`.
-const List<String> shortMonthNames = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
 
 /// "m:ss" clock formatting for track durations.
 String formatClock(num seconds) {

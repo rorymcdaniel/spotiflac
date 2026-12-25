@@ -1,7 +1,7 @@
 import 'dart:math';
 
 import 'package:dart_smb2/dart_smb2.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
+import 'package:mornye/services/network_storage_service.dart';
 
 typedef SmbListingInput = ({List<Smb2DirEntry> files, String path});
 
@@ -51,6 +51,14 @@ SmbListingInput smbListingFixture(int count) {
         ),
         created: DateTime.fromMillisecondsSinceEpoch(
           1600000000000 + index,
+          isUtc: true,
+        ),
+        accessed: DateTime.fromMillisecondsSinceEpoch(
+          1700000000000 + index,
+          isUtc: true,
+        ),
+        changed: DateTime.fromMillisecondsSinceEpoch(
+          1700000000000 + index,
           isUtc: true,
         ),
       ),

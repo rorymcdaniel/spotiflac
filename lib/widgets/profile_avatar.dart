@@ -1,11 +1,12 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/user_profile_provider.dart';
-import 'package:spotiflac/services/shell_navigation_service.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/user_profile_provider.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/widgets/mornye_bar_anchor.dart';
 
 class ProfileAvatar extends StatelessWidget {
   const ProfileAvatar({
@@ -58,6 +59,17 @@ class ProfileAvatar extends StatelessWidget {
               ),
       ),
     );
+    final decodeWidth = (diameter * MediaQuery.devicePixelRatioOf(context))
+        .ceil();
+    // A verified file may still need a frame to decode. Keep the same
+    // initial in place until the photo can actually be painted.
+    Widget showPhoto(
+      BuildContext context,
+      Widget child,
+      int? frame,
+      bool sync,
+    ) => frame == null ? fallback : child;
+
     return ExcludeSemantics(
       child: ClipOval(
         child: SizedBox.square(
@@ -66,15 +78,16 @@ class ProfileAvatar extends StatelessWidget {
               ? Image.memory(
                   photo!,
                   fit: BoxFit.cover,
+                  cacheWidth: decodeWidth,
+                  frameBuilder: showPhoto,
                   errorBuilder: (_, _, _) => fallback,
                 )
               : photoPath != null
               ? Image.file(
                   File(photoPath!),
                   fit: BoxFit.cover,
-                  cacheWidth:
-                      (diameter * MediaQuery.devicePixelRatioOf(context))
-                          .ceil(),
+                  cacheWidth: decodeWidth,
+                  frameBuilder: showPhoto,
                   errorBuilder: (_, _, _) => fallback,
                 )
               : fallback,
@@ -90,17 +103,20 @@ class HomeProfileButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(userProfileProvider).value;
-    return IconButton(
-      tooltip: context.l10n.settingsTitle,
-      iconSize: 44,
-      padding: const EdgeInsets.all(6),
-      constraints: const BoxConstraints(minWidth: 56, minHeight: 56),
-      visualDensity: VisualDensity.standard,
-      onPressed: () => ShellNavigationService.requestTab(ShellTab.settings),
-      icon: ProfileAvatar(
-        name: profile?.name ?? '',
-        photoPath: profile?.photoPath,
-        size: 44,
+    // Stays put while its tab's page slides, as the glass buttons do.
+    return MornyeBarAnchor(
+      child: IconButton(
+        tooltip: context.l10n.settingsTitle,
+        iconSize: 44,
+        padding: const EdgeInsets.all(6),
+        constraints: const BoxConstraints(minWidth: 56, minHeight: 56),
+        visualDensity: VisualDensity.standard,
+        onPressed: () => ShellNavigationService.requestTab(ShellTab.settings),
+        icon: ProfileAvatar(
+          name: profile?.name ?? ref.watch(userProfileNameProvider),
+          photoPath: profile?.photoPath,
+          size: 44,
+        ),
       ),
     );
   }

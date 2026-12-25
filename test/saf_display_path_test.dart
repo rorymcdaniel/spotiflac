@@ -1,8 +1,34 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/utils/saf_display_path.dart';
+import 'package:mornye/utils/saf_display_path.dart';
 
 void main() {
   group('SAF document locations', () {
+    test('schedules scans only for folders containing a downloaded document', () {
+      const folder = 'content://files/tree/primary%3AMusic';
+      final download = Uri.parse(
+        'content://files/tree/primary%3AMusic%2FDisc/document/primary%3AMusic%2FDisc%2Fsong.flac',
+      );
+      expect(safTreeContainsDocument(folder, download), isTrue);
+      expect(
+        safTreeContainsDocument('content://files/tree/primary%3AMus', download),
+        isFalse,
+      );
+      expect(
+        safTreeContainsDocument(
+          'content://other/tree/primary%3AMusic',
+          download,
+        ),
+        isFalse,
+      );
+      expect(
+        safTreeContainsDocument(
+          'content://files/tree/42',
+          Uri.parse('content://files/tree/42/document/917'),
+        ),
+        isTrue,
+      );
+      expect(safTreeContainsDocument(folder, Uri.parse(folder)), isFalse);
+    });
     test('keeps Unicode and reserved filename characters decoded once', () {
       final uri = Uri(
         scheme: 'content',
@@ -68,11 +94,11 @@ void main() {
     test('normalizes an external-storage document URI', () {
       const uri =
           'content://com.android.externalstorage.documents/'
-          'document/primary%3AMusic%2FSpotiFLAC%2FSong.flac';
+          'document/primary%3AMusic%2FMornye%2FSong.flac';
 
       expect(
         formatSafUriForDisplay(uri),
-        '/storage/emulated/0/Music/SpotiFLAC/Song.flac',
+        '/storage/emulated/0/Music/Mornye/Song.flac',
       );
     });
 
@@ -84,12 +110,12 @@ void main() {
               'document/audio%3A1000192991',
           treeUri:
               'content://com.android.externalstorage.documents/'
-              'tree/primary%3AMusic%2FSpotiFLAC',
-          treeDisplayPath: '/storage/emulated/0/Music/SpotiFLAC',
+              'tree/primary%3AMusic%2FMornye',
+          treeDisplayPath: '/storage/emulated/0/Music/Mornye',
           relativeDir: 'Falling In Reverse/Popular Monster',
           fileName: '01 - Popular Monster.flac',
         ),
-        '/storage/emulated/0/Music/SpotiFLAC/'
+        '/storage/emulated/0/Music/Mornye/'
         'Falling In Reverse/Popular Monster/01 - Popular Monster.flac',
       );
     });

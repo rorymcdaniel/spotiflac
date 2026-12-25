@@ -1,9 +1,29 @@
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/utils/audio_format_utils.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 // v4 records ReplayGain availability; older rows rescan once.
 const libraryAudioMetadataScanVersion = 4;
 const libraryLyricsMetadataScanVersion = 3;
+
+/// Tags a file can lack: the reader's key and the stored field's name.
+const optionalTagFields = {
+  'album_artist': 'albumArtist',
+  'isrc': 'isrc',
+  'track_number': 'trackNumber',
+  'total_tracks': 'totalTracks',
+  'disc_number': 'discNumber',
+  'total_discs': 'totalDiscs',
+  'date': 'releaseDate',
+  'genre': 'genre',
+  'composer': 'composer',
+  'label': 'label',
+  'copyright': 'copyright',
+};
+
+typedef LibraryFilePathRow = ({String id, String sourceId, String filePath});
 
 int libraryIncrementalSnapshotModTime({
   required int storedModTime,
@@ -115,9 +135,9 @@ class LocalLibraryItem {
       LocalLibraryItem(
         id: json['id'] as String,
         sourceId: json['sourceId'] as String? ?? legacySourceId,
-        trackName: json['trackName'] as String,
+        trackName: composeUnicode(json['trackName'] as String),
         artistName: json['artistName'] as String,
-        albumName: json['albumName'] as String,
+        albumName: composeUnicode(json['albumName'] as String),
         albumArtist: json['albumArtist'] as String?,
         filePath: json['filePath'] as String,
         coverPath: json['coverPath'] as String?,
@@ -188,10 +208,35 @@ class LocalLibraryItem {
     );
   }
 
-  String get matchKey =>
-      '${sqlite.normalizeLookupText(trackName)}|${sqlite.normalizeLookupText(artistName)}';
+  /// This song with the tags just read back from its edited file. The file
+  /// time stays old, so the next scan still picks up a changed cover.
+  LocalLibraryItem withFileTags(
+    Map<String, dynamic> tags, {
+    required String fileName,
+  }) {
+    String? text(String key) =>
+        normalizeOptionalString(tags[key]?.toString().trim());
+    return LocalLibraryItem.fromJson({
+      ...toJson(),
+      'trackName':
+          text('title') ?? fileName.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+      'artistName': text('artist') ?? 'Unknown Artist',
+      'albumName': text('album') ?? 'Unknown Album',
+      for (final MapEntry(key: tag, value: field) in optionalTagFields.entries)
+        field:
+            const {
+              'trackNumber',
+              'totalTracks',
+              'discNumber',
+              'totalDiscs',
+            }.contains(field)
+            ? readPositiveInt(tags[tag])
+            : text(tag),
+    });
+  }
+
   String get albumKey =>
-      '${sqlite.normalizeLookupText(albumName)}|${sqlite.normalizeLookupText(albumArtist ?? artistName)}';
+      sqlite.libraryAlbumKey(albumName, albumArtist, artistName);
 }
 
 class LocalLibrarySource {
@@ -270,12 +315,14 @@ class LocalLibraryBatchLookupRequest {
   final String? isrc;
   final String trackName;
   final String artistName;
+  final String? albumName;
 
   const LocalLibraryBatchLookupRequest({
     this.id,
     this.isrc,
     required this.trackName,
     required this.artistName,
+    this.albumName,
   });
 }
 
@@ -284,7 +331,6 @@ class IsrcDuplicateEntry {
   final String source; // 'downloaded' (history row) or 'local' (library row)
   final String trackName;
   final String artistName;
-  final String albumName;
   final String filePath;
   final int? bitDepth;
   final int? sampleRate;
@@ -296,7 +342,6 @@ class IsrcDuplicateEntry {
     required this.source,
     required this.trackName,
     required this.artistName,
-    required this.albumName,
     required this.filePath,
     this.bitDepth,
     this.sampleRate,
@@ -314,34 +359,78 @@ class IsrcDuplicateGroup {
 
 class QueueLibraryDbQuery {
   final bool includeSingleTrackAlbums;
+
+  /// Groups downloads and scanned tracks under their shared release key.
+  /// Source-specific consumers can still request separate rows.
+  final bool combineAlbumSources;
+
+  /// The normalized release key when opening an album across both sources.
+  final String? albumKey;
   final String? albumArtist;
+
+  /// Set by the Artists browser. Other callers keep their own album filter
+  /// and can still search across every credit.
+  final LibraryArtistGrouping? artistGrouping;
+
+  /// Songs whose genre tag, trimmed and case-folded, is one of these. A
+  /// genre names every tag that lists it (`libraryGenreTagsFromRows`).
+  final List<String>? genreTags;
+
+  /// Songs of the album artist with this name, and songs whose artist tag
+  /// holds the name as text. A tag can hold it inside another name, so the
+  /// reader checks the names the tag lists (`libraryItemCreditsArtist`).
+  final String? creditedArtist;
   final int limit;
   final int offset;
   final String filterMode;
   final String? searchQuery;
+
+  /// 'downloaded', 'local' or 'on-device'; null reads every source.
   final String? source;
+
+  /// The Library folder whose scanned songs alone are read. Downloads
+  /// belong to no folder, so this goes with the 'local' [source].
+  final String? sourceId;
   final String? quality;
   final String? format;
   final String? metadata;
   final String sortMode;
+
+  /// Snapshot of collection keys for a favorite sort, bound as one SQLite
+  /// parameter even when the user has thousands of favorites.
+  final String favoriteKeysJson;
   final bool includeLocal;
+  final bool excludeNetwork;
+
+  /// For track pages used only to build a playback queue. Fields used by
+  /// the Library's details and editing screens can be omitted.
+  final bool playbackOnly;
   final QueueLibraryDbCursor? cursor;
 
   const QueueLibraryDbQuery({
     this.includeSingleTrackAlbums = false,
+    this.combineAlbumSources = false,
+    this.albumKey,
     this.albumArtist,
+    this.artistGrouping,
+    this.genreTags,
+    this.creditedArtist,
     this.limit = 100,
     this.offset = 0,
     this.filterMode = 'all',
     this.searchQuery,
     this.source,
+    this.sourceId,
     this.quality,
     this.format,
     this.metadata,
     this.sortMode = 'latest',
+    this.favoriteKeysJson = '[]',
     this.includeLocal = true,
+    this.excludeNetwork = false,
+    this.playbackOnly = false,
     this.cursor,
-  });
+  }) : assert(sourceId == null || source == 'local');
 }
 
 /// Opaque seek cursor for queue Library pagination.

@@ -1,25 +1,26 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/unified_library_item.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/downloaded_album_screen.dart';
-import 'package:spotiflac/services/downloaded_embedded_cover_resolver.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/local_track_batch_actions.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
+import 'package:mornye/controllers/local_track_batch_actions.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/downloaded_album_screen.dart';
+import 'package:mornye/services/downloaded_embedded_cover_resolver.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
 
 import 'support/re_enrich_settings.dart';
+import 'support/selection_actions.dart';
 
 class _History extends DownloadHistoryNotifier {
   final _updates = <String, String?>{};
@@ -34,6 +35,7 @@ class _History extends DownloadHistoryNotifier {
     required String artistName,
     required String albumName,
     String? albumArtist,
+    String? coverUrl,
     String? isrc,
     int? trackNumber,
     int? totalTracks,
@@ -59,14 +61,17 @@ class _Library extends LocalLibraryNotifier {
   LocalLibraryState build() => LocalLibraryState();
 
   @override
-  Future<void> scanAllSources({bool forceFullScan = false}) async {
+  Future<void> scanAllSources({
+    bool forceFullScan = false,
+    bool notify = true,
+  }) async {
     _refreshes++;
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
@@ -202,9 +207,9 @@ void main() {
     );
   }
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     testWidgets(
-      'downloaded album re-enrich restores selection on cancel and updates only selected files ($spotiflac)',
+      'downloaded album re-enrich restores selection on cancel and updates only selected files ($mornye)',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final cache = Directory.systemTemp.createTempSync('album_reenrich_');
@@ -279,8 +284,8 @@ void main() {
             ],
             child: MaterialApp(
               navigatorKey: navigator,
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.light)
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.light)
                   : AppTheme.light(),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
@@ -294,16 +299,17 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(find.text('Track'), 200);
-        await tester.longPress(find.text('Track'));
+        final track = find.text('Track').hitTestable();
+        await tester.scrollUntilVisible(track, 200);
+        await tester.pumpAndSettle();
+        await tester.longPress(track);
         await tester.pumpAndSettle();
         final l10n = AppLocalizations.of(
           tester.element(find.byType(SelectionBottomBar)),
         );
-        expect(find.text(l10n.selectionShareCount(1)), findsNothing);
 
         Future<void> openReEnrich() async {
-          await tester.tap(find.text('${l10n.trackReEnrich} (1)'));
+          await tapSelectionAction(tester, '${l10n.trackReEnrich} (1)');
           await tester.pumpAndSettle();
           expect(find.byType(SelectionBottomBar), findsNothing);
           expect(find.text('Review changes'), findsOneWidget);

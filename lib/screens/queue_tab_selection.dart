@@ -15,14 +15,60 @@ extension _QueueTabSelectionActions on _QueueTabState {
     }
   }
 
+  /// A long press on a song of the [filterMode] page: selects it, or the
+  /// range up to it from the song selected last, then follows the finger
+  /// over more songs.
+  void _holdToSelect(
+    String filterMode,
+    UnifiedLibraryItem item,
+    List<UnifiedLibraryItem> visibleItems,
+  ) {
+    // A slide replaces that range with the songs it passes.
+    final before = {..._selectedIds};
+    if (_isSelectionMode) {
+      _selectRangeTo(item.id, visibleItems);
+    } else {
+      _enterSelectionMode(item.id);
+    }
+    _slideSelect.begin(item.id);
+    if (!_slideSelect.isActive) return;
+    _slideSelectFilter = filterMode;
+    _slideSelectItems = visibleItems;
+    _slideSelectItemIds = [for (final entry in visibleItems) entry.id];
+    _slideSelectBase = before;
+  }
+
+  void _applySlideSelection(Object anchor, Object current) {
+    final base = _slideSelectBase;
+    if (base == null || !mounted) return;
+    _setState(() {
+      applySlideSelection(
+        selected: _selectedIds,
+        base: base,
+        visibleItems: _slideSelectItemIds,
+        anchor: anchor as String,
+        target: current as String,
+      );
+      _selectionAnchorId = current;
+    });
+  }
+
   void _startLibraryTrackDrag() {
-    _setState(() => _isDraggingLibraryTrack = true);
+    _setState(() {
+      _isDraggingLibraryTrack = true;
+      // Called before the hold selects, so not selecting yet means this
+      // drag starts the selection.
+      _foldWaitsForDrag = !_isSelectionMode && materialRefreshedLayout(context);
+    });
     _hideSelectionOverlay();
   }
 
   void _endLibraryTrackDrag() {
     if (!mounted) return;
-    _setState(() => _isDraggingLibraryTrack = false);
+    _setState(() {
+      _isDraggingLibraryTrack = false;
+      _foldWaitsForDrag = false;
+    });
   }
 
   void _enterSelectionMode(String itemId) {
@@ -39,7 +85,9 @@ extension _QueueTabSelectionActions on _QueueTabState {
 
   void _exitSelectionMode() {
     _setState(() {
+      _pendingSelectAll = null;
       _isSelectionMode = false;
+      _foldWaitsForDrag = false;
       _selectedIds.clear();
       _selectionAnchorId = null;
     });
@@ -63,11 +111,68 @@ extension _QueueTabSelectionActions on _QueueTabState {
     }
   }
 
-  void _selectAll(List<UnifiedLibraryItem> items) {
+  Future<void> _selectAll(List<UnifiedLibraryItem> items) async {
+    if (_pendingSelectAll != null) return;
+    if (_hasMoreSelectableTracks) {
+      final request = Object();
+      _setState(() => _pendingSelectAll = request);
+      _hideSelectionOverlay();
+      final settings = ref.read(settingsProvider);
+      final mode = widget.librarySection ?? settings.historyFilterMode;
+      final refresh = _pageRefresh;
+      final initialSelection = {..._selectedIds};
+      bool isCurrent() =>
+          mounted &&
+          !_isPlaylistSelectionMode &&
+          identical(request, _pendingSelectAll) &&
+          refresh == _pageRefresh &&
+          (widget.librarySection ??
+                  ref.read(settingsProvider).historyFilterMode) ==
+              mode &&
+          ref.read(settingsProvider).localLibraryEnabled ==
+              settings.localLibraryEnabled &&
+          setEquals(initialSelection, _selectedIds);
+      try {
+        final all = await _pager.loadAllForSelection(
+          filterMode: mode,
+          requestAt: (offset, previous) => _pageRequestAt(
+            mode,
+            offset,
+            localLibraryEnabled: settings.localLibraryEnabled,
+            cursor: previous?.nextCursor,
+          ),
+          readPage: _readQueueLibraryPage,
+          isLastPage: (page) =>
+              page.items.length < _QueueTabState._libraryPageSize,
+          isCurrent: isCurrent,
+        );
+        if (all == null || !isCurrent()) return;
+        items = all.items;
+      } catch (error, stack) {
+        if (mounted && isCurrent()) {
+          AppLogger('Library').e('Failed to select all tracks', error, stack);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.l10n.libraryLoadFailed)),
+          );
+        }
+        return;
+      } finally {
+        if (mounted && identical(request, _pendingSelectAll)) {
+          _setState(() => _pendingSelectAll = null);
+        }
+      }
+    }
     _setState(() {
-      _selectedIds.addAll(items.map((e) => e.id));
+      _isPlaylistSelectionMode = false;
+      _selectedPlaylistIds.clear();
+      _selectedIds
+        ..clear()
+        ..addAll(items.map((e) => e.id));
       _selectionAnchorId = items.lastOrNull?.id;
+      _isSelectionMode = _selectedIds.isNotEmpty;
     });
+    _hidePlaylistSelectionOverlay();
+    if (!_isSelectionMode) _hideSelectionOverlay();
   }
 
   /// A desktop click of [kind] on a library song; [orderedIds] lists the
@@ -122,7 +227,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
         onPlay: () => _playLibraryItem(item, libraryItems),
         onOpenDetails: onOpenDetails,
         onDone: _exitSelectionMode,
-        onReEnrich: () => _reEnrichSelectedFromQueue(libraryItems),
+        onReEnrich: (task) => _reEnrichSelectedFromQueue(libraryItems, task),
         onConvert: () => _showBatchConvertSheet(this.context, libraryItems),
         onDelete: () => _deleteSelected(libraryItems),
       ),
@@ -158,7 +263,8 @@ extension _QueueTabSelectionActions on _QueueTabState {
     required double bottomPadding,
   }) {
     if (!mounted) return;
-    if (_suppressSelectionOverlay ||
+    if (_pendingSelectAll != null ||
+        _suppressSelectionOverlay ||
         _contextMenuSelection ||
         _isDraggingLibraryTrack ||
         !_isSelectionMode ||
@@ -184,6 +290,27 @@ extension _QueueTabSelectionActions on _QueueTabState {
     _playlistSelectionOverlay.hide();
   }
 
+  /// The [playlists] this page shows: Playlists narrows them by the search.
+  List<UserPlaylistCollection> _shownPlaylists(
+    List<UserPlaylistCollection> playlists,
+  ) {
+    final mode =
+        widget.librarySection ?? ref.read(settingsProvider).historyFilterMode;
+    if (mode != 'playlists' || _searchQuery.isEmpty) return playlists;
+    return [
+      for (final playlist in playlists)
+        if (playlist.name.toLowerCase().contains(_searchQuery)) playlist,
+    ];
+  }
+
+  /// The selected playlists this page shows, the ones the actions reach.
+  Set<String> get _shownSelectedPlaylistIds => {
+    for (final playlist in _shownPlaylists(
+      ref.read(libraryCollectionsProvider).playlists,
+    ))
+      if (_selectedPlaylistIds.contains(playlist.id)) playlist.id,
+  };
+
   void _syncPlaylistSelectionOverlay({
     required List<UserPlaylistCollection> playlists,
     required double bottomPadding,
@@ -196,7 +323,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
       return;
     }
 
-    _playlistSelectionOverlayItems = playlists;
+    _playlistSelectionOverlayItems = _shownPlaylists(playlists);
     _playlistSelectionOverlayBottomPadding = bottomPadding;
     _playlistSelectionOverlay.show(
       context,
@@ -254,9 +381,10 @@ extension _QueueTabSelectionActions on _QueueTabState {
   }
 
   Future<void> _downloadAllSelectedPlaylists(BuildContext context) async {
+    final selectedIds = _shownSelectedPlaylistIds;
     final collectionsState = ref.read(libraryCollectionsProvider);
     var selectedPlaylists = collectionsState.playlists
-        .where((p) => _selectedPlaylistIds.contains(p.id))
+        .where((p) => selectedIds.contains(p.id))
         .toList();
 
     final totalTracks = selectedPlaylists.fold<int>(
@@ -265,37 +393,24 @@ extension _QueueTabSelectionActions on _QueueTabState {
     );
 
     if (totalTracks == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.snackbarSelectedPlaylistsEmpty)),
+      showAppSnackBar(
+        context,
+        content: Text(context.l10n.snackbarSelectedPlaylistsEmpty),
       );
       return;
     }
 
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (ctx) => AppAlertDialog(
-        title: Text(ctx.l10n.dialogDownloadAllTitle),
-        content: Text(
-          ctx.l10n.dialogDownloadPlaylistsMessage(
-            totalTracks,
-            selectedPlaylists.length,
-          ),
-        ),
-        actions: [
-          AppDialogAction(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(ctx.l10n.dialogCancel),
-          ),
-          AppDialogAction(
-            filled: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(ctx.l10n.dialogDownload),
-          ),
-        ],
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: context.l10n.dialogDownloadAllTitle,
+      message: context.l10n.dialogDownloadPlaylistsMessage(
+        totalTracks,
+        selectedPlaylists.length,
       ),
+      confirmLabel: context.l10n.dialogDownload,
     );
 
-    if (confirmed != true || !context.mounted) return;
+    if (!confirmed || !context.mounted) return;
 
     await ref
         .read(libraryCollectionsProvider.notifier)
@@ -306,14 +421,15 @@ extension _QueueTabSelectionActions on _QueueTabState {
     selectedPlaylists = ref
         .read(libraryCollectionsProvider)
         .playlists
-        .where((playlist) => _selectedPlaylistIds.contains(playlist.id))
+        .where((playlist) => selectedIds.contains(playlist.id))
         .toList(growable: false);
 
     final settings = ref.read(settingsProvider);
     final extensionState = ref.read(extensionProvider);
     final queueNotifier = ref.read(downloadQueueProvider.notifier);
 
-    void enqueueAll({String? qualityOverride, String? service}) {
+    /// False when no extension can download, which it says itself.
+    bool enqueueAll({String? qualityOverride, String? service}) {
       final svc =
           service ??
           resolveEffectiveDownloadService(
@@ -322,11 +438,12 @@ extension _QueueTabSelectionActions on _QueueTabState {
           );
       if (svc.isEmpty) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(context.l10n.extensionsNoDownloadProvider)),
+          showAppSnackBar(
+            context,
+            content: Text(context.l10n.extensionsNoDownloadProvider),
           );
         }
-        return;
+        return false;
       }
       queueNotifier.addBatchesToQueue(
         [
@@ -339,6 +456,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
         svc,
         qualityOverride: qualityOverride,
       );
+      return true;
     }
 
     if (settings.askQualityBeforeDownload || settings.allowQualityVariants) {
@@ -347,7 +465,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
         trackName: context.l10n.tracksCount(totalTracks),
         artistName: context.l10n.playlistsCount(selectedPlaylists.length),
         onSelect: (quality, service) {
-          enqueueAll(qualityOverride: quality, service: service);
+          if (!enqueueAll(qualityOverride: quality, service: service)) return;
           if (!mounted) return;
           _exitPlaylistSelectionMode();
           showAppSnackBar(
@@ -357,7 +475,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
         },
       );
     } else {
-      enqueueAll();
+      if (!enqueueAll()) return;
       _exitPlaylistSelectionMode();
       showAppSnackBar(
         context,
@@ -367,40 +485,30 @@ extension _QueueTabSelectionActions on _QueueTabState {
   }
 
   Future<void> _deleteSelectedPlaylists(BuildContext context) async {
-    final count = _selectedPlaylistIds.length;
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (ctx) => AppAlertDialog(
-        title: Text(ctx.l10n.collectionDeletePlaylist),
-        content: Text(ctx.l10n.collectionDeletePlaylistsMessage(count)),
-        actions: [
-          AppDialogAction(
-            isDefault: true,
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(ctx.l10n.dialogCancel),
-          ),
-          AppDialogAction(
-            filled: true,
-            isDestructive: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-            ),
-            child: Text(ctx.l10n.dialogDelete),
-          ),
-        ],
+    final selectedIds = _shownSelectedPlaylistIds;
+    final count = selectedIds.length;
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: context.l10n.collectionDeletePlaylist,
+      message: context.l10n.collectionDeletePlaylistsMessage(count),
+      confirmLabel: context.l10n.dialogDelete,
+      destructive: true,
+      cancelIsDefault: true,
+      confirmStyle: FilledButton.styleFrom(
+        backgroundColor: Theme.of(context).colorScheme.error,
       ),
     );
 
-    if (confirmed != true || !context.mounted) return;
+    if (!confirmed || !context.mounted) return;
 
     final notifier = ref.read(libraryCollectionsProvider.notifier);
-    await notifier.deletePlaylists(_selectedPlaylistIds);
+    await notifier.deletePlaylists(selectedIds);
 
     if (!context.mounted) return;
     _exitPlaylistSelectionMode();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(context.l10n.collectionPlaylistsDeleted(count))),
+    showAppSnackBar(
+      context,
+      content: Text(context.l10n.collectionPlaylistsDeleted(count)),
     );
   }
 
@@ -410,7 +518,7 @@ extension _QueueTabSelectionActions on _QueueTabState {
     List<UserPlaylistCollection> playlists,
     double bottomPadding,
   ) {
-    final selectedCount = _selectedPlaylistIds.length;
+    final selectedCount = _shownSelectedPlaylistIds.length;
     final allSelected =
         selectedCount == playlists.length && playlists.isNotEmpty;
 
@@ -428,67 +536,95 @@ extension _QueueTabSelectionActions on _QueueTabState {
       bottomPadding: bottomPadding,
       allSelectedLabel: context.l10n.selectionAllPlaylistsSelected,
       tapToSelectLabel: context.l10n.selectionTapPlaylistsToSelect,
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: ExpressiveButton(
-            onPressed: selectedCount > 0
-                ? () => _downloadAllSelectedPlaylists(context)
-                : null,
-            icon: const Icon(Icons.download_rounded),
-            style: FilledButton.styleFrom(
-              backgroundColor: selectedCount > 0
-                  ? colorScheme.primary
-                  : colorScheme.surfaceContainerHighest,
-              foregroundColor: selectedCount > 0
-                  ? colorScheme.onPrimary
-                  : colorScheme.onSurfaceVariant,
-              padding: EdgeInsets.symmetric(
-                vertical: isDesktopPlatform ? 8 : 16,
+      // The refreshed bar lays out plain actions; its title carries the
+      // count.
+      children: materialRefreshedLayout(context)
+          ? [
+              SelectionActionButton(
+                id: SelectionActionId.download,
+                icon: Icons.download_rounded,
+                label: context.l10n.dialogDownload,
+                onPressed: selectedCount > 0
+                    ? () => _downloadAllSelectedPlaylists(context)
+                    : null,
+                colorScheme: colorScheme,
               ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+              SelectionActionButton(
+                id: SelectionActionId.delete,
+                icon: Icons.delete_outline,
+                label: context.l10n.dialogDelete,
+                onPressed: selectedCount > 0
+                    ? () => _deleteSelectedPlaylists(context)
+                    : null,
+                colorScheme: colorScheme,
+                destructive: true,
               ),
-            ),
-            child: Text(
-              selectedCount > 0
-                  ? context.l10n.bulkDownloadPlaylistsButton(selectedCount)
-                  : context.l10n.bulkDownloadSelectPlaylists,
-            ),
-          ),
-        ),
+            ]
+          : [
+              SizedBox(
+                width: double.infinity,
+                child: ExpressiveButton(
+                  onPressed: selectedCount > 0
+                      ? () => _downloadAllSelectedPlaylists(context)
+                      : null,
+                  icon: const Icon(Icons.download_rounded),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: selectedCount > 0
+                        ? colorScheme.primary
+                        : colorScheme.surfaceContainerHighest,
+                    foregroundColor: selectedCount > 0
+                        ? colorScheme.onPrimary
+                        : colorScheme.onSurfaceVariant,
+                    padding: EdgeInsets.symmetric(
+                      vertical: isDesktopPlatform ? 8 : 16,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: Text(
+                    selectedCount > 0
+                        ? context.l10n.bulkDownloadPlaylistsButton(
+                            selectedCount,
+                          )
+                        : context.l10n.bulkDownloadSelectPlaylists,
+                  ),
+                ),
+              ),
 
-        const SizedBox(height: 8),
+              const SizedBox(height: 8),
 
-        SizedBox(
-          width: double.infinity,
-          child: ExpressiveButton(
-            onPressed: selectedCount > 0
-                ? () => _deleteSelectedPlaylists(context)
-                : null,
-            icon: const Icon(Icons.delete_outline),
-            style: FilledButton.styleFrom(
-              backgroundColor: selectedCount > 0
-                  ? colorScheme.error
-                  : colorScheme.surfaceContainerHighest,
-              foregroundColor: selectedCount > 0
-                  ? colorScheme.onError
-                  : colorScheme.onSurfaceVariant,
-              padding: EdgeInsets.symmetric(
-                vertical: isDesktopPlatform ? 8 : 16,
+              SizedBox(
+                width: double.infinity,
+                child: ExpressiveButton(
+                  onPressed: selectedCount > 0
+                      ? () => _deleteSelectedPlaylists(context)
+                      : null,
+                  icon: const Icon(Icons.delete_outline),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: selectedCount > 0
+                        ? colorScheme.error
+                        : colorScheme.surfaceContainerHighest,
+                    foregroundColor: selectedCount > 0
+                        ? colorScheme.onError
+                        : colorScheme.onSurfaceVariant,
+                    padding: EdgeInsets.symmetric(
+                      vertical: isDesktopPlatform ? 8 : 16,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: Text(
+                    selectedCount > 0
+                        ? context.l10n.selectionDeletePlaylistsCount(
+                            selectedCount,
+                          )
+                        : context.l10n.selectionSelectPlaylistsToDelete,
+                  ),
+                ),
               ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: Text(
-              selectedCount > 0
-                  ? context.l10n.selectionDeletePlaylistsCount(selectedCount)
-                  : context.l10n.selectionSelectPlaylistsToDelete,
-            ),
-          ),
-        ),
-      ],
+            ],
     );
   }
 

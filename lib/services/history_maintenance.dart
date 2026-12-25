@@ -1,12 +1,13 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/download_history.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/utils/ios_container_paths.dart';
+import 'package:mornye/models/download_history.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/utils/ios_container_paths.dart';
 
 /// Restored history can contain an older container even after this install's
 /// startup migration ran. Update stored paths and their match keys together.
-/// The version marker also repairs restores performed before this fix.
+/// The version marker reruns the repair for installations without that marker,
+/// even if their recorded container path already matches.
 Future<int?> migrateIosHistoryPaths(
   Database db,
   SharedPreferences prefs, {
@@ -88,6 +89,7 @@ class HistoryMaintenanceUpdate {
     final keepReplayGain =
         current.replayGainMetadataScanVersion !=
         original.replayGainMetadataScanVersion;
+    var anyFieldChanged = false;
     for (final field in updated.toJson().entries) {
       if (field.value == before[field.key] ||
           next[field.key] != before[field.key]) {
@@ -104,35 +106,12 @@ class HistoryMaintenanceUpdate {
         continue;
       }
       next[field.key] = field.value;
+      anyFieldChanged = true;
     }
+    if (!anyFieldChanged) return current;
     return DownloadHistoryItem.fromJson(next);
   }
 }
-
-/// Streaming restore is atomic, including failures after a flushed batch.
-Future<void> replaceHistoryRows(
-  Database db,
-  Stream<Map<String, dynamic>> rows,
-) => db.transaction((txn) async {
-  await txn.delete('history_path_keys');
-  await txn.delete('history');
-  var batch = txn.batch();
-  var pending = 0;
-  await for (final row in rows) {
-    batch.insert('history', row, conflictAlgorithm: ConflictAlgorithm.replace);
-    sqlite.putPathKeysInBatch(
-      batch,
-      'history_path_keys',
-      row['id'] as String,
-      row['file_path'] as String?,
-    );
-    if (++pending < 500) continue;
-    await batch.commit(noResult: true);
-    batch = txn.batch();
-    pending = 0;
-  }
-  if (pending > 0) await batch.commit(noResult: true);
-});
 
 /// Called inside a transaction. Delayed metadata/SAF probes must never insert
 /// rows deleted by orphan cleanup while the probe was running.

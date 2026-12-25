@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/services/backend/backend_channel.dart';
-import 'package:spotiflac/services/backend/ffi_backend_transport.dart';
-import 'package:spotiflac/services/backend/native_backend_transport.dart';
-import 'package:spotiflac/services/ffmpeg_desktop.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/services/backend/backend_channel.dart';
+import 'package:mornye/services/backend/ffi_backend_transport.dart';
+import 'package:mornye/services/backend/native_backend_transport.dart';
+import 'package:mornye/services/ffmpeg_desktop.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Error code of calls made while the desktop library cannot be loaded.
@@ -26,7 +27,7 @@ final _jsonBytesDecoder = const Utf8Decoder().fuse(const JsonDecoder());
 Object? _decodeJsonBytes(Uint8List data) =>
     data.isEmpty ? null : _jsonBytesDecoder.convert(data);
 
-/// The JSON config passed once to `spotiflac_init`.
+/// The JSON config passed once to `mornye_init`.
 @immutable
 class DesktopBackendConfig {
   const DesktopBackendConfig({
@@ -52,23 +53,42 @@ class DesktopBackendConfig {
 
   /// Directories from path_provider. The FFmpeg tool locations default to
   /// those [DesktopFFmpegTools] resolves, so Rust and Dart run one binary.
+  ///
+  /// Windows fails the Documents lookup when that known folder points at a
+  /// folder that no longer exists, such as a removed OneDrive folder. The
+  /// backend does not depend on it, so application support stands in.
   static Future<DesktopBackendConfig> resolve({
     String? ffmpegPath,
     String? ffprobePath,
     Future<DesktopFFmpegTools> Function()? locateTools,
+    @visibleForTesting
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+    @visibleForTesting
+    Future<Directory> Function() documentsDirectory =
+        getApplicationDocumentsDirectory,
+    @visibleForTesting
+    Future<Directory> Function() temporaryDirectory = getTemporaryDirectory,
   }) async {
     final directories = await Future.wait([
-      getApplicationSupportDirectory(),
-      getApplicationDocumentsDirectory(),
-      getTemporaryDirectory(),
+      supportDirectory(),
+      temporaryDirectory(),
     ]);
+    final appSupportDir = directories[0].path;
+    String documentsDir;
+    try {
+      documentsDir = (await documentsDirectory()).path;
+    } on Object catch (error) {
+      debugPrint('Documents folder unavailable, using app support: $error');
+      documentsDir = appSupportDir;
+    }
     final tools = ffmpegPath != null && ffprobePath != null
         ? null
         : await (locateTools ?? () => DesktopFFmpegTools.shared)();
     return DesktopBackendConfig(
-      appSupportDir: directories[0].path,
-      documentsDir: directories[1].path,
-      tempDir: directories[2].path,
+      appSupportDir: appSupportDir,
+      documentsDir: documentsDir,
+      tempDir: directories[1].path,
       ffmpegPath: ffmpegPath ?? tools?.ffmpegPath,
       ffprobePath: ffprobePath ?? tools?.ffprobePath,
     );
@@ -84,7 +104,7 @@ class DesktopBackendConfig {
   };
 }
 
-/// Encodes MethodChannel arguments for `spotiflac_call`.
+/// Encodes MethodChannel arguments for `mornye_call`.
 ///
 /// A top-level [Uint8List] map value travels as raw bytes: it is removed from
 /// the map and its key is recorded under [backendBytesKey]. More than one such
@@ -194,7 +214,6 @@ class RustFfiBackend extends BackendChannel {
 
   static RustFfiBackend? _shared;
 
-  /// The process-wide desktop backend.
   static RustFfiBackend get shared => _shared ??= RustFfiBackend();
 
   @visibleForTesting
@@ -214,7 +233,20 @@ class RustFfiBackend extends BackendChannel {
   /// Log records the library pushes (callback kind 13).
   Stream<Object?> get logRecords => _logRecords.stream;
 
-  Future<NativeBackendTransport> _ensureReady() => _ready ??= _start();
+  Future<NativeBackendTransport> _ensureReady() {
+    final ready = _ready ??= _start();
+    // A failed start is not kept for the whole session: the next call
+    // starts again, for example once a missing folder is reachable.
+    unawaited(
+      ready.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (identical(_ready, ready)) _ready = null;
+        },
+      ),
+    );
+    return ready;
+  }
 
   Future<NativeBackendTransport> _start() async {
     final NativeBackendTransport transport;
@@ -223,7 +255,7 @@ class RustFfiBackend extends BackendChannel {
     } on Object catch (error) {
       throw PlatformException(
         code: desktopBackendUnavailableCode,
-        message: 'The SpotiFLAC desktop backend library could not be loaded',
+        message: 'The Mornye desktop backend library could not be loaded',
         details: error.toString(),
       );
     }

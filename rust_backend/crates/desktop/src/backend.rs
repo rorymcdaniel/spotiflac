@@ -6,12 +6,12 @@
 use crate::call::{Args, CallError, OrFail};
 use crate::paths::{self, RemoveOnDrop};
 use crate::runtime::Config;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use spotiflac_mobile::{
+use mornye_mobile::{
     CancellationDomain, CancellationRegistry, DownloadDirectoryScope, DownloadProgressSubscription,
     ExtensionManager, ExtensionRepository, RequestLease,
 };
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,7 +83,7 @@ fn overlaps(path: &Path, storage: &Path) -> bool {
 impl Backend {
     pub(crate) fn new(config: &Config) -> Self {
         Self {
-            root: config.temp_dir.join("spotiflac-rust-core"),
+            root: config.temp_dir.join("mornye-rust-core"),
             app_version: config.app_version.clone(),
             owner: Mutex::new(Owner::default()),
             data_jobs: CancellationRegistry::new(CancellationDomain::ExtensionRequest),
@@ -179,6 +179,14 @@ impl Backend {
     fn directory_aliases(value: &str, identity: &Identity) -> Result<Vec<String>, CallError> {
         if !paths::is_absolute(value) {
             return Err(failure("Output directories must be absolute"));
+        }
+        // Folder names come from song details; a step up would leave the
+        // chosen folder.
+        if Path::new(value)
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(failure("Output directories must not contain '..'"));
         }
         let path = paths::resolve(value);
         if path.parent().is_none()
@@ -585,13 +593,21 @@ impl Backend {
         let raw = args
             .opt_string("request_json")
             .ok_or_else(|| failure("Missing native data job request"))?;
+        let bytes = args.bytes("bytes").unwrap_or_default().to_vec();
+        // Fast pass-through when Dart supplies the operation name and no host
+        // path rewriting is required, avoiding full JSON parse + re-encode.
+        if let Some(operation) = args.opt_string("operation")
+            && operation != "library_scan_incremental"
+        {
+            return mornye_mobile::run_native_data_job(raw.to_owned(), bytes, Some(lease))
+                .or_fail();
+        }
         let mut request: Value = serde_json::from_str(raw).or_fail()?;
         if !request.is_object() {
             return Err(failure("Missing native data job request"));
         }
-        let bytes = args.bytes("bytes").unwrap_or_default().to_vec();
         if request["operation"].as_str() != Some("library_scan_incremental") {
-            return spotiflac_mobile::run_native_data_job(raw.to_owned(), bytes, Some(lease))
+            return mornye_mobile::run_native_data_job(raw.to_owned(), bytes, Some(lease))
                 .or_fail();
         }
         let folder = request["folder_path"]
@@ -708,6 +724,20 @@ mod tests {
             .initialize_owner(&Args::decode(arguments.to_string().as_bytes(), None).unwrap())
             .unwrap();
         backend
+    }
+
+    #[test]
+    fn output_directories_cannot_step_out_of_the_chosen_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = Identity {
+            sources: "/example/extensions".into(),
+            data: "/example/data".into(),
+            key_hash: String::new(),
+        };
+        let inside = root.path().join("Music").join("Artist..");
+        assert!(Backend::directory_aliases(inside.to_str().unwrap(), &identity).is_ok());
+        let outside = root.path().join("Music").join("..");
+        assert!(Backend::directory_aliases(outside.to_str().unwrap(), &identity).is_err());
     }
 
     #[test]

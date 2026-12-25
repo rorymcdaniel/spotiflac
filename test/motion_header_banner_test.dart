@@ -1,24 +1,28 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/player_artwork_video_provider.dart';
-import 'package:spotiflac/providers/player_motion_artwork_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/screens/downloaded_album_screen.dart';
-import 'package:spotiflac/screens/local_album_screen.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/motion_artwork_store.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/spotiflac_player_artwork.dart';
-import 'package:spotiflac/widgets/motion_header_banner.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/providers/player_artwork_video_provider.dart';
+import 'package:mornye/providers/player_motion_artwork_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/screens/downloaded_album_screen.dart';
+import 'package:mornye/screens/local_album_screen.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/motion_artwork_store.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/mini_player.dart';
+import 'package:mornye/widgets/mornye_player_artwork.dart';
+import 'package:mornye/widgets/motion_header_banner.dart';
+import 'package:mornye/widgets/player_underlay.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 class _VideoPlatform extends VideoPlayerPlatform {
@@ -98,6 +102,41 @@ class _MotionSettings extends SettingsNotifier {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  for (final inUnderlay in [false, true]) {
+    testWidgets('a playing video keeps the underlay live only from inside it '
+        '(inside: $inUnderlay)', (tester) async {
+      final previous = VideoPlayerPlatform.instance;
+      final platform = _VideoPlatform();
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      MotionHeaderBanner.activeVideoCount.value = 0;
+      final container = ProviderContainer(
+        overrides: [settingsProvider.overrideWith(_MotionSettings.new)],
+      );
+      addTearDown(container.dispose);
+      const banner = MotionHeaderBanner(
+        videoUrl: 'file:///cover.mp4',
+        fallback: Text('Still artwork'),
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: inUnderlay ? const PlayerUnderlay(child: banner) : banner,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(platform.playing, isTrue);
+      expect(MotionHeaderBanner.hasActiveVideo, inUnderlay);
+
+      await tester.pumpWidget(const SizedBox());
+      expect(MotionHeaderBanner.hasActiveVideo, isFalse);
+      await tester.runAsync(() async => Future<void>.delayed(Duration.zero));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final prepared in [false, true]) {
     testWidgets(
       'failed video is disposed while its owner stays mounted ($prepared)',
@@ -208,7 +247,7 @@ void main() {
           final platform = _VideoPlatform();
           VideoPlayerPlatform.instance = platform;
           addTearDown(() => VideoPlayerPlatform.instance = previous);
-          const channel = MethodChannel('com.spotiflac.app/backend');
+          const channel = MethodChannel('com.zarz.mornye/backend');
           final messenger =
               TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
           messenger.setMockMethodCallHandler(channel, (_) async => null);
@@ -245,7 +284,7 @@ void main() {
                 ),
               ],
               child: MaterialApp(
-                theme: SpotiFLACTheme.build(Brightness.light),
+                theme: MornyeTheme.build(Brightness.light),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 builder: (context, child) => MediaQuery(
@@ -316,7 +355,7 @@ void main() {
                 return ValueListenableBuilder(
                   valueListenable: show,
                   builder: (_, visible, _) => visible
-                      ? const SpotiFLACPlayerArtwork(
+                      ? const MornyePlayerArtwork(
                           mediaItem: MediaItem(id: 'song', title: 'Song'),
                           videoUrl: 'file:///cover.mp4',
                         )
@@ -350,6 +389,148 @@ void main() {
     },
   );
 
+  for (final liquid in [false, true]) {
+    testWidgets('the Mornye mini player plays a song\'s animated cover on the '
+        'decoder the player borrows (liquid: $liquid)', (tester) async {
+      final previous = VideoPlayerPlatform.instance;
+      final platform = _VideoPlatform();
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      MotionHeaderBanner.activeVideoCount.value = 0;
+      final playerOpen = ValueNotifier(false);
+      addTearDown(playerOpen.dispose);
+      const song = MediaItem(
+        id: 'track',
+        title: 'Song',
+        album: 'Album',
+        artist: 'Artist',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentMediaItemProvider.overrideWithBuild(
+              (ref, notifier) => Stream.value(song),
+            ),
+            playbackStateProvider.overrideWith((ref) => const Stream.empty()),
+            deviceSupportsLiquidGlassProvider.overrideWithValue(liquid),
+            backdropBlurEnabledProvider.overrideWithValue(false),
+            playerMotionArtworkProvider.overrideWith(
+              (ref, album) async =>
+                  const MotionArtwork('file:///cover.mp4', aspectRatio: 1),
+            ),
+          ],
+          child: MaterialApp(
+            theme: MornyeTheme.build(Brightness.dark),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  // The player's cover, opened over the bar.
+                  ValueListenableBuilder(
+                    valueListenable: playerOpen,
+                    builder: (_, open, _) => open
+                        ? const SizedBox(
+                            height: 200,
+                            child: MornyePlayerArtwork(
+                              mediaItem: song,
+                              videoUrl: 'file:///cover.mp4',
+                            ),
+                          )
+                        : const SizedBox(),
+                  ),
+                  const PlayerUnderlay(
+                    child: SizedBox(width: 320, child: MiniPlayer()),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+      }
+      final barVideo = find.byKey(const ValueKey('mini-player-motion-cover'));
+      if (!liquid) {
+        expect(barVideo, findsNothing);
+        expect(platform.creations, 0);
+      } else {
+        expect(barVideo, findsOneWidget);
+        expect(platform.creations, 1);
+        expect(platform.playing, isTrue);
+        // A thumbnail leaves the page under a moving player one picture.
+        expect(MotionHeaderBanner.activeVideoCount.value, 0);
+        playerOpen.value = true;
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(MotionHeaderBanner), findsNWidgets(2));
+        expect(platform.creations, 1);
+        expect(platform.playing, isTrue);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    });
+  }
+
+  testWidgets('an outgoing cover leaves the shared video playing', (
+    tester,
+  ) async {
+    final previous = VideoPlayerPlatform.instance;
+    final platform = _VideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    // Rotating the player fades the portrait cover out while the landscape
+    // cover borrows the same video.
+    final covers = ValueNotifier({'portrait'});
+    addTearDown(covers.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Consumer(
+            builder: (context, ref, _) {
+              ref.watch(playerArtworkVideoProvider('file:///cover.mp4'));
+              return ValueListenableBuilder(
+                valueListenable: covers,
+                builder: (_, shown, _) => Column(
+                  children: [
+                    for (final cover in shown)
+                      SizedBox(
+                        key: ValueKey(cover),
+                        height: 100,
+                        child: const MornyePlayerArtwork(
+                          mediaItem: MediaItem(id: 'song', title: 'Song'),
+                          videoUrl: 'file:///cover.mp4',
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(platform.playing, isTrue);
+    covers.value = {'portrait', 'landscape'};
+    await tester.pump();
+    expect(platform.playing, isTrue);
+    covers.value = {'landscape'};
+    await tester.pump();
+    expect(platform.playing, isTrue);
+    covers.value = {};
+    await tester.pump();
+    expect(platform.playing, isFalse);
+    expect(platform.disposals, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  });
+
   testWidgets('changing tracks retains video until the new frame is ready', (
     tester,
   ) async {
@@ -364,7 +545,7 @@ void main() {
         child: MaterialApp(
           home: ValueListenableBuilder(
             valueListenable: source,
-            builder: (_, url, _) => SpotiFLACPlayerArtwork(
+            builder: (_, url, _) => MornyePlayerArtwork(
               mediaItem: MediaItem(id: url, title: 'Song'),
               videoUrl: url,
             ),

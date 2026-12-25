@@ -1,10 +1,11 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/spotiflac_chrome.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
 
 void main() {
   for (final brightness in Brightness.values) {
@@ -15,7 +16,7 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               child: MaterialApp(
-                theme: SpotiFLACTheme.build(brightness),
+                theme: MornyeTheme.build(brightness),
                 builder: (context, child) => MediaQuery(
                   data: MediaQuery.of(
                     context,
@@ -49,7 +50,7 @@ void main() {
           );
           await tester.tap(find.text('Open'));
           await tester.pump();
-          for (final elapsed in [16, 64, 180]) {
+          for (final elapsed in [16, 16, 16, 16, 16, 180]) {
             await tester.pump(Duration(milliseconds: elapsed));
             final blur = find.descendant(
               of: find.byType(AppAlertDialog),
@@ -70,7 +71,9 @@ void main() {
               Theme.of(bodyContext).colorScheme.onSurface,
             );
           }
-          final panel = find.byType(SpotiFLACGlassPanel);
+          // Let the fast spring settle, so the dialog closes from fully open.
+          await tester.pump(const Duration(milliseconds: 150));
+          final panel = find.byType(MornyeGlassPanel);
           final openWidth = tester.getRect(panel).width;
           await tester.tap(find.text('Cancel'));
           await tester.pump();
@@ -89,17 +92,15 @@ void main() {
     }
   }
 
-  for (final spotiflac in [true, false]) {
+  for (final mornye in [true, false]) {
     testWidgets(
-      'confirmation preserves cancel and confirm results (SpotiFLAC: $spotiflac)',
+      'confirmation preserves cancel and confirm results (Mornye: $mornye)',
       (tester) async {
         bool? result;
         await tester.pumpWidget(
           ProviderScope(
             child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
-                  : ThemeData(),
+              theme: mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
               home: Builder(
                 builder: (context) => Scaffold(
                   body: TextButton(
@@ -136,14 +137,14 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
         expect(
-          find.byType(SpotiFLACGlassPanel),
-          spotiflac ? findsOneWidget : findsNothing,
+          find.byType(MornyeGlassPanel),
+          mornye ? findsOneWidget : findsNothing,
         );
         expect(
           find.byType(AlertDialog),
-          spotiflac ? findsNothing : findsOneWidget,
+          mornye ? findsNothing : findsOneWidget,
         );
-        if (spotiflac) {
+        if (mornye) {
           final remove = find.widgetWithText(CupertinoButton, 'Remove');
           final cancel = find.widgetWithText(CupertinoButton, 'Cancel');
           expect(
@@ -155,7 +156,7 @@ void main() {
             DefaultTextStyle.of(
               tester.element(find.text('Remove')),
             ).style.color,
-            SpotiFLACTheme.build(Brightness.dark).colorScheme.primary,
+            CupertinoColors.systemRed.darkColor,
           );
           expect(find.byType(CupertinoAlertDialog), findsNothing);
           expect(find.byType(FilledButton), findsNothing);
@@ -180,6 +181,181 @@ void main() {
     );
   }
 
+  Future<void> pumpOpener(
+    WidgetTester tester, {
+    required ThemeData theme,
+    required void Function(BuildContext context) open,
+  }) => tester.pumpWidget(
+    ProviderScope(
+      child: MaterialApp(
+        theme: theme,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              child: const Text('Open'),
+              onPressed: () => open(context),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  double opacityAbove(WidgetTester tester, Finder target) => tester
+      .widgetList<FadeTransition>(
+        find.ancestor(of: target, matching: find.byType(FadeTransition)),
+      )
+      .fold(1.0, (opacity, fade) => opacity * fade.opacity.value);
+
+  double scaleAbove(WidgetTester tester, Finder target) => tester
+      .widgetList<ScaleTransition>(
+        find.ancestor(of: target, matching: find.byType(ScaleTransition)),
+      )
+      .fold(1.0, (scale, transition) => scale * transition.scale.value);
+
+  testWidgets('Mornye sheet dialogs keep their glass frosted while entering', (
+    tester,
+  ) async {
+    await pumpOpener(
+      tester,
+      theme: MornyeTheme.build(Brightness.light),
+      open: (context) => showAppSheetDialog<void>(
+        context: context,
+        builder: (context) => const SizedBox(height: 200, child: Text('Sheet')),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final blur = find.descendant(
+      of: find.byType(AppSheetDialog),
+      matching: find.byType(BackdropFilter),
+    );
+    expect(blur, findsWidgets);
+    expect(opacityAbove(tester, blur.first), 1);
+    expect(scaleAbove(tester, blur.first), lessThan(1));
+    await tester.pumpAndSettle();
+    expect(scaleAbove(tester, blur.first), 1);
+  });
+
+  for (final mornye in [true, false]) {
+    testWidgets(
+      'a late first tick keeps the dialog entrance (Mornye $mornye)',
+      (tester) async {
+        tester.view.display.refreshRate = 120;
+        addTearDown(tester.view.display.resetRefreshRate);
+        await pumpOpener(
+          tester,
+          theme: mornye ? MornyeTheme.build(Brightness.light) : ThemeData(),
+          open: (context) => showAppDialog<void>(
+            context: context,
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ),
+        );
+        final close = find.text('Close');
+        Future<double> firstFrame(Duration elapsed) async {
+          await tester.tap(find.text('Open'));
+          await tester.pump();
+          await tester.pump(elapsed);
+          return scaleAbove(tester, close);
+        }
+
+        final onTime = await firstFrame(const Duration(microseconds: 8333));
+        expect(onTime, lessThan(1));
+        await tester.pumpAndSettle();
+        await tester.tap(close);
+        await tester.pumpAndSettle();
+        expect(
+          await firstFrame(const Duration(milliseconds: 120)),
+          closeTo(onTime, 0.00001),
+        );
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
+  for (final sheet in [false, true]) {
+    testWidgets('Material ${sheet ? 'sheet ' : ''}dialog exits with a short '
+        'fade and no scale', (tester) async {
+      Widget content(BuildContext context) => TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Close'),
+      );
+      await pumpOpener(
+        tester,
+        theme: ThemeData(),
+        open: (context) => sheet
+            ? showAppSheetDialog<void>(context: context, builder: content)
+            : showAppDialog<void>(context: context, builder: content),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final close = find.text('Close');
+      expect(opacityAbove(tester, close), lessThan(1));
+      expect(scaleAbove(tester, close), lessThan(1));
+      await tester.pumpAndSettle();
+
+      await tester.tap(close);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacityAbove(tester, close), lessThan(1));
+      expect(scaleAbove(tester, close), 1);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(close, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Material dialog opens and closes immediately under Reduce Motion',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  child: const Text('Open'),
+                  onPressed: () => showAppDialog<void>(
+                    context: context,
+                    builder: (context) => AppAlertDialog(
+                      title: const Text('Reduced'),
+                      actions: [
+                        AppDialogAction(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      final close = find.text('Close');
+      expect(close, findsOneWidget);
+      expect(opacityAbove(tester, close), 1);
+      expect(scaleAbove(tester, close), 1);
+      await tester.tap(close);
+      await tester.pump();
+      expect(close, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('glass confirmation keeps actions reachable with long text', (
     tester,
   ) async {
@@ -190,7 +366,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
-          theme: SpotiFLACTheme.build(Brightness.light),
+          theme: MornyeTheme.build(Brightness.light),
           home: MediaQuery(
             data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
             child: AppAlertDialog(

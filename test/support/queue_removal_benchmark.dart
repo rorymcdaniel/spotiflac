@@ -1,9 +1,9 @@
 import 'dart:isolate';
 
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_state.dart';
-import 'package:spotiflac/utils/chunked_list.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_state.dart';
+import 'package:mornye/utils/chunked_list.dart';
 
 Future<DownloadQueueState> queueRemovalFixture(int count) => Isolate.run(() {
   return const DownloadQueueState().copyWith(

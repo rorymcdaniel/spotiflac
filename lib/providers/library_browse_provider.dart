@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/album_completeness.dart';
-import 'package:spotiflac/services/library_database.dart';
+import 'package:mornye/models/library_artist_grouping.dart';
+import 'package:mornye/models/library_source.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/album_completeness.dart';
+import 'package:mornye/services/library_database.dart';
 
+/// [source] is the part of the Library listed, a [LibrarySource] value.
 typedef LibraryBrowseRequest = ({
   bool artists,
   String? artist,
@@ -14,6 +17,7 @@ typedef LibraryBrowseRequest = ({
   String sort,
   int limit,
   String? completeness,
+  String? source,
 });
 
 class LibraryBrowseEntry {
@@ -26,6 +30,13 @@ class LibraryBrowseEntry {
   final int trackCount;
   final AlbumCompleteness? completeness;
 
+  /// An album's release year when its songs carry one.
+  final int? year;
+
+  /// When an album's newest song was added, as the Recently Added sort
+  /// reads it.
+  final DateTime? addedAt;
+
   const LibraryBrowseEntry({
     required this.source,
     required this.key,
@@ -35,6 +46,8 @@ class LibraryBrowseEntry {
     required this.samplePath,
     required this.trackCount,
     this.completeness,
+    this.year,
+    this.addedAt,
   });
 
   factory LibraryBrowseEntry.fromRow(
@@ -54,7 +67,25 @@ class LibraryBrowseEntry {
       samplePath: row['sample_file_path'] as String? ?? '',
       trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
       completeness: AlbumCompleteness.fromRow(row),
+      year: isArtist ? null : _releaseYear(row['sort_release']),
+      addedAt: isArtist ? null : _addedAt(row['sort_added']),
     );
+  }
+
+  /// Milliseconds since the epoch; 0 marks an unknown time.
+  static DateTime? _addedAt(Object? value) => switch (value) {
+    final num ms when ms > 0 => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
+    _ => null,
+  };
+
+  /// The year sorts write as a number, the others as the newest date.
+  static int? _releaseYear(Object? value) {
+    final year = switch (value) {
+      num() => value.toInt(),
+      String() when value.length >= 4 => int.tryParse(value.substring(0, 4)),
+      _ => null,
+    };
+    return year != null && year > 0 && year < 10000 ? year : null;
   }
 }
 
@@ -97,24 +128,35 @@ class LibraryBrowseState {
   });
 }
 
-QueueLibraryDbQuery libraryBrowseQuery(LibraryBrowsePageRequest request) =>
-    QueueLibraryDbQuery(
-      limit: request.browse.limit,
-      offset: request.offset,
-      cursor: request.cursor,
-      includeSingleTrackAlbums: true,
-      albumArtist: request.browse.artist,
-      searchQuery: request.browse.search,
-      sortMode: request.browse.sort,
-      includeLocal: request.includeLocal,
-      metadata: request.browse.completeness,
-    );
+QueueLibraryDbQuery libraryBrowseQuery(
+  LibraryBrowsePageRequest request, {
+  LibraryArtistGrouping artistGrouping = LibraryArtistGrouping.album,
+}) => QueueLibraryDbQuery(
+  combineAlbumSources: true,
+  limit: request.browse.limit,
+  offset: request.offset,
+  cursor: request.cursor,
+  includeSingleTrackAlbums: true,
+  albumArtist: request.browse.artist,
+  artistGrouping: artistGrouping,
+  searchQuery: request.browse.search,
+  source: LibrarySource.kind(request.browse.source),
+  sourceId: LibrarySource.folderId(request.browse.source),
+  sortMode: request.browse.sort,
+  includeLocal: request.includeLocal,
+  metadata: request.browse.completeness,
+);
 
 /// One bounded read; callers retain earlier pages instead of querying a prefix.
 final libraryBrowsePageLoaderProvider =
-    Provider<Future<LibraryBrowsePage> Function(LibraryBrowsePageRequest)>(
-      (ref) => (request) async {
-        final query = libraryBrowseQuery(request);
+    Provider<Future<LibraryBrowsePage> Function(LibraryBrowsePageRequest)>((
+      ref,
+    ) {
+      final grouping = ref.watch(
+        settingsProvider.select((s) => s.libraryArtistGrouping),
+      );
+      return (request) async {
+        final query = libraryBrowseQuery(request, artistGrouping: grouping);
         if (request.browse.artists) {
           return LibraryBrowsePage.fromRows(
             await LibraryDatabase.instance.getQueueArtistPage(query),
@@ -129,8 +171,8 @@ final libraryBrowsePageLoaderProvider =
           artists: false,
           nextCursor: page.nextCursor,
         );
-      },
-    );
+      };
+    });
 
 final libraryBrowseProvider = AsyncNotifierProvider.autoDispose
     .family<LibraryBrowseNotifier, LibraryBrowseState, LibraryBrowseRequest>(
@@ -139,6 +181,8 @@ final libraryBrowseProvider = AsyncNotifierProvider.autoDispose
 
 class LibraryBrowseNotifier extends AsyncNotifier<LibraryBrowseState> {
   LibraryBrowseNotifier(this.request);
+
+  static const _refreshPageLimit = 200;
 
   final LibraryBrowseRequest request;
   List<LibraryBrowseEntry> _rows = const [];
@@ -150,9 +194,20 @@ class LibraryBrowseNotifier extends AsyncNotifier<LibraryBrowseState> {
 
   LibraryBrowsePageRequest _pageRequest(
     int offset,
-    QueueLibraryDbCursor? cursor,
-  ) => (
-    browse: request,
+    QueueLibraryDbCursor? cursor, {
+    int? limit,
+  }) => (
+    browse: limit == null || limit == request.limit
+        ? request
+        : (
+            artists: request.artists,
+            artist: request.artist,
+            search: request.search,
+            sort: request.sort,
+            limit: limit,
+            completeness: request.completeness,
+            source: request.source,
+          ),
     offset: offset,
     cursor: request.artists ? null : cursor,
     includeLocal: _includeLocal,
@@ -174,20 +229,33 @@ class LibraryBrowseNotifier extends AsyncNotifier<LibraryBrowseState> {
     // Refresh the loaded range in bounded reads. Keep the old range visible
     // until its replacement is ready, preserving the user's scroll position.
     final target = math.max(request.limit, _rows.length);
+    // Replaying tiny scroll pages repeatedly recomputes album grouping after
+    // an index revision. Larger refresh pages still cap each SQL transfer.
+    final refreshLimit = _rows.length >= _refreshPageLimit
+        ? math.max(1, _refreshPageLimit ~/ request.limit) * request.limit
+        : request.limit;
     final rows = <LibraryBrowseEntry>[];
     QueueLibraryDbCursor? cursor;
     late LibraryBrowsePage page;
+    late int pageLimit;
     do {
-      page = await loadPage(_pageRequest(rows.length, cursor));
+      pageLimit = math.min(
+        refreshLimit,
+        ((target - rows.length + request.limit - 1) ~/ request.limit) *
+            request.limit,
+      );
+      page = await loadPage(
+        _pageRequest(rows.length, cursor, limit: pageLimit),
+      );
       if (!ref.mounted || generation != _generation) {
         return LibraryBrowseState(rows, hasMore: false);
       }
       rows.addAll(page.entries);
       cursor = page.nextCursor;
-    } while (page.entries.length == request.limit && rows.length < target);
+    } while (page.entries.length == pageLimit && rows.length < target);
     _rows = List.unmodifiable(rows);
     _cursor = cursor;
-    _hasMore = page.entries.length == request.limit;
+    _hasMore = page.entries.length == pageLimit;
     return LibraryBrowseState(_rows, hasMore: _hasMore);
   }
 

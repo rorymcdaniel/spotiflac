@@ -1,20 +1,20 @@
 import 'dart:convert';
-
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/controllers/extension_action_forms.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/controllers/extension_action_forms.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/settings_group.dart' show SettingsChoiceMark;
 
 import 'support/fixed_settings.dart';
 
 void main() {
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   tearDown(
     () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null),
@@ -23,15 +23,13 @@ void main() {
   Future<void> showHost(
     WidgetTester tester,
     Future<void> Function(BuildContext) action, {
-    bool spotiflac = false,
+    bool mornye = false,
   }) {
     return tester.pumpWidget(
       ProviderScope(
         overrides: [settingsProvider.overrideWith(FixedSettingsNotifier.new)],
         child: MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.dark)
-              : ThemeData(),
+          theme: mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
@@ -47,8 +45,8 @@ void main() {
     );
   }
 
-  for (final spotiflac in [false, true]) {
-    testWidgets('empty cancel action allows account setup ($spotiflac)', (
+  for (final mornye in [false, true]) {
+    testWidgets('empty cancel action allows account setup ($mornye)', (
       tester,
     ) async {
       final actions = <String>[];
@@ -106,15 +104,13 @@ void main() {
           'example.account',
           'connectAccount',
         );
-      }, spotiflac: spotiflac);
+      }, mornye: mornye);
       await tester.tap(find.text('Connect'));
       await tester.pumpAndSettle();
       expect(find.text('Connect your account'), findsOneWidget);
       expect(result, isNull);
 
-      final fields = find.byType(
-        spotiflac ? CupertinoTextField : TextFormField,
-      );
+      final fields = find.byType(mornye ? CupertinoTextField : TextFormField);
       await tester.enterText(fields.first, 'invalid');
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
@@ -124,7 +120,7 @@ void main() {
 
       await tester.enterText(fields.first, '443');
       await tester.enterText(fields.last, 'fixture-password');
-      if (spotiflac) {
+      if (mornye) {
         final text = tester.widget<CupertinoTextField>(fields.last);
         expect(text.obscureText, isTrue);
         expect(text.enableIMEPersonalizedLearning, isFalse);
@@ -142,6 +138,19 @@ void main() {
       await tester.tap(find.text('Europe'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Asia'));
+      if (!mornye) {
+        await tester.pump();
+        // The check moves to the pick before the sheet closes; a second
+        // tap meanwhile picks nothing.
+        expect(find.byType(AppBottomSheet), findsOneWidget);
+        expect(
+          tester
+              .widgetList<SettingsChoiceMark>(find.byType(SettingsChoiceMark))
+              .map((mark) => mark.selected),
+          [false, true],
+        );
+        await tester.tap(find.text('Europe').last);
+      }
       await tester.pumpAndSettle();
       expect(find.byType(AppBottomSheet), findsNothing);
       expect(find.text('Asia'), findsOneWidget);

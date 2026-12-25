@@ -1,6 +1,4 @@
-use spotiflac_core::tags::{
-    embed_flac_metadata, extract_cover, read_audio_tags, rewrite_audio_tags,
-};
+use mornye_core::tags::{embed_flac_metadata, extract_cover, read_audio_tags, rewrite_audio_tags};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
@@ -142,7 +140,7 @@ fn download_embed_honors_separators_and_primary_artist_mode() {
 
 #[test]
 fn separator_preferences_decode_without_changing_download_names() {
-    let request = spotiflac_core::downloads::DownloadRequest::parse(
+    let request = mornye_core::downloads::DownloadRequest::parse(
         r#"{"artist_name":"A, B","metadata_separators":{"artist":" / ","genre":"; "}}"#,
     )
     .unwrap();
@@ -151,13 +149,12 @@ fn separator_preferences_decode_without_changing_download_names() {
         request.metadata_separators.as_ref().unwrap()["artist"],
         " / "
     );
-    let restored = spotiflac_core::downloads::DownloadRequest::parse(
-        &serde_json::to_string(&request).unwrap(),
-    )
-    .unwrap();
+    let restored =
+        mornye_core::downloads::DownloadRequest::parse(&serde_json::to_string(&request).unwrap())
+            .unwrap();
     assert_eq!(restored.metadata_separators, request.metadata_separators);
     assert!(
-        spotiflac_core::downloads::DownloadRequest::parse("{}")
+        mornye_core::downloads::DownloadRequest::parse("{}")
             .unwrap()
             .metadata_separators
             .is_none()
@@ -266,6 +263,61 @@ fn primary_mode_keeps_only_the_first_artist_in_every_native_writer() {
             (CREDITS.into(), CREDITS.into()),
             "{format}"
         );
+    }
+}
+
+#[test]
+fn vorbis_writes_group_names_and_guest_credits_as_distinct_values() {
+    for credit in ["Above & Beyond", "Above & Beyond, Zoë Johnston"] {
+        for format in ["download", "flac", "opus"] {
+            let mut output = Vec::new();
+            if format == "download" {
+                embed_flac_metadata(
+                    &mut Cursor::new(source("flac")),
+                    &mut output,
+                    &BTreeMap::from([
+                        ("ARTIST".into(), credit.into()),
+                        ("ALBUMARTIST".into(), "Above & Beyond".into()),
+                    ]),
+                    "split_vorbis",
+                    None,
+                    &|| Ok(()),
+                )
+                .unwrap();
+            } else {
+                rewrite_audio_tags(
+                    &mut Cursor::new(source(format)),
+                    &mut output,
+                    format,
+                    &BTreeMap::from([
+                        ("artist".into(), credit.into()),
+                        ("album_artist".into(), "Above & Beyond".into()),
+                        ("artist_tag_mode".into(), "split_vorbis".into()),
+                    ]),
+                    None,
+                    &|| Ok(()),
+                )
+                .unwrap();
+            }
+            let comments = String::from_utf8_lossy(&output);
+            assert_eq!(
+                comments.matches("ALBUMARTIST=Above & Beyond").count(),
+                1,
+                "{format}"
+            );
+            assert_eq!(
+                comments.matches("ARTIST=Above & Beyond").count(),
+                2,
+                "{format}"
+            );
+            let guests = usize::from(credit.contains("Zoë"));
+            assert_eq!(
+                comments.matches("ARTIST=Zoë Johnston").count(),
+                guests,
+                "{format}"
+            );
+            assert_eq!(comments.matches("ARTIST=").count(), 2 + guests, "{format}");
+        }
     }
 }
 

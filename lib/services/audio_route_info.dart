@@ -1,14 +1,58 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/linux_audio_route.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('AudioRoute');
+
+enum AudioBitPerfectStatus {
+  verified,
+  systemMixed,
+  processed,
+  unverified,
+  lossySource,
+  resampled,
+}
+
+/// Exclusive access bypasses mixing but does not verify unchanged PCM samples.
+/// Only an active verified direct path proves that. Applied software gain or
+/// tempo changes rule it out even when the output is exclusive. A direct path
+/// fed by a decoded lossy source has no lossless original to preserve, and
+/// one [resampled] for a DAC that refused the song's rate changed every
+/// sample.
+AudioBitPerfectStatus audioBitPerfectStatus({
+  required bool directActive,
+  required bool exclusiveActive,
+  double normalizationGain = 1,
+  double tempo = 1,
+  double softwareVolume = 1,
+  bool lossySource = false,
+  bool resampled = false,
+}) {
+  if (directActive) {
+    if (lossySource) return AudioBitPerfectStatus.lossySource;
+    return resampled
+        ? AudioBitPerfectStatus.resampled
+        : AudioBitPerfectStatus.verified;
+  }
+  if (!exclusiveActive) return AudioBitPerfectStatus.systemMixed;
+  if ([
+    normalizationGain,
+    tempo,
+    softwareVolume,
+  ].any((value) => value.isFinite && (value - 1).abs() > 0.000001)) {
+    return AudioBitPerfectStatus.processed;
+  }
+  return AudioBitPerfectStatus.unverified;
+}
 
 /// Output route and platform stream facts for the audio information sheet.
 /// Every field is optional: platforms and releases expose different subsets.
 class AudioRouteInfo {
   const AudioRouteInfo({
     this.platform,
-    this.sdk,
     this.mixerSampleRate,
     this.framesPerBuffer,
     this.ioBufferMs,
@@ -32,7 +76,6 @@ class AudioRouteInfo {
     final stream = map['stream'];
     return AudioRouteInfo(
       platform: map['platform'] as String?,
-      sdk: _int(map['sdk']),
       mixerSampleRate: _int(map['mixerSampleRate']),
       framesPerBuffer: _int(map['framesPerBuffer']),
       ioBufferMs: _double(map['ioBufferMs']),
@@ -56,10 +99,9 @@ class AudioRouteInfo {
   }
 
   final String? platform;
-  final int? sdk;
 
-  /// The system mixer's native rate; sources at other rates are resampled
-  /// unless a bit-perfect path bypasses the mixer.
+  /// Platform output rate. Android reports the default low-latency PCM rate,
+  /// which does not measure the negotiated Bluetooth codec format.
   final int? mixerSampleRate;
   final int? framesPerBuffer;
   final double? ioBufferMs;
@@ -78,6 +120,11 @@ class AudioRouteInfo {
   final bool? headTracking;
   final AudioRouteStream? stream;
 
+  /// Android's PCM properties and device capabilities do not describe the
+  /// negotiated A2DP or LE Audio transport format.
+  bool get bluetoothFormatUnreported =>
+      platform == 'android' && device?.isBluetooth == true;
+
   /// Mixer buffer duration in milliseconds, from frames on Android.
   double? get bufferMs {
     if (ioBufferMs != null) return ioBufferMs;
@@ -94,8 +141,6 @@ class AudioRouteDevice {
     this.sampleRates = const [],
     this.bitDepths = const [],
     this.floatOutput = false,
-    this.channelCounts = const [],
-    this.bitPerfectCapable,
     this.mixerSampleRate,
     this.mixerBitDepth,
     this.mixerBitPerfect,
@@ -109,8 +154,6 @@ class AudioRouteDevice {
       sampleRates: _ints(map['sampleRates']),
       bitDepths: _ints(map['bitDepths']),
       floatOutput: map['float'] == true,
-      channelCounts: _ints(map['channelCounts']),
-      bitPerfectCapable: map['bitPerfectCapable'] as bool?,
       mixerSampleRate: mixer is Map ? _int(mixer['sampleRate']) : null,
       mixerBitDepth: mixer is Map ? _int(mixer['bitDepth']) : null,
       mixerBitPerfect: mixer is Map ? mixer['bitPerfect'] as bool? : null,
@@ -121,12 +164,13 @@ class AudioRouteDevice {
   final String type;
   final String name;
 
+  bool get isBluetooth =>
+      const {'bluetooth', 'bluetooth_le', 'hearing_aid'}.contains(type);
+
   /// Empty when the device accepts any rate the mixer offers.
   final List<int> sampleRates;
   final List<int> bitDepths;
   final bool floatOutput;
-  final List<int> channelCounts;
-  final bool? bitPerfectCapable;
   final int? mixerSampleRate;
   final int? mixerBitDepth;
   final bool? mixerBitPerfect;
@@ -178,12 +222,21 @@ List<int> _ints(Object? value) => value is List
       ]
     : const [];
 
-const _channel = MethodChannel('com.spotiflac.app/audio_route');
+const _channel = MethodChannel('com.zarz.mornye/audio_route');
 
 /// Reads the current route; [path] adds what the platform decoder sees for a
 /// local file. Returns null where the platform has no implementation.
 Future<AudioRouteInfo?> readAudioRouteInfo({String? path}) async {
   try {
+    if (isDesktopPlatform && Platform.isLinux) {
+      final name = await linuxPlaybackDeviceName();
+      return AudioRouteInfo(
+        platform: 'linux',
+        device: name == null
+            ? null
+            : AudioRouteDevice.fromMap({'type': 'other', 'name': name}),
+      );
+    }
     final map = await _channel.invokeMapMethod<String, dynamic>('read', {
       'path': ?path,
     });

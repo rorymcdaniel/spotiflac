@@ -1,13 +1,15 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 const String kThemeModeKey = 'theme_mode';
 const String kUseDynamicColorKey = 'use_dynamic_color';
 const String kSeedColorKey = 'seed_color';
 const String kUseAmoledKey = 'use_amoled';
+const String kSoftLightBackgroundKey = 'soft_light_background';
 const String kThemeStyleKey = 'theme_style';
-const String kSpotiFLACAccentKey = 'spotiflac_accent';
+const String kMornyeAccentKey = 'mornye_accent';
+const String kMornyeAccentMovedToBlueKey = 'mornye_accent_moved_to_blue';
 const String kUseSystemFontKey = 'use_system_font';
 const String kCustomFontIdKey = 'custom_font_id';
 const String kCustomFontNameKey = 'custom_font_name';
@@ -15,36 +17,52 @@ const String kLyricsTextScaleKey = 'lyrics_text_scale';
 
 double normalizeLyricsTextScale(num? value) =>
     value != null && value.isFinite ? value.toDouble().clamp(0.8, 1.4) : 1.0;
-const String kSpotiFLACGlassClarityKey = 'spotiflac_glass_clarity';
-const String kSpotiFLACGlassOutlinesKey = 'spotiflac_glass_outlines';
-const double kDefaultSpotiFLACGlassClarity = 0.75;
+const String kLyricsBlurKey = 'lyrics_blur';
 
-double normalizeSpotiFLACGlassClarity(num? value) =>
+/// How strongly Mornye blurs the lyric lines around the current one: 0 turns
+/// it off, 1 is the default.
+double normalizeLyricsBlur(num? value) =>
+    value != null && value.isFinite ? value.toDouble().clamp(0.0, 1.5) : 1.0;
+const String kLyricsOffsetKey = 'lyrics_offset_ms';
+const int kMaxLyricsOffsetMs = 2000;
+
+/// How much later synced lyrics follow playback, in milliseconds, so they
+/// match audio that reaches the ears late (such as over Bluetooth). Negative
+/// values show them earlier.
+int normalizeLyricsOffsetMs(num? value) => value != null && value.isFinite
+    ? value.round().clamp(-kMaxLyricsOffsetMs, kMaxLyricsOffsetMs)
+    : 0;
+const String kMornyeGlassClarityKey = 'mornye_glass_clarity';
+const String kMornyeGlassOutlinesKey = 'mornye_glass_outlines';
+const String kMornyeFullLiquidGlassKey = 'mornye_full_liquid_glass';
+const double kDefaultMornyeGlassClarity = 0.75;
+
+double normalizeMornyeGlassClarity(num? value) =>
     value != null && value.isFinite
     ? value.toDouble().clamp(0.0, 1.0)
-    : kDefaultSpotiFLACGlassClarity;
+    : kDefaultMornyeGlassClarity;
 
-enum AppThemeStyle { material, spotiflac }
+enum AppThemeStyle { material, mornye }
 
-enum SpotiFLACAccent { red, orange, green, teal, blue, purple, pink }
+enum MornyeAccent { red, orange, green, teal, blue, purple, pink }
 
-SpotiFLACAccent spotiflacAccentFromString(String? value) =>
-    SpotiFLACAccent.values.firstWhere(
+MornyeAccent mornyeAccentFromString(String? value) =>
+    MornyeAccent.values.firstWhere(
       (accent) => accent.name == value,
-      orElse: () => SpotiFLACAccent.red,
+      orElse: () => MornyeAccent.blue,
     );
 
-/// Style used until the person picks one: SpotiFLAC on macOS, Material on
+/// Style used until the person picks one: Mornye on macOS, Material on
 /// Windows, Linux and mobile.
 AppThemeStyle defaultAppThemeStyle() =>
     isDesktopPlatform && defaultTargetPlatform == TargetPlatform.macOS
-    ? AppThemeStyle.spotiflac
+    ? AppThemeStyle.mornye
     : AppThemeStyle.material;
 
 AppThemeStyle themeStyleFromString(String? value) => AppThemeStyle.values
     .firstWhere((style) => style.name == value, orElse: defaultAppThemeStyle);
 
-/// Default Spotify green color for fallback
+/// Fallback seed when dynamic color and a custom seed are unavailable.
 const int kDefaultSeedColor = 0xFF1DB954;
 
 class ThemeSettings {
@@ -52,28 +70,36 @@ class ThemeSettings {
   final bool useDynamicColor;
   final int seedColorValue;
   final bool useAmoled;
+  final bool softLightBackground;
   final AppThemeStyle style;
-  final SpotiFLACAccent spotiflacAccent;
+  final MornyeAccent mornyeAccent;
   final bool useSystemFont;
   final String customFontId;
   final String customFontName;
   final double lyricsTextScale;
-  final double spotiflacGlassClarity;
-  final bool spotiflacGlassOutlines;
+  final double lyricsBlur;
+  final int lyricsOffsetMs;
+  final double mornyeGlassClarity;
+  final bool mornyeGlassOutlines;
+  final bool mornyeFullLiquidGlass;
 
   const ThemeSettings({
     this.themeMode = ThemeMode.system,
     this.useDynamicColor = true,
     this.seedColorValue = kDefaultSeedColor,
     this.useAmoled = false,
+    this.softLightBackground = false,
     this.style = AppThemeStyle.material,
-    this.spotiflacAccent = SpotiFLACAccent.red,
+    this.mornyeAccent = MornyeAccent.blue,
     this.useSystemFont = false,
     this.customFontId = '',
     this.customFontName = '',
     this.lyricsTextScale = 1,
-    this.spotiflacGlassClarity = kDefaultSpotiFLACGlassClarity,
-    this.spotiflacGlassOutlines = true,
+    this.lyricsBlur = 1,
+    this.lyricsOffsetMs = 0,
+    this.mornyeGlassClarity = kDefaultMornyeGlassClarity,
+    this.mornyeGlassOutlines = true,
+    this.mornyeFullLiquidGlass = false,
   });
 
   Color get seedColor => Color(seedColorValue);
@@ -83,33 +109,43 @@ class ThemeSettings {
     bool? useDynamicColor,
     int? seedColorValue,
     bool? useAmoled,
+    bool? softLightBackground,
     AppThemeStyle? style,
-    SpotiFLACAccent? spotiflacAccent,
+    MornyeAccent? mornyeAccent,
     bool? useSystemFont,
     String? customFontId,
     String? customFontName,
     double? lyricsTextScale,
-    double? spotiflacGlassClarity,
-    bool? spotiflacGlassOutlines,
+    double? lyricsBlur,
+    int? lyricsOffsetMs,
+    double? mornyeGlassClarity,
+    bool? mornyeGlassOutlines,
+    bool? mornyeFullLiquidGlass,
   }) {
     return ThemeSettings(
       themeMode: themeMode ?? this.themeMode,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
       seedColorValue: seedColorValue ?? this.seedColorValue,
       useAmoled: useAmoled ?? this.useAmoled,
+      softLightBackground: softLightBackground ?? this.softLightBackground,
       style: style ?? this.style,
-      spotiflacAccent: spotiflacAccent ?? this.spotiflacAccent,
+      mornyeAccent: mornyeAccent ?? this.mornyeAccent,
       useSystemFont: useSystemFont ?? this.useSystemFont,
       customFontId: customFontId ?? this.customFontId,
       customFontName: customFontName ?? this.customFontName,
       lyricsTextScale: normalizeLyricsTextScale(
         lyricsTextScale ?? this.lyricsTextScale,
       ),
-      spotiflacGlassClarity: normalizeSpotiFLACGlassClarity(
-        spotiflacGlassClarity ?? this.spotiflacGlassClarity,
+      lyricsBlur: normalizeLyricsBlur(lyricsBlur ?? this.lyricsBlur),
+      lyricsOffsetMs: normalizeLyricsOffsetMs(
+        lyricsOffsetMs ?? this.lyricsOffsetMs,
       ),
-      spotiflacGlassOutlines:
-          spotiflacGlassOutlines ?? this.spotiflacGlassOutlines,
+      mornyeGlassClarity: normalizeMornyeGlassClarity(
+        mornyeGlassClarity ?? this.mornyeGlassClarity,
+      ),
+      mornyeGlassOutlines: mornyeGlassOutlines ?? this.mornyeGlassOutlines,
+      mornyeFullLiquidGlass:
+          mornyeFullLiquidGlass ?? this.mornyeFullLiquidGlass,
     );
   }
 
@@ -118,14 +154,18 @@ class ThemeSettings {
     kUseDynamicColorKey: useDynamicColor,
     kSeedColorKey: seedColorValue,
     kUseAmoledKey: useAmoled,
+    kSoftLightBackgroundKey: softLightBackground,
     kThemeStyleKey: style.name,
-    kSpotiFLACAccentKey: spotiflacAccent.name,
+    kMornyeAccentKey: mornyeAccent.name,
     kUseSystemFontKey: useSystemFont,
     kCustomFontIdKey: customFontId,
     kCustomFontNameKey: customFontName,
     kLyricsTextScaleKey: lyricsTextScale,
-    kSpotiFLACGlassClarityKey: spotiflacGlassClarity,
-    kSpotiFLACGlassOutlinesKey: spotiflacGlassOutlines,
+    kLyricsBlurKey: lyricsBlur,
+    kLyricsOffsetKey: lyricsOffsetMs,
+    kMornyeGlassClarityKey: mornyeGlassClarity,
+    kMornyeGlassOutlinesKey: mornyeGlassOutlines,
+    kMornyeFullLiquidGlassKey: mornyeFullLiquidGlass,
   };
 
   factory ThemeSettings.fromJson(Map<String, dynamic> json) {
@@ -134,20 +174,22 @@ class ThemeSettings {
       useDynamicColor: json[kUseDynamicColorKey] as bool? ?? true,
       seedColorValue: json[kSeedColorKey] as int? ?? kDefaultSeedColor,
       useAmoled: json[kUseAmoledKey] as bool? ?? false,
+      softLightBackground: json[kSoftLightBackgroundKey] as bool? ?? false,
       style: themeStyleFromString(json[kThemeStyleKey] as String?),
-      spotiflacAccent: spotiflacAccentFromString(
-        json[kSpotiFLACAccentKey] as String?,
-      ),
+      mornyeAccent: mornyeAccentFromString(json[kMornyeAccentKey] as String?),
       useSystemFont: json[kUseSystemFontKey] as bool? ?? false,
       customFontId: json[kCustomFontIdKey] as String? ?? '',
       customFontName: json[kCustomFontNameKey] as String? ?? '',
       lyricsTextScale: normalizeLyricsTextScale(
         json[kLyricsTextScaleKey] as num?,
       ),
-      spotiflacGlassClarity: normalizeSpotiFLACGlassClarity(
-        json[kSpotiFLACGlassClarityKey] as num?,
+      lyricsBlur: normalizeLyricsBlur(json[kLyricsBlurKey] as num?),
+      lyricsOffsetMs: normalizeLyricsOffsetMs(json[kLyricsOffsetKey] as num?),
+      mornyeGlassClarity: normalizeMornyeGlassClarity(
+        json[kMornyeGlassClarityKey] as num?,
       ),
-      spotiflacGlassOutlines: json[kSpotiFLACGlassOutlinesKey] as bool? ?? true,
+      mornyeGlassOutlines: json[kMornyeGlassOutlinesKey] as bool? ?? true,
+      mornyeFullLiquidGlass: json[kMornyeFullLiquidGlassKey] as bool? ?? false,
     );
   }
 
@@ -159,14 +201,18 @@ class ThemeSettings {
         other.useDynamicColor == useDynamicColor &&
         other.seedColorValue == seedColorValue &&
         other.useAmoled == useAmoled &&
+        other.softLightBackground == softLightBackground &&
         other.style == style &&
-        other.spotiflacAccent == spotiflacAccent &&
+        other.mornyeAccent == mornyeAccent &&
         other.useSystemFont == useSystemFont &&
         other.customFontId == customFontId &&
         other.customFontName == customFontName &&
         other.lyricsTextScale == lyricsTextScale &&
-        other.spotiflacGlassClarity == spotiflacGlassClarity &&
-        other.spotiflacGlassOutlines == spotiflacGlassOutlines;
+        other.lyricsBlur == lyricsBlur &&
+        other.lyricsOffsetMs == lyricsOffsetMs &&
+        other.mornyeGlassClarity == mornyeGlassClarity &&
+        other.mornyeGlassOutlines == mornyeGlassOutlines &&
+        other.mornyeFullLiquidGlass == mornyeFullLiquidGlass;
   }
 
   @override
@@ -175,14 +221,18 @@ class ThemeSettings {
       useDynamicColor.hashCode ^
       seedColorValue.hashCode ^
       useAmoled.hashCode ^
+      softLightBackground.hashCode ^
       style.hashCode ^
-      spotiflacAccent.hashCode ^
+      mornyeAccent.hashCode ^
       useSystemFont.hashCode ^
       customFontId.hashCode ^
       customFontName.hashCode ^
       lyricsTextScale.hashCode ^
-      spotiflacGlassClarity.hashCode ^
-      spotiflacGlassOutlines.hashCode;
+      lyricsBlur.hashCode ^
+      lyricsOffsetMs.hashCode ^
+      mornyeGlassClarity.hashCode ^
+      mornyeGlassOutlines.hashCode ^
+      mornyeFullLiquidGlass.hashCode;
 }
 
 ThemeMode themeModeFromString(String? value) {

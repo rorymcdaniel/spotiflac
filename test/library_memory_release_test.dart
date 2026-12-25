@@ -3,10 +3,10 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/library_browse_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
 
 import 'support/fixed_settings.dart';
 import 'support/vm_service_probe.dart';
@@ -29,6 +29,7 @@ Future<void> _browseAndClose(ProviderContainer container, String search) async {
     sort: 'a-z',
     limit: 40,
     completeness: null,
+    source: null,
   ));
   final subscription = container.listen(provider, (_, _) {});
   try {
@@ -40,7 +41,7 @@ Future<void> _browseAndClose(ProviderContainer container, String search) async {
     subscription.close();
   }
   await container.pump();
-  expect(container.exists(provider), isFalse);
+  expect(container.read(provider.exists), isFalse);
 }
 
 Future<void> main() async {

@@ -1,9 +1,9 @@
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/int_utils.dart';
-import 'package:spotiflac/utils/isrc_utils.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/string_utils.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/isrc_utils.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 /// Shared preparation before either queue chooses folders, filenames or tags.
 Future<Track> enrichIncompleteDownloadTrack(

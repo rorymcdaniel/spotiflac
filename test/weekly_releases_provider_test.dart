@@ -1,16 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/providers/weekly_releases_provider.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/weekly_releases_provider.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 class _Collections extends LibraryCollectionsNotifier {
   _Collections(this.initial);
@@ -102,16 +103,18 @@ _scope({bool loaded = true, bool initialized = true}) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   var metadataCalls = 0;
   Completer<void>? started;
   Completer<void>? response;
+  var releaseDate = '2026-10-02';
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     metadataCalls = 0;
+    releaseDate = '2026-10-02';
     started = null;
     response = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -131,7 +134,7 @@ void main() {
           {
             'id': arguments['resource_id'],
             'name': 'Example release',
-            'release_date': '2026-10-02',
+            'release_date': releaseDate,
           },
         ],
       };
@@ -142,6 +145,64 @@ void main() {
   tearDown(() async {
     await PlatformBridge.clearTrackCache();
     messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  group('Home shelf', () {
+    String daysAgo(int days) => DateTime.now()
+        .subtract(Duration(days: days))
+        .toIso8601String()
+        .substring(0, 10);
+
+    void saveCatalog() => SharedPreferences.setMockInitialValues({
+      'weekly_releases_v1:provider-a:first': jsonEncode({
+        'checked_at': DateTime.now()
+            .subtract(const Duration(days: 2))
+            .toIso8601String(),
+        'provider_id': 'provider-a',
+        'albums': [
+          {'id': 'old', 'name': 'Old release', 'release_date': daysAgo(40)},
+          {'id': 'new', 'name': 'Saved release', 'release_date': daysAgo(2)},
+        ],
+      }),
+    });
+
+    List<String>? names(ProviderContainer container) => container
+        .read(homeNewReleasesProvider)
+        .value
+        ?.map((release) => release.name)
+        .toList();
+
+    test('shows saved releases while the check runs', () async {
+      saveCatalog();
+      releaseDate = daysAgo(1);
+      started = Completer<void>();
+      response = Completer<void>();
+      addTearDown(() {
+        if (!response!.isCompleted) response!.complete();
+      });
+      final container = _scope().container;
+      final subscription = container.listen(homeNewReleasesProvider, (_, _) {});
+      addTearDown(subscription.close);
+
+      await started!.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+      expect(names(container), ['Saved release']);
+
+      response!.complete();
+      await pumpEventQueue();
+      expect(names(container), ['Example release']);
+    });
+
+    test('asks no provider before extensions start', () async {
+      saveCatalog();
+      final container = _scope(initialized: false).container;
+      final subscription = container.listen(homeNewReleasesProvider, (_, _) {});
+      addTearDown(subscription.close);
+
+      await pumpEventQueue();
+      expect(names(container), ['Saved release']);
+      expect(metadataCalls, 0);
+    });
   });
 
   for (final refresh in [false, true]) {
@@ -201,7 +262,6 @@ void main() {
               (s) => s.copyWith(
                 healthStatuses: {
                   'provider-a': ExtensionHealthStatus(
-                    extensionId: 'provider-a',
                     status: 'healthy',
                     checkedAt: DateTime(2026),
                   ),
@@ -284,7 +344,7 @@ void main() {
     expect(metadataCalls, 2);
     subscription.close();
     await container.pump();
-    expect(container.exists(provider), isFalse);
+    expect(container.read(provider.exists), isFalse);
     // Remove bridge caching so only the weekly catalog cache can satisfy this.
     await PlatformBridge.clearTrackCache();
     final restored = container.listen(provider, (_, _) {});
@@ -298,6 +358,43 @@ void main() {
     scope.collections.publish((s) => s.copyWith(favoriteArtists: []));
     expect((await container.read(provider.future)).releases, isEmpty);
   });
+
+  test(
+    'metadata priority wins over search for missing artist sources',
+    () async {
+      final scope = _scope();
+      final container = scope.container;
+      container.read(libraryCollectionsProvider);
+      container.read(extensionProvider);
+      scope.collections.publish(
+        (s) => s.copyWith(
+          favoriteArtists: [_artist('legacy', providerId: 'missing')],
+        ),
+      );
+      final provider = weeklyReleasesProvider(true);
+      final subscription = container.listen(provider, (_, _) {});
+      addTearDown(subscription.close);
+      expect(
+        (await container.read(provider.future)).releases.single.providerId,
+        'provider-a',
+      );
+      scope.extensions.publish(
+        (s) =>
+            s.copyWith(metadataProviderPriority: ['provider-b', 'provider-a']),
+      );
+      expect(
+        (await container.read(provider.future)).releases.single.providerId,
+        'provider-b',
+      );
+      scope.collections.publish(
+        (s) => s.copyWith(favoriteArtists: [_artist('direct')]),
+      );
+      expect(
+        (await container.read(provider.future)).releases.single.providerId,
+        'provider-a',
+      );
+    },
+  );
 
   test(
     'extension list and search preference reload legacy favorites',

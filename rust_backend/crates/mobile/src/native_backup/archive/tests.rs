@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 fn metadata(version: u64, data: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "magic": "spotiflac-backup",
+        "magic": if version == 2 { "spotiflac-backup" } else { "mornye-backup" },
         "format_version": version,
         "app_version": "5.1.0", "history_count": 1, "data": data,
     }))
@@ -41,8 +41,8 @@ fn native_archive_round_trip_preserves_payloads_and_selective_categories() {
                 metadata(
                     version,
                     json!({
-                        "settings": {"theme": "spotiflac"},
-                        "collections": {"playlists": [{"id": "a", "name": "éŸ³æ¥½"}]},
+                        "settings": {"theme": "mornye"},
+                        "collections": {"playlists": [{"id": "a", "name": "音楽"}]},
                         "playlist_covers": {"a": {"file": "covers/a.jpg", "ext": ".jpg"}},
                         "profile": {"name": "Listener", "photo": PHOTO_ENTRY},
                         "extensions": {"items": [{"id": "provider"}]},
@@ -88,7 +88,7 @@ fn native_archive_round_trip_preserves_payloads_and_selective_categories() {
             .unwrap();
             assert_eq!(
                 envelope["data"]["collections"]["playlists"][0]["name"],
-                "éŸ³æ¥½"
+                "音楽"
             );
             fs::remove_dir_all(result["temporary_directory_path"].as_str().unwrap()).unwrap();
         }
@@ -294,4 +294,22 @@ fn unsafe_or_missing_write_entry_cannot_publish_partial_archive() {
         zip.by_name("history.ndjson").unwrap().compression(),
         CompressionMethod::Deflated
     );
+}
+
+#[test]
+fn learning_entry_is_staged_only_when_the_backup_has_it() {
+    let meta = metadata(3, json!({}));
+    let learning = b"{\"version\":1}\n{\"model\":\"m\"}\n";
+    let (_with, request) = fixture(&[("metadata.json", &meta), (LEARNING_ENTRY, learning)]);
+    let result = read(&request, &|| Ok(())).unwrap();
+    assert_eq!(
+        fs::read(result["learning_path"].as_str().unwrap()).unwrap(),
+        learning
+    );
+    fs::remove_dir_all(result["temporary_directory_path"].as_str().unwrap()).unwrap();
+
+    let (_without, request) = fixture(&[("metadata.json", &meta)]);
+    let result = read(&request, &|| Ok(())).unwrap();
+    assert!(result["learning_path"].is_null());
+    fs::remove_dir_all(result["temporary_directory_path"].as_str().unwrap()).unwrap();
 }

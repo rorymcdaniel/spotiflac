@@ -6,10 +6,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/repo_provider.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/secure_storage_options.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/repo_provider.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/secure_storage_options.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -82,11 +82,13 @@ void main() {
           .read(repoProvider.notifier)
           .initialize('${root.path}/cache');
       expect(container.read(repoProvider).isInitialized, isTrue);
-      await PlatformBridge.setRepoRegistryUrl(
+      await PlatformBridge.setRepoRegistryUrls([
         'https://example.com/registry.json',
-      );
+      ]);
       expect(
-        await PlatformBridge.getRepoRegistryUrl(),
+        await PlatformBridge.resolveRepoRegistryUrl(
+          'https://example.com/registry.json',
+        ),
         'https://example.com/registry.json',
       );
       for (final id in ids) {

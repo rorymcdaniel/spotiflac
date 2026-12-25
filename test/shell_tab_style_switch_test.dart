@@ -1,71 +1,102 @@
+import 'dart:ui' show Size;
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/screens/main_shell.dart';
-import 'package:spotiflac/services/shell_navigation_service.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 void main() {
-  int? switched(
-    int index, {
-    required bool fromSpotiFLAC,
-    required bool showStore,
-    bool desktop = true,
-  }) => shellIndexOfTab(
-    shellTabAt(index, spotiflac: fromSpotiFLAC, showStore: showStore),
-    spotiflac: !fromSpotiFLAC,
-    showStore: showStore,
-    desktop: desktop,
-  );
+  test('Radio follows Library, Search follows the Store', () {
+    expect(
+      shellTabOrder(showRadio: true, showStore: true, settingsTab: false),
+      [
+        ShellTab.home,
+        ShellTab.library,
+        ShellTab.radio,
+        ShellTab.repository,
+        ShellTab.search,
+      ],
+    );
+    expect(
+      shellTabOrder(showRadio: false, showStore: false, settingsTab: false),
+      [ShellTab.home, ShellTab.library, ShellTab.search],
+    );
+  });
 
-  for (final showStore in [false, true]) {
-    test(
-      'switching styles keeps the tab, not the index (store: $showStore)',
-      () {
-        final materialSettings = showStore ? 3 : 2;
-        final spotiflacSearch = showStore ? 3 : 2;
-        final spotiflacSettings = showStore ? 4 : 3;
+  test('a phone bar never lists Settings', () {
+    debugDesktopPlatformOverride = false;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    for (final mornye in [false, true]) {
+      for (final showRadio in [false, true]) {
+        // Home's profile button opens Settings on every phone.
+        expect(
+          shellSettingsIsTab(mornye: mornye, showRadio: showRadio, phone: true),
+          false,
+        );
+        for (final showStore in [false, true]) {
+          final order = shellTabOrder(
+            showRadio: showRadio,
+            showStore: showStore,
+            settingsTab: false,
+          );
+          expect(order, isNot(contains(ShellTab.settings)));
+          expect(order.length, lessThanOrEqualTo(5));
+        }
+      }
+    }
+  });
 
-        // Material Settings stays Settings instead of becoming Search.
-        expect(
-          switched(
-            materialSettings,
-            fromSpotiFLAC: false,
+  test('a tablet bar holds Settings or Radio, never more than five', () {
+    debugDesktopPlatformOverride = false;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    for (final mornye in [false, true]) {
+      for (final showRadio in [false, true]) {
+        final settingsTab = shellSettingsIsTab(
+          mornye: mornye,
+          showRadio: showRadio,
+          phone: false,
+        );
+        // Material lists Settings while Radio is off; Mornye never does.
+        expect(settingsTab, !mornye && !showRadio);
+        for (final showStore in [false, true]) {
+          final order = shellTabOrder(
+            showRadio: showRadio,
             showStore: showStore,
-          ),
-          spotiflacSettings,
-        );
-        expect(
-          switched(
-            spotiflacSettings,
-            fromSpotiFLAC: true,
-            showStore: showStore,
-          ),
-          materialSettings,
-        );
-        // SpotiFLAC's Search lands on Material's Home, where Material searches.
-        expect(
-          switched(spotiflacSearch, fromSpotiFLAC: true, showStore: showStore),
-          0,
-        );
-        for (final index in [0, 1, if (showStore) 2]) {
+            settingsTab: settingsTab,
+          );
+          expect(order.contains(ShellTab.settings), settingsTab);
+          if (settingsTab) expect(order.last, ShellTab.settings);
+          expect(order.length, lessThanOrEqualTo(5));
+        }
+      }
+    }
+  });
+
+  test('the phone layout ends at a 600 dp shortest side', () {
+    expect(shellPhoneLayout(const Size(393, 851)), true);
+    expect(shellPhoneLayout(const Size(851, 393)), true);
+    expect(shellPhoneLayout(const Size(600, 960)), false);
+  });
+
+  test('desktop always lists Settings last', () {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    for (final mornye in [false, true]) {
+      for (final showRadio in [false, true]) {
+        for (final phone in [false, true]) {
           expect(
-            switched(index, fromSpotiFLAC: false, showStore: showStore),
-            index,
+            shellSettingsIsTab(
+              mornye: mornye,
+              showRadio: showRadio,
+              phone: phone,
+            ),
+            true,
           );
         }
-        // SpotiFLAC phones have no Settings destination.
-        expect(
-          switched(
-            materialSettings,
-            fromSpotiFLAC: false,
-            showStore: showStore,
-            desktop: false,
-          ),
-          isNull,
-        );
-      },
+      }
+    }
+    expect(
+      shellTabOrder(showRadio: true, showStore: true, settingsTab: true).last,
+      ShellTab.settings,
     );
-  }
-
-  test('SpotiFLAC Search maps to its own tab', () {
-    expect(shellTabAt(2, spotiflac: true, showStore: false), ShellTab.search);
   });
 }

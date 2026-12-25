@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/explore_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/utils/extension_country_name.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/app_snack_bar.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/explore_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/utils/extension_country_name.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/settings_group.dart';
 
 class HomeFeedRegionSetting extends ConsumerStatefulWidget {
   const HomeFeedRegionSetting({super.key});
@@ -52,14 +52,21 @@ class _HomeFeedRegionSettingState extends ConsumerState<HomeFeedRegionSetting> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final code in setting.options!)
-                        AppSheetOption.choice(
-                          title: Text(extensionCountryName(sheetContext, code)),
-                          subtitle: Text(code.toUpperCase()),
-                          selected:
-                              code.toUpperCase() == selected?.toUpperCase(),
-                          onTap: () => Navigator.pop(sheetContext, code),
-                        ),
+                      AppSheetOptions(
+                        children: [
+                          for (final code in setting.options!)
+                            AppSheetOption.choice(
+                              title: Text(
+                                extensionCountryName(sheetContext, code),
+                              ),
+                              subtitle: Text(code.toUpperCase()),
+                              selected:
+                                  code.toUpperCase() == selected?.toUpperCase(),
+                              onTap: () => Navigator.pop(sheetContext, code),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
                     ],
                   ),
                 ),

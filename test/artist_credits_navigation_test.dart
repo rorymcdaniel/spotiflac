@@ -1,24 +1,22 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/clickable_metadata.dart';
+import 'package:mornye/controllers/clickable_metadata.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  for (final spotiflac in [false, true]) {
-    testWidgets('artist picker offers each featured credit ($spotiflac)', (
+  for (final mornye in [false, true]) {
+    testWidgets('artist picker offers each featured credit ($mornye)', (
       tester,
     ) async {
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
-            theme: spotiflac
-                ? SpotiFLACTheme.build(Brightness.dark)
-                : ThemeData(),
+            theme: mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Builder(

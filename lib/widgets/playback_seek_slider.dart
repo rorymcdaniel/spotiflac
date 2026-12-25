@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/playback_seek_preview.dart';
-import 'package:spotiflac/widgets/expressive_seek_track.dart';
-import 'package:spotiflac/widgets/spotiflac_player_slider.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/playback_seek_preview.dart';
+import 'package:mornye/widgets/expressive_seek_track.dart';
+import 'package:mornye/widgets/mornye_player_slider.dart';
 
 /// Previews scrubbing locally and seeks once when the gesture ends.
 class PlaybackSeekSlider extends StatefulWidget {
@@ -12,13 +13,17 @@ class PlaybackSeekSlider extends StatefulWidget {
   final PlaybackSeekPreview? preview;
   final bool playing;
 
-  /// SpotiFLAC only: a hairline track with no side inset, for the desktop
+  /// Mornye only: a hairline track with no side inset, for the desktop
   /// player capsule.
   final bool hairline;
 
   /// The track reaches both ends of the slider instead of leaving room for
   /// the thumb, to line up with the artwork above it.
   final bool edgeAligned;
+
+  /// Material only: a plain slider that fills its box and takes its whole
+  /// look from the [SliderTheme], for the desktop player's edge.
+  final bool bare;
 
   const PlaybackSeekSlider({
     super.key,
@@ -29,6 +34,7 @@ class PlaybackSeekSlider extends StatefulWidget {
     this.playing = false,
     this.hairline = false,
     this.edgeAligned = false,
+    this.bare = false,
   });
 
   @override
@@ -53,6 +59,19 @@ class _PlaybackSeekSliderState extends State<PlaybackSeekSlider> {
     if (session != null) {
       widget.preview?.update(session, Duration(milliseconds: value.round()));
     }
+  }
+
+  /// Whether a finger holds the Material track, which answers it.
+  bool _held = false;
+
+  void _hold(double value) {
+    setState(() => _held = true);
+    _start(value);
+  }
+
+  Future<void> _letGo(double value) {
+    setState(() => _held = false);
+    return _commit(value);
   }
 
   Future<void> _adjust(double value) {
@@ -90,74 +109,83 @@ class _PlaybackSeekSliderState extends State<PlaybackSeekSlider> {
     final durationMs = widget.duration.inMilliseconds;
     final enabled = durationMs > 0;
     final maxMs = enabled ? durationMs.toDouble() : 1.0;
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       final currentMs = (_previewMs ?? widget.position.inMilliseconds)
           .clamp(0, maxMs)
           .toDouble();
       String percentage(double milliseconds) =>
           '${(milliseconds / maxMs * 100).clamp(0, 100).round()}%';
-      return LayoutBuilder(
-        builder: (context, constraints) => Semantics(
-          slider: true,
-          enabled: enabled,
-          excludeSemantics: true,
-          value: percentage(currentMs),
-          increasedValue: enabled
-              ? percentage((currentMs + 5000).clamp(0, maxMs).toDouble())
-              : null,
-          decreasedValue: enabled
-              ? percentage((currentMs - 5000).clamp(0, maxMs).toDouble())
-              : null,
-          onIncrease: enabled
-              ? () => _adjust((currentMs + 5000).clamp(0, maxMs).toDouble())
-              : null,
-          onDecrease: enabled
-              ? () => _adjust((currentMs - 5000).clamp(0, maxMs).toDouble())
-              : null,
-          child: IgnorePointer(
-            ignoring: !enabled,
-            child: SpotiFLACPlayerSlider(
-              activeColor:
-                  SliderTheme.of(context).activeTrackColor ?? Colors.white,
-              inactiveColor:
-                  SliderTheme.of(context).inactiveTrackColor ?? Colors.white12,
-              value: enabled ? currentMs : 0,
-              max: maxMs,
-              trackHeight: widget.hairline ? 2 : 6,
-              height: widget.hairline ? 10 : 44,
-              inset: widget.hairline || widget.edgeAligned
-                  ? 0
-                  : SpotiFLACPlayerSlider.horizontalInset,
-              onChangeStart: _start,
-              onChanged: _preview,
-              onChangeEnd: _commit,
-            ),
+      return Semantics(
+        label: context.l10n.playbackSeekBar,
+        slider: true,
+        enabled: enabled,
+        excludeSemantics: true,
+        value: percentage(currentMs),
+        increasedValue: enabled
+            ? percentage((currentMs + 5000).clamp(0, maxMs).toDouble())
+            : null,
+        decreasedValue: enabled
+            ? percentage((currentMs - 5000).clamp(0, maxMs).toDouble())
+            : null,
+        onIncrease: enabled
+            ? () => _adjust((currentMs + 5000).clamp(0, maxMs).toDouble())
+            : null,
+        onDecrease: enabled
+            ? () => _adjust((currentMs - 5000).clamp(0, maxMs).toDouble())
+            : null,
+        child: IgnorePointer(
+          ignoring: !enabled,
+          child: MornyePlayerSlider(
+            activeColor:
+                SliderTheme.of(context).activeTrackColor ?? Colors.white,
+            inactiveColor:
+                SliderTheme.of(context).inactiveTrackColor ?? Colors.white12,
+            value: enabled ? currentMs : 0,
+            max: maxMs,
+            trackHeight: widget.hairline ? 2 : 6,
+            height: widget.hairline ? 10 : 44,
+            inset: widget.hairline || widget.edgeAligned
+                ? 0
+                : MornyePlayerSlider.horizontalInset,
+            onChangeStart: _start,
+            onChanged: _preview,
+            onChangeEnd: _commit,
           ),
         ),
       );
     }
+    final slider = MergeSemantics(
+      child: Semantics(
+        label: context.l10n.playbackSeekBar,
+        child: Slider(
+          value: enabled
+              ? (_previewMs ?? widget.position.inMilliseconds.toDouble()).clamp(
+                  0,
+                  maxMs,
+                )
+              : 0,
+          max: maxMs,
+          // Edge aligned keeps the default 48dp height around the 20dp thumb.
+          padding: widget.bare
+              ? EdgeInsets.zero
+              : widget.edgeAligned
+              ? const EdgeInsets.symmetric(vertical: 14)
+              : null,
+          onChangeStart: enabled ? _hold : null,
+          onChanged: enabled ? _preview : null,
+          onChangeEnd: enabled ? _letGo : null,
+        ),
+      ),
+    );
+    if (widget.bare) return slider;
     return ExpressiveSeekTrack(
       playing:
           widget.playing &&
           enabled &&
           widget.position < widget.duration &&
           _previewMs == null,
-      child: Slider(
-        value: enabled
-            ? (_previewMs ?? widget.position.inMilliseconds.toDouble()).clamp(
-                0,
-                maxMs,
-              )
-            : 0,
-        max: maxMs,
-        // Keeps the default 48dp height around the 20dp thumb.
-        padding: widget.edgeAligned
-            ? const EdgeInsets.symmetric(vertical: 14)
-            : null,
-        onChangeStart: enabled ? _start : null,
-        onChanged: enabled ? _preview : null,
-        onChangeEnd: enabled ? _commit : null,
-      ),
+      held: _held,
+      child: slider,
     );
   }
 }

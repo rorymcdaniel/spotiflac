@@ -1,7 +1,10 @@
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart' show Ticker, TickerCallback;
 import 'package:flutter/widgets.dart';
-import 'package:material_3_expressive/material_3_expressive.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
+import 'package:material_ui/material_ui.dart' show Springs;
+import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/view_display.dart';
 
 /// A duration and curve pair for implicit animations.
 @immutable
@@ -10,15 +13,69 @@ class AppMotionSpec {
 
   final Duration duration;
   final Curve curve;
+
+  /// [curve] for the child a switcher takes away (`switchOutCurve`, or a
+  /// `reverseCurve`). Flutter runs that curve backwards, which would hold a
+  /// leaving child in place for most of a spring and drop it at the end;
+  /// flipped, the child leaves the way the spec moves, fastest first.
+  Curve get leaving => curve.flipped;
+
+  AppMotionSpec get paced => MotionPace.timeScale == 1
+      ? this
+      : AppMotionSpec(MotionPace.duration(duration), curve);
 }
 
-/// A [Curve] that follows an [M3ESpring] released from rest at 0 toward 1.
+/// How fast the app's own motion plays (Settings > Appearance > Animation
+/// speed). The presets of [AppMotion] and [MornyeMotion], page pushes, the
+/// player's opening and the tab switch follow it. Motion that keeps time
+/// with a song (lyrics, the seek bar), a finger's own movement and the
+/// framework's built-in component motion do not.
+abstract final class MotionPace {
+  static double _timeScale = 1;
+
+  /// The factor a designed duration is multiplied by: above 1 is slower.
+  static double get timeScale => _timeScale;
+
+  /// Sets the pace from a speed factor, where 2 is twice as fast.
+  static set speed(double speed) {
+    _timeScale = speed.isFinite && speed > 0 ? 1 / speed : 1;
+  }
+
+  static Duration duration(Duration designed) =>
+      _timeScale == 1 ? designed : designed * _timeScale;
+
+  /// [designed] with the same shape, played at the pace.
+  static SpringDescription spring(SpringDescription designed) => _timeScale == 1
+      ? designed
+      : SpringDescription(
+          mass: designed.mass,
+          stiffness: designed.stiffness / (_timeScale * _timeScale),
+          damping: designed.damping / _timeScale,
+        );
+}
+
+/// A [Curve] that follows a spring released from rest at 0 toward 1.
 ///
 /// [duration] is the spring's settling time, so implicit animations driven by
 /// this curve end exactly when the physical motion does.
 class SpringCurve extends Curve {
-  SpringCurve(M3ESpring spring)
-    : this._(SpringSimulation(spring.toDescription(), 0, 1, 0));
+  // Share the simulation and its settling-time calculation across controls.
+  // Custom springs and user-adjusted timing are never added to a global cache.
+  static final standardFast = SpringCurve.of(Springs.standardFastSpatial);
+  static final standardDefault = SpringCurve.of(Springs.standardDefaultSpatial);
+  static final standardSlow = SpringCurve.of(Springs.standardSlowSpatial);
+  static final expressiveFast = SpringCurve.of(Springs.expressiveFastSpatial);
+  static final expressiveDefault = SpringCurve.of(
+    Springs.expressiveDefaultSpatial,
+  );
+  static final expressiveSlow = SpringCurve.of(Springs.expressiveSlowSpatial);
+  static final effectsFast = SpringCurve.of(Springs.expressiveFastEffects);
+  static final effectsDefault = SpringCurve.of(
+    Springs.expressiveDefaultEffects,
+  );
+
+  SpringCurve.of(SpringDescription spring)
+    : this._(SpringSimulation(spring, 0, 1, 0));
 
   SpringCurve._(this._simulation) : duration = _settleTime(_simulation);
 
@@ -45,58 +102,409 @@ class SpringCurve extends Curve {
       _simulation.x(t * duration.inMicroseconds / 1e6);
 }
 
-/// Material 3 Expressive motion for the Material theme.
+/// The time at which [curve], which must only rise, reaches [value].
+double curveTimeFor(Curve curve, double value) {
+  if (value <= 0) return 0;
+  if (value >= 1) return 1;
+  var low = 0.0;
+  var high = 1.0;
+  for (var i = 0; i < 24; i++) {
+    final middle = (low + high) / 2;
+    if (curve.transform(middle) < value) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return (low + high) / 2;
+}
+
+/// Ticks that leave out the time a transition's first frames took.
 ///
-/// Spatial springs (position, size, scale) overshoot slightly; effects
-/// springs (opacity, color) settle without overshoot. SpotiFLAC and reduced
-/// motion keep each call site's original [AppMotionSpec].
-abstract final class AppMotion {
-  static final _spatialFast = SpringCurve(M3EMotion.expressiveSpatialFast);
-  static final _spatialDefault = SpringCurve(
-    M3EMotion.expressiveSpatialDefault,
+/// A new page's first frames are its heaviest, and a ticker counts the time
+/// they took: the next frame would show the transition already well under
+/// way. Here a late frame among a run's first counts as one frame, so the
+/// transition starts late and plays whole.
+class SteadyStartTicks implements TickerProvider {
+  const SteadyStartTicks(this.vsync, {this.held, this.enabled});
+
+  final TickerProvider vsync;
+
+  /// A controller shared with another transition can pass its ticks
+  /// through unchanged, then start fresh when the next entrance begins.
+  final bool Function()? enabled;
+
+  /// True while a run that has not moved yet should stay at its start. No
+  /// run waits longer than [holdLimit].
+  final bool Function()? held;
+
+  /// The longest a run stays at its start: past it, waiting reads as a
+  /// touch that did nothing.
+  static const Duration holdLimit = Duration(milliseconds: 200);
+
+  /// A frame is late when it brings more than this many frames at once.
+  static const double _late = 2.5;
+
+  /// Cover the first three frames and the same opening at higher refresh
+  /// rates. Count real time here so a slow device cannot prolong the window.
+  static const int _first = 3;
+  static const Duration _opening = Duration(milliseconds: 50);
+
+  /// The lead for an entrance that must already show on its first frame.
+  /// Keep the 60 Hz lead on a slow or missing display: a low idle rate
+  /// reported before the touch must not skip most of the entrance.
+  static Duration frameFor(BuildContext context) {
+    final rate = displayOf(View.maybeOf(context))?.refreshRate;
+    final frame = frameForRate(rate != null && rate > 60 ? rate : 60);
+    // At half speed on a 480 Hz display, one tick of the effects spring
+    // still rounds to zero alpha. Its first visible sample is at 2 ms
+    // of designed time. Only the entrance lead needs this minimum.
+    final visible = MotionPace.duration(const Duration(milliseconds: 2));
+    return frame < visible ? visible : frame;
+  }
+
+  @visibleForTesting
+  static Duration frameForRate(double? rate) {
+    final hz = rate != null && rate.isFinite && rate > 0 ? rate : 60;
+    return Duration(microseconds: (1e6 / hz).round());
+  }
+
+  @override
+  Ticker createTicker(TickerCallback onTick) {
+    int? startedAt;
+    var last = Duration.zero;
+    var leftOut = Duration.zero;
+    var frames = 0;
+    var openingEnd = Duration.zero;
+    return vsync.createTicker((elapsed) {
+      if (!(enabled?.call() ?? true)) {
+        startedAt = null;
+        onTick(elapsed);
+        return;
+      }
+      // A run restarted inside a frame can have a first tick later than
+      // the last tick of the previous run. Compare their actual start times.
+      final binding = WidgetsBinding.instance;
+      final start =
+          binding.currentFrameTimeStamp.inMicroseconds - elapsed.inMicroseconds;
+      if (startedAt != start) {
+        startedAt = start;
+        last = Duration.zero;
+        leftOut = Duration.zero;
+        frames = 0;
+      }
+      final previous = last;
+      last = elapsed;
+      if (frames == 0 && elapsed < holdLimit && (held?.call() ?? false)) {
+        // Not begun: none of the time so far counts.
+        leftOut = elapsed;
+        return;
+      }
+      final step = elapsed - previous;
+      if (step > Duration.zero) {
+        if (frames < _first || previous < openingEnd) {
+          // The display may switch to a higher rate just after the touch.
+          final dispatcher = binding.platformDispatcher;
+          final display =
+              displayOf(dispatcher.implicitView) ??
+              dispatcher.displays.firstOrNull;
+          final frame = frameForRate(display?.refreshRate);
+          if (frames == 0) {
+            // Round to the nearest frame, excluding any hold before it.
+            openingEnd = previous + _opening - frame * 0.5;
+          }
+          if (step > frame * _late) leftOut += step - frame;
+        }
+        frames++;
+      }
+      onTick(elapsed - leftOut);
+    });
+  }
+}
+
+/// A route whose transition waits out its own slow first frames, on
+/// [SteadyStartTicks].
+mixin SteadyStartRoute<T> on TransitionRoute<T> {
+  int _holds = 0;
+
+  /// The real transition, even during the offstage layout used by Hero.
+  Animation<double>? get entranceAnimation => controller?.view;
+
+  /// Keeps the entrance at its start until [ready] completes, for a page
+  /// that needs a moment before it can show whole. Bounded by
+  /// [SteadyStartTicks.holdLimit]; an entrance already moving is left alone.
+  void holdStart(Future<void> ready) {
+    final controller = this.controller;
+    if (controller == null ||
+        controller.status != AnimationStatus.forward ||
+        controller.value > 0) {
+      return;
+    }
+    _holds++;
+    void release([Object? _]) => _holds--;
+    ready.then(release, onError: release);
+  }
+
+  @override
+  AnimationController createAnimationController() => AnimationController(
+    duration: transitionDuration,
+    reverseDuration: reverseTransitionDuration,
+    debugLabel: debugLabel,
+    vsync: SteadyStartTicks(
+      navigator!,
+      held: () => _holds > 0 && controller?.status == AnimationStatus.forward,
+    ),
   );
-  static final _spatialSlow = SpringCurve(M3EMotion.expressiveSpatialSlow);
-  static final _effectsFast = SpringCurve(M3EMotion.effectsFast);
-  static final _effectsDefault = SpringCurve(M3EMotion.effectsDefault);
+}
+
+/// Apple-style springs for the Mornye theme.
+///
+/// A spring is named the way SwiftUI's `spring(duration:bounce:)` names it:
+/// by the time its motion reads as done and by its bounce. The system's
+/// default spring (`smooth`) has no bounce, and so do these, except
+/// [snappy]. A spring moves most of the way early and settles in a long,
+/// quiet tail, so its [AppMotionSpec.duration] is longer than its name.
+abstract final class MornyeMotion {
+  static SpringDescription _spring(int milliseconds, [double bounce = 0]) =>
+      SpringDescription.withDurationAndBounce(
+        duration: Duration(milliseconds: milliseconds),
+        bounce: bounce,
+      );
+
+  static final SpringDescription _fastSpring = _spring(250);
+  static final SpringDescription _standardSpring = _spring(350);
+  static final SpringDescription _slowSpring = _spring(500);
+  static final SpringDescription _snappySpring = _spring(350, 0.15);
+  static final SpringDescription _carrySpring = _spring(480, 0.15);
+  static final SpringDescription _landingSpring = _spring(500, 0.22);
+  static final SpringDescription _glassPressSpring = _spring(300, 0.25);
+  static final SpringDescription _glassMorphSpring = _spring(480, 0.22);
+  static final SpringDescription _effectsFastSpring = _spring(150);
+  static final SpringDescription _effectsSpring = _spring(250);
+
+  /// Small controls: a press, a check, a chip, a hover.
+  static SpringDescription get fastSpring => MotionPace.spring(_fastSpring);
+
+  /// Content that moves or resizes: rows, panels, a selection.
+  static SpringDescription get standardSpring =>
+      MotionPace.spring(_standardSpring);
+
+  /// Full-screen surfaces, at the pace of the system's default spring.
+  static SpringDescription get slowSpring => MotionPace.spring(_slowSpring);
+
+  /// A control with a physical feel that lands with a slight bounce, as the
+  /// system's `snappy` spring: a switch thumb. Not for a surface whose size
+  /// resizes other content.
+  static SpringDescription get snappySpring => MotionPace.spring(_snappySpring);
+
+  /// A selection carried to another slot, in a tab bar or a segmented
+  /// control: the bounce of [snappySpring], slow enough to see the glass
+  /// travel.
+  static SpringDescription get carrySpring => MotionPace.spring(_carrySpring);
+
+  /// A full-screen surface dragged shut: it lands with its weight, a few
+  /// points past its resting place, and returns.
+  static SpringDescription get landingSpring =>
+      MotionPace.spring(_landingSpring);
+
+  /// Tactile Liquid Glass press and release: responsive swell with crisp
+  /// elastic rebound, sitting between Apple's `snappy` and `bouncy` presets.
+  static SpringDescription get glassPressSpring =>
+      MotionPace.spring(_glassPressSpring);
+
+  /// Liquid Glass surface morph: folding bars and pouring menus that expand
+  /// smoothly and settle with a subtle ~2% glass overshoot.
+  static SpringDescription get glassMorphSpring =>
+      MotionPace.spring(_glassMorphSpring);
+
+  /// Opacity and color of small controls.
+  static SpringDescription get effectsFastSpring =>
+      MotionPace.spring(_effectsFastSpring);
+
+  /// Opacity and color of content.
+  static SpringDescription get effectsSpring =>
+      MotionPace.spring(_effectsSpring);
+
+  static AppMotionSpec _spec(SpringDescription spring) {
+    final curve = SpringCurve.of(spring);
+    return AppMotionSpec(curve.duration, curve);
+  }
+
+  static final AppMotionSpec _fast = _spec(_fastSpring);
+  static final Curve _fastLeaving = _fast.leaving;
+  static final AppMotionSpec _standard = _spec(_standardSpring);
+  static final AppMotionSpec _slow = _spec(_slowSpring);
+  static final AppMotionSpec _snappy = _spec(_snappySpring);
+  static final AppMotionSpec _glassPress = _spec(_glassPressSpring);
+  static final AppMotionSpec _glassMorph = _spec(_glassMorphSpring);
+  static final AppMotionSpec _effectsFast = _spec(_effectsFastSpring);
+  static final AppMotionSpec _effects = _spec(_effectsSpring);
+
+  static AppMotionSpec get fast => _fast.paced;
+  static Curve get fastLeaving => _fastLeaving;
+  static AppMotionSpec get standard => _standard.paced;
+  static AppMotionSpec get slow => _slow.paced;
+  static AppMotionSpec get snappy => _snappy.paced;
+  static AppMotionSpec get glassPress => _glassPress.paced;
+  static AppMotionSpec get glassMorph => _glassMorph.paced;
+  static AppMotionSpec get effectsFast => _effectsFast.paced;
+  static AppMotionSpec get effects => _effects.paced;
+}
+
+/// The app's motion presets, by theme.
+///
+/// Material follows Material 3 Expressive: spatial springs (position, size,
+/// scale) overshoot slightly; effects springs (opacity, color) settle
+/// without overshoot. Mornye follows the Apple guidelines with the
+/// [MornyeMotion] spring of the same role, which does not overshoot.
+///
+/// Reduced motion keeps each call site's `fallback`, and so does Mornye
+/// where the fallback has no length: such a site does not animate outside
+/// Material. A site that needs its own Mornye motion passes `mornye`.
+abstract final class AppMotion {
+  static final _spatialFast = SpringCurve.expressiveFast;
+  static final _spatialDefault = SpringCurve.expressiveDefault;
+  static final _spatialSlow = SpringCurve.expressiveSlow;
+  static final Curve _spatialSlowLeaving = _spatialSlow.flipped;
+  static final _effectsFast = SpringCurve.effectsFast;
+  static final _effectsDefault = SpringCurve.effectsDefault;
 
   static AppMotionSpec _spec(SpringCurve curve) =>
-      AppMotionSpec(curve.duration, curve);
+      AppMotionSpec(MotionPace.duration(curve.duration), curve);
+
+  static final _spatialStandard = SpringCurve.standardDefault;
+  static final AppMotionSpec _materialPage = AppMotionSpec(
+    _spatialStandard.duration,
+    _spatialStandard,
+  );
+
+  /// Material's standard spatial spring, for a surface as large as a page:
+  /// its overshoot is a thousandth of the travel, where the expressive
+  /// springs would push a page past its own bounds.
+  static AppMotionSpec get materialPage => _materialPage.paced;
+
+  static const _still = AppMotionSpec(Duration.zero, Curves.linear);
+
+  /// A move that must stop at its end: a section that opens above other
+  /// content, a card that unfolds, a scroll most of a page long. Material's
+  /// standard spatial spring and Mornye's standard spring, neither of which
+  /// passes its target; nothing with reduced motion.
+  static AppMotionSpec surface(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return _still;
+    return context.isMornye ? MornyeMotion.standard : materialPage;
+  }
+
+  static const _grow = Springs.expressiveDefaultSpatial;
+  static final _shrink = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: Springs.expressiveFastSpatial.stiffness,
+    ratio: 1,
+  );
+  static const _return = Springs.standardDefaultSpatial;
+
+  /// A Material surface growing out of a smaller one, as the phone player out
+  /// of its mini player: the expressive default spatial spring, [spatial]'s.
+  static SpringDescription get growSpring => MotionPace.spring(_grow);
+
+  /// The same surface shrinking back into the smaller one: critically damped
+  /// at the fast spatial stiffness, about 330 ms, so it never passes it.
+  static SpringDescription get shrinkSpring => MotionPace.spring(_shrink);
+
+  /// A held surface let go short of either end, back where it was:
+  /// Material's standard spatial spring, which stops at its end.
+  static SpringDescription get returnSpring => MotionPace.spring(_return);
+
+  static AppMotionSpec _resolve(
+    BuildContext context,
+    AppMotionSpec fallback,
+    SpringCurve material,
+    AppMotionSpec apple,
+    AppMotionSpec? mornye,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return fallback;
+    if (!context.isMornye) return _spec(material);
+    if (mornye != null) return mornye;
+    return fallback.duration == Duration.zero ? fallback : apple;
+  }
 
   /// Fast spatial spring for small components: chips, checks, buttons.
   static AppMotionSpec spatialFast(
     BuildContext context,
-    AppMotionSpec fallback,
-  ) => materialExpressiveEnabled(context) ? _spec(_spatialFast) : fallback;
+    AppMotionSpec fallback, {
+    AppMotionSpec? mornye,
+  }) => _resolve(context, fallback, _spatialFast, MornyeMotion.fast, mornye);
 
   /// Default spatial spring for list items, panels and content changes.
-  static AppMotionSpec spatial(BuildContext context, AppMotionSpec fallback) =>
-      materialExpressiveEnabled(context) ? _spec(_spatialDefault) : fallback;
+  static AppMotionSpec spatial(
+    BuildContext context,
+    AppMotionSpec fallback, {
+    AppMotionSpec? mornye,
+  }) => _resolve(
+    context,
+    fallback,
+    _spatialDefault,
+    MornyeMotion.standard,
+    mornye,
+  );
 
   /// Slow spatial spring for full-screen surfaces such as the player.
   static AppMotionSpec spatialSlow(
     BuildContext context,
-    AppMotionSpec fallback,
-  ) => materialExpressiveEnabled(context) ? _spec(_spatialSlow) : fallback;
+    AppMotionSpec fallback, {
+    AppMotionSpec? mornye,
+  }) => _resolve(context, fallback, _spatialSlow, MornyeMotion.slow, mornye);
 
   /// Fast effects spring for opacity and color.
   static AppMotionSpec effectsFast(
     BuildContext context,
-    AppMotionSpec fallback,
-  ) => materialExpressiveEnabled(context) ? _spec(_effectsFast) : fallback;
+    AppMotionSpec fallback, {
+    AppMotionSpec? mornye,
+  }) => _resolve(
+    context,
+    fallback,
+    _effectsFast,
+    MornyeMotion.effectsFast,
+    mornye,
+  );
 
   /// Default effects spring for opacity and color.
-  static AppMotionSpec effects(BuildContext context, AppMotionSpec fallback) =>
-      materialExpressiveEnabled(context) ? _spec(_effectsDefault) : fallback;
+  static AppMotionSpec effects(
+    BuildContext context,
+    AppMotionSpec fallback, {
+    AppMotionSpec? mornye,
+  }) => _resolve(
+    context,
+    fallback,
+    _effectsDefault,
+    MornyeMotion.effects,
+    mornye,
+  );
 
-  /// Entrance for sheets and menus. The slow spatial spring is critically
-  /// damped, so a surface never overshoots its own size and reveals what is
-  /// behind it. Null keeps the platform transition.
-  static AnimationStyle? surfaceEntrance(BuildContext context) =>
-      materialExpressiveEnabled(context)
-      ? AnimationStyle(
-          duration: _spatialSlow.duration,
-          curve: _spatialSlow,
-          reverseDuration: const Duration(milliseconds: 200),
-        )
-      : null;
+  /// Sheets and popup menus enter on the style's full-screen spring and
+  /// dismiss fastest-first on their leaving curve.
+  /// Reduced motion removes the transition.
+  static AnimationStyle? surfaceEntrance(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return AnimationStyle.noAnimation;
+    }
+    if (context.isMornye) {
+      final enter = MornyeMotion.slow;
+      final exit = MornyeMotion.fast;
+      return AnimationStyle(
+        duration: enter.duration,
+        curve: enter.curve,
+        reverseDuration: exit.duration,
+        reverseCurve: MornyeMotion.fastLeaving,
+      );
+    }
+    if (materialExpressiveEnabled(context)) {
+      return AnimationStyle(
+        duration: MotionPace.duration(_spatialSlow.duration),
+        curve: _spatialSlow,
+        reverseDuration: MotionPace.duration(const Duration(milliseconds: 200)),
+        reverseCurve: _spatialSlowLeaving,
+      );
+    }
+    return null;
+  }
 }

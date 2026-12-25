@@ -59,7 +59,33 @@ impl<R: Read + Seek> Input<'_, R> {
 }
 
 pub(super) fn read(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, String> {
-    let mut metadata = v2(reader).unwrap_or_default();
+    read_inner(reader, None)
+}
+
+pub(super) fn read_with_cover(
+    reader: &mut (impl Read + Seek),
+    cover: &mut Option<CoverArt>,
+) -> Result<AudioMetadata, String> {
+    read_inner(reader, Some(cover))
+}
+
+fn read_inner(
+    reader: &mut (impl Read + Seek),
+    cover: Option<&mut Option<CoverArt>>,
+) -> Result<AudioMetadata, String> {
+    let mut metadata = match cover {
+        Some(slot) => match v2_with_cover(reader, true, None) {
+            Ok((metadata, artwork)) => {
+                *slot = artwork;
+                metadata
+            }
+            Err(_) => {
+                *slot = None;
+                AudioMetadata::default()
+            }
+        },
+        None => v2(reader).unwrap_or_default(),
+    };
     if (metadata.title.is_empty() || metadata.artist.is_empty())
         && let Ok(old) = v1(reader)
     {
@@ -83,19 +109,25 @@ pub(super) fn read(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, Str
 }
 
 fn v2(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, String> {
-    v2_with_cover(reader, false).map(|(metadata, _)| metadata)
+    v2_with_cover(reader, false, None).map(|(metadata, _)| metadata)
 }
 
 pub(super) fn cover(reader: &mut (impl Read + Seek)) -> Result<CoverArt, String> {
-    v2_with_cover(reader, true)?
+    v2_with_cover(reader, true, None)?
         .1
         .ok_or_else(|| "no cover art found".into())
 }
 
-fn v2_with_cover(
+/// An embedded tag starts at the current position and must fit its container.
+/// A standalone tag starts at byte zero and may use the full file.
+pub(super) fn v2_with_cover(
     reader: &mut (impl Read + Seek),
     include_cover: bool,
+    chunk_size: Option<u64>,
 ) -> Result<(AudioMetadata, Option<CoverArt>), String> {
+    if chunk_size.is_some_and(|length| length < 10) {
+        return Err("truncated ID3 header".into());
+    }
     let header = bytes(reader, 10)?;
     if &header[..3] != b"ID3" {
         return Err("no ID3v2 header".into());
@@ -106,11 +138,16 @@ fn v2_with_cover(
         return Err("invalid ID3 version or tag size".into());
     }
     let mut size = syncsafe(&header[6..]);
-    let end = seek(reader, SeekFrom::End(0))?;
-    if size > end.saturating_sub(10) {
+    let available = match chunk_size {
+        Some(length) => length,
+        None => seek(reader, SeekFrom::End(0))?,
+    };
+    if size > available.saturating_sub(10) {
         return Err("unexpected EOF".into());
     }
-    seek(reader, SeekFrom::Start(10))?;
+    if chunk_size.is_none() {
+        seek(reader, SeekFrom::Start(10))?;
+    }
     let mut input = Input {
         source: reader,
         remaining: size,
@@ -173,7 +210,8 @@ pub(super) fn embedded(data: &[u8]) -> Result<AudioMetadata, String> {
             4 => syncsafe(&body[..4]),
             _ => 0,
         };
-        let skip = if size + 4 <= body.len() as u64 {
+        // Only the v2.3 size excludes its own 4 bytes.
+        let skip = if version == 3 && size + 4 <= body.len() as u64 {
             size + 4
         } else {
             size
@@ -211,6 +249,7 @@ fn frames<R: Read + Seek>(
     mut cover: Option<&mut Option<CoverArt>>,
 ) -> Result<(), String> {
     let (header_size, id_size) = if version == 2 { (6, 3) } else { (10, 4) };
+    let mut user_text_lyrics = false;
     while remaining >= header_size as u64 {
         let header = bytes(input, header_size)?;
         remaining -= header_size as u64;
@@ -274,7 +313,13 @@ fn frames<R: Read + Seek>(
                 *cover = picture_frame(&data[offset..], version);
             }
         } else {
-            apply(metadata, version, id, &data[offset..]);
+            apply(
+                metadata,
+                version,
+                id,
+                &data[offset..],
+                &mut user_text_lyrics,
+            );
         }
     }
     Ok(())
@@ -314,7 +359,13 @@ pub(in crate::tags) fn picture_frame(data: &[u8], version: u8) -> Option<CoverAr
     })
 }
 
-fn apply(metadata: &mut AudioMetadata, version: u8, id: &[u8], data: &[u8]) {
+fn apply(
+    metadata: &mut AudioMetadata,
+    version: u8,
+    id: &[u8],
+    data: &[u8],
+    user_text_lyrics: &mut bool,
+) {
     let text = data
         .split_first()
         .map(|(encoding, body)| decode(*encoding, body))
@@ -345,8 +396,9 @@ fn apply(metadata: &mut AudioMetadata, version: u8, id: &[u8], data: &[u8]) {
     };
     match id {
         b"TIT2" => metadata.title = value.into(),
-        b"TPE1" => metadata.artist = value.into(),
-        b"TPE2" => metadata.album_artist = value.into(),
+        // ID3v2.4 lists several artists as NUL-separated values.
+        b"TPE1" => metadata.artist = super::comments::joined(text.split('\0')),
+        b"TPE2" => metadata.album_artist = super::comments::joined(text.split('\0')),
         b"TALB" => metadata.album = value.into(),
         b"TYER" | b"TDRC" => {
             metadata.year = value.into();
@@ -369,8 +421,11 @@ fn apply(metadata: &mut AudioMetadata, version: u8, id: &[u8], data: &[u8]) {
             if !value.is_empty() {
                 if id == b"COMM" {
                     metadata.comment = value;
-                } else if metadata.lyrics.is_empty() {
+                } else if metadata.lyrics.is_empty() || *user_text_lyrics {
+                    // A real USLT wins over lyrics a TXXX frame supplied,
+                    // wherever in the tag each frame sits.
                     metadata.lyrics = value;
+                    *user_text_lyrics = false;
                 }
             }
         }
@@ -391,6 +446,7 @@ fn apply(metadata: &mut AudioMetadata, version: u8, id: &[u8], data: &[u8]) {
                 && !value.is_empty()
             {
                 metadata.lyrics = value.clone();
+                *user_text_lyrics = true;
             }
             match uppercase(&description).as_str() {
                 "ITUNESADVISORY" => metadata.explicit = truthy(&value),
@@ -407,7 +463,47 @@ fn apply(metadata: &mut AudioMetadata, version: u8, id: &[u8], data: &[u8]) {
     }
 }
 
+/// Some older taggers used the local code page in Latin-1 fields. Keep
+/// valid UTF-8 as before, and require evidence before overriding Latin-1.
+fn legacy_text(data: &[u8]) -> String {
+    let end = data
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |i| i + 1);
+    let data = &data[..end];
+    if let Ok(text) = std::str::from_utf8(data) {
+        return text.to_owned();
+    }
+    let sample = &data[..data.len().min(4096)];
+    if sample
+        .iter()
+        .filter(|byte| !byte.is_ascii())
+        .nth(3)
+        .is_some()
+    {
+        let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+        detector.feed(sample, sample.len() == data.len());
+        let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
+        if [
+            encoding_rs::WINDOWS_1251,
+            encoding_rs::KOI8_R,
+            encoding_rs::KOI8_U,
+        ]
+        .contains(&encoding)
+        {
+            let (text, malformed) = encoding.decode_without_bom_handling(data);
+            if !malformed {
+                return text.into_owned();
+            }
+        }
+    }
+    data.iter().map(|&byte| char::from(byte)).collect()
+}
+
 pub(crate) fn decode(encoding: u8, mut data: &[u8]) -> String {
+    if encoding == 0 {
+        return legacy_text(data);
+    }
     if !matches!(encoding, 1 | 2) {
         return utf8(data).trim_end_matches('\0').into();
     }
@@ -493,7 +589,7 @@ fn v1(reader: &mut (impl Read + Seek)) -> Result<AudioMetadata, String> {
         return Err("no ID3v1 tag".into());
     }
     let text = |start, end| {
-        utf8(&data[start..end])
+        legacy_text(&data[start..end])
             .trim_end_matches([' ', '\0'])
             .to_owned()
     };

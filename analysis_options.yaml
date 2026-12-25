@@ -1,13 +1,14 @@
 include: package:flutter_lints/flutter.yaml
 
 plugins:
-  riverpod_lint: 3.1.9
+  riverpod_lint: 3.2.0
 
 analyzer:
   exclude:
     - build/**
     - .dart_tool/**
     - docs/internal/**
+    - output/**
     - lib/**/*.g.dart
     - lib/l10n/app_localizations*.dart
     - android/**

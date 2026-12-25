@@ -1,18 +1,13 @@
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/services/library_collections_database.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/services/library_collections_database.dart';
 
 class PlaylistDeletionDatabase implements LibraryCollectionsDatabase {
   PlaylistDeletionDatabase(this.owner);
   final Database owner;
-
-  @override
-  Future<void> deletePlaylist(String id) async {
-    await owner.delete('playlists', where: 'id=?', whereArgs: [id]);
-  }
 
   @override
   Future<void> deletePlaylists(List<String> ids) =>

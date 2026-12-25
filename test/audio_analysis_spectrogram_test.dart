@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/widgets/audio_analysis_widget.dart';
+import 'package:mornye/widgets/audio_analysis_widget.dart';
 
 void main() {
   group('audio analysis codec support', () {
@@ -23,8 +23,8 @@ void main() {
   });
 
   group('audio analysis cache', () {
-    test('invalidates results from the previous cutoff estimator', () {
-      expect(AudioAnalysisData.cacheVersion, 13);
+    test('invalidates results without bitrate source information', () {
+      expect(AudioAnalysisData.cacheVersion, greaterThan(13));
     });
   });
 

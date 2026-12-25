@@ -1,19 +1,28 @@
 FFmpeg
 Copyright (c) the FFmpeg developers. https://ffmpeg.org/
 
-SpotiFLAC uses FFmpeg for audio conversion, tagging, analysis and artwork
+Mornye uses FFmpeg for audio conversion, tagging, analysis and artwork
 handling. Desktop builds ship unmodified, separately executable `ffmpeg` and
 `ffprobe` programs built without GPL or nonfree components. They also contain
 LAME (LGPL 2.0 or later), the SoX Resampler library (LGPL 2.1 or later) and
 Opus (BSD 3-Clause). The macOS programs are built from source under the GNU
 Lesser General Public License version 2.1 or later (text below). The Linux and
-Windows programs are the BtbN/FFmpeg-Builds "lgpl" variant, configured with
+Windows programs are the FFmpeg-Builds/FFmpeg-Builds "lgpl" variant, configured with
 --enable-version3, and are licensed under the GNU Lesser General Public
 License version 3. Mobile builds include FFmpegKit
 (https://github.com/arthenica/ffmpeg-kit), which is licensed under the GNU
 Lesser General Public License version 3. The text of version 3 is listed
 separately under FFmpegKit; it incorporates the GNU General Public License
 version 3, available at https://www.gnu.org/licenses/gpl-3.0.html.
+
+Android also ships a separate audio decoder built from FFmpeg 9.1 with
+Paul B Mahol's AC-4 decoder (LGPL 2.1 or later). Its corresponding source is
+https://github.com/ferrellsl/ffmpeg-ac4/tree/4374b419f9acaf0aa8be5328433cb62765718d85
+The Media3 renderer and JNI bridge are from the Android Open Source Project
+(Apache License 2.0), https://github.com/androidx/media/tree/1.11.1/libraries/decoder_ffmpeg .
+Mornye adds AC-4 format detection and handling for unsupported presentations
+and invalid packets. Build and relink instructions are in
+scripts/build_android_dolby.sh in the Mornye source tree.
 
 FFmpeg is free software; you can redistribute it and/or modify it under the
 terms of the GNU Lesser General Public License as published by the Free
@@ -26,9 +35,9 @@ A PARTICULAR PURPOSE. See the GNU Lesser General Public License below for
 more details.
 
 Source code offer: the complete corresponding source code of the FFmpeg
-version shipped with SpotiFLAC, together with the scripts and configuration used
+version shipped with Mornye, together with the scripts and configuration used
 to build it, is available from https://ffmpeg.org/download.html and from the
-SpotiFLAC project. On request, the SpotiFLAC maintainers will provide a copy of
+Mornye project. On request, the Mornye maintainers will provide a copy of
 that source code for at least three years after the release that included it,
 for no more than the cost of physically performing the distribution. Each
 desktop build also includes SOURCE.txt next to the FFmpeg programs, naming the

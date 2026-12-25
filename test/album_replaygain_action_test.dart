@@ -1,29 +1,31 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/screens/downloaded_album_screen.dart';
-import 'package:spotiflac/screens/local_album_screen.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/screens/downloaded_album_screen.dart';
+import 'package:mornye/screens/local_album_screen.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
+
+import 'support/selection_actions.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final downloaded in [false, true]) {
       for (final remove in [false, true]) {
         testWidgets(
-          'ReplayGain survives hiding the album selection (SpotiFLAC: $spotiflac, downloaded: $downloaded, remove: $remove)',
+          'ReplayGain survives hiding the album selection (Mornye: $mornye, downloaded: $downloaded, remove: $remove)',
           (tester) async {
             SharedPreferences.setMockInitialValues({});
             var attempts = 0;
@@ -57,8 +59,8 @@ void main() {
                   ).overrideWith((ref) async => [item]),
                 ],
                 child: MaterialApp(
-                  theme: spotiflac
-                      ? SpotiFLACTheme.build(Brightness.light)
+                  theme: mornye
+                      ? MornyeTheme.build(Brightness.light)
                       : AppTheme.light(),
                   localizationsDelegates:
                       AppLocalizations.localizationsDelegates,
@@ -95,13 +97,16 @@ void main() {
               tester.element(find.byType(SelectionBottomBar)),
             );
             Future<void> openConfirmation() async {
-              final action = find.text(
-                remove
-                    ? l10n.selectionRemoveReplayGainCount(1)
-                    : l10n.selectionReplayGainCount(1),
-              );
-              await tester.ensureVisible(action);
-              await tester.tap(action);
+              // The refreshed bar lists it under More, named as a song's
+              // own action; Mornye's panel shows the count.
+              final label = mornye
+                  ? remove
+                        ? l10n.selectionRemoveReplayGainCount(1)
+                        : l10n.selectionReplayGainCount(1)
+                  : remove
+                  ? l10n.trackRemoveReplayGain
+                  : l10n.trackReplayGain;
+              await tapSelectionAction(tester, label);
               await tester.pumpAndSettle();
               expect(find.byType(SelectionBottomBar), findsNothing);
               expect(find.byType(AppAlertDialog), findsOneWidget);

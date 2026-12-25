@@ -1,19 +1,24 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/queue_tab.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/queue_tab.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
 
 import 'support/fixed_settings.dart';
+import 'support/tooltip_finder.dart';
 
 class _History extends DownloadHistoryNotifier {
   @override
@@ -34,8 +39,94 @@ class _Queue extends DownloadQueueNotifier {
   Future<void> retryItem(String id) async => retried.add(id);
 }
 
+class _Settings extends FixedSettingsNotifier {
+  _Settings() : super(AppSettings(downloadDirectory: Directory.current.path));
+
+  final folders = <String>[];
+
+  @override
+  Future<void> useAppFolderStorage(String directory) async =>
+      folders.add(directory);
+}
+
+class _DirectoryPicker extends FilePickerPlatform {
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    String? initialDirectory,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => '/picked/music';
+}
+
 void main() {
-  for (final spotiflac in [false, true]) {
+  testWidgets('a computer picks the lost download folder again', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    final originalPicker = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _DirectoryPicker();
+    addTearDown(() => FilePickerPlatform.instance = originalPicker);
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final settings = _Settings();
+    final queue = _Queue(
+      DownloadItem(
+        id: 'failed-download',
+        track: const Track(
+          id: 'example:song',
+          name: 'Song',
+          artistName: 'Artist',
+          albumName: 'Album',
+          duration: 180,
+        ),
+        service: 'example',
+        status: DownloadStatus.failed,
+        createdAt: DateTime.utc(2026),
+        error: downloadFolderAccessLostErrorMessage,
+        errorType: DownloadErrorType.permission,
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(() => settings),
+          downloadHistoryProvider.overrideWith(_History.new),
+          downloadQueueProvider.overrideWith(() => queue),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: QueueTab(librarySection: 'downloads')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(QueueTab)).l10n;
+    await tester.tap(find.text('Song'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AppAlertDialog),
+        matching: find.text(l10n.downloadFolderReselect),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The folder to start from is looked up on the disk.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.folders, ['/picked/music']);
+    expect(queue.retried, ['failed-download']);
+  });
+
+  for (final mornye in [false, true]) {
     for (final failure in [
       (
         name: 'typed SAF grant failure',
@@ -80,7 +171,7 @@ void main() {
         reselect: false,
       ),
     ]) {
-      testWidgets('${failure.name} (SpotiFLAC: $spotiflac)', (tester) async {
+      testWidgets('${failure.name} (Mornye: $mornye)', (tester) async {
         tester.view.physicalSize = const Size(430, 1000);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
@@ -115,10 +206,10 @@ void main() {
             ],
             child: MaterialApp(
               locale: const Locale('es', 'ES'),
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.dark)
                   : AppTheme.dark(),
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              localizationsDelegates: appLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: const Scaffold(body: QueueTab(librarySection: 'downloads')),
             ),
@@ -166,7 +257,7 @@ void main() {
         expect(dialog, findsNothing);
         expect(queue.retried, failure.reselect ? isEmpty : [item.id]);
         if (failure.reselect) {
-          await tester.tap(find.byTooltip(l10n.downloadFolderReselect));
+          await tester.tap(findByTooltip(l10n.downloadFolderReselect));
           await tester.pumpAndSettle();
           expect(reselect, findsOneWidget);
           expect(queue.retried, isEmpty);

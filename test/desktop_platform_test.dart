@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/app.dart';
-import 'package:spotiflac/models/theme_settings.dart';
-import 'package:spotiflac/providers/theme_provider.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
+import 'package:mornye/app.dart';
+import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/theme/app_scroll_physics.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/desktop/computer_scrollbar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -34,9 +36,9 @@ void main() {
       }
     });
 
-    test('is SpotiFLAC on macOS and Material on Windows and Linux', () {
+    test('is Mornye on macOS and Material on Windows and Linux', () {
       simulateDesktop(TargetPlatform.macOS);
-      expect(themeStyleFromString(null), AppThemeStyle.spotiflac);
+      expect(themeStyleFromString(null), AppThemeStyle.mornye);
       simulateDesktop(TargetPlatform.windows);
       expect(themeStyleFromString(null), AppThemeStyle.material);
       simulateDesktop(TargetPlatform.linux);
@@ -47,7 +49,7 @@ void main() {
       simulateDesktop(TargetPlatform.macOS);
       SharedPreferences.setMockInitialValues({});
       var prefs = await SharedPreferences.getInstance();
-      expect(loadBootstrapThemeSettings(prefs).style, AppThemeStyle.spotiflac);
+      expect(loadBootstrapThemeSettings(prefs).style, AppThemeStyle.mornye);
 
       SharedPreferences.setMockInitialValues({kThemeStyleKey: 'material'});
       prefs = await SharedPreferences.getInstance();
@@ -83,6 +85,37 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
+    testWidgets('the Material style glides the Android way on Android only', (
+      tester,
+    ) async {
+      Future<ScrollPhysics> material(WidgetTester tester) async {
+        late ScrollPhysics physics;
+        final behavior = appScrollBehavior(
+          disableOverscrollEffects: false,
+          materialStyle: true,
+        );
+        await tester.pumpWidget(
+          Builder(
+            builder: (context) {
+              physics = behavior.getScrollPhysics(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        );
+        return physics;
+      }
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(await material(tester), isA<AndroidGlideScrollPhysics>());
+      // The Mornye style keeps the plain bounce there.
+      expect(await physicsFor(tester), isNot(isA<AndroidGlideScrollPhysics>()));
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final onIPhone = await material(tester);
+      expect(onIPhone, isA<BouncingScrollPhysics>());
+      expect(onIPhone, isNot(isA<AndroidGlideScrollPhysics>()));
+      debugDefaultTargetPlatformOverride = null;
+    });
+
     testWidgets('bounces on macOS', (tester) async {
       simulateDesktop(TargetPlatform.macOS);
       expect(await physicsFor(tester), isA<BouncingScrollPhysics>());
@@ -104,7 +137,8 @@ void main() {
             ),
           ),
         );
-        expect(find.byType(Scrollbar), findsOneWidget);
+        // The Material style's own thumb, which grows under the pointer.
+        expect(find.byType(ComputerScrollbar), findsOneWidget);
       }
       debugDefaultTargetPlatformOverride = null;
     });

@@ -1,15 +1,25 @@
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoButton;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/app_crash_report.dart';
-import 'package:spotiflac/providers/app_crash_provider.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/app_crash_report.dart';
+import 'package:mornye/providers/app_crash_provider.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/album_detail_header.dart'
+    show HeaderFilledButton;
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/error_card.dart' show StateBadge;
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/settings_group.dart'
+    show materialPhoneLayout, settingsGroupColor;
 
 /// Home notice for a crash saved by the previous session. Styled like
 /// `ErrorCard`; the full report opens in a sheet instead of expanding inline,
@@ -49,6 +59,10 @@ class _AppCrashBannerState extends ConsumerState<AppCrashBanner> {
         }
       });
     }
+    if (!widget.diagnostic && context.isMornye && isDesktopPlatform) {
+      return _buildDesktopNotice(context, crash);
+    }
+    if (materialPhoneLayout(context)) return _buildPhoneNotice(context, crash);
     final tokens = context.tokens;
     final colorScheme = Theme.of(context).colorScheme;
     final l10n = context.l10n;
@@ -60,7 +74,7 @@ class _AppCrashBannerState extends ConsumerState<AppCrashBanner> {
         elevation: 0,
         margin: EdgeInsets.zero,
         color: colorScheme.errorContainer,
-        spotiflacSurface: false,
+        mornyeSurface: false,
         shape: RoundedRectangleBorder(borderRadius: tokens.borderRadiusCard),
         child: Padding(
           padding: EdgeInsets.all(tokens.gapLg),
@@ -136,6 +150,188 @@ class _AppCrashBannerState extends ConsumerState<AppCrashBanner> {
     );
   }
 
+  /// A Material phone's notice: one boxed row like a section's failed state,
+  /// the report behind its two actions and Dismiss as a close button.
+  Widget _buildPhoneNotice(BuildContext context, AppCrashReport crash) {
+    final tokens = context.tokens;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final l10n = context.l10n;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        tokens.gapLg,
+        tokens.gapSm,
+        tokens.gapLg,
+        16,
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: settingsGroupColor(context),
+          borderRadius: BorderRadius.circular(tokens.radiusCard),
+        ),
+        child: Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(
+            tokens.gapLg,
+            tokens.gapLg,
+            widget.diagnostic ? tokens.gapLg : tokens.gapXs,
+            tokens.gapLg,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const StateBadge(
+                icon: Icons.error_outline,
+                failure: true,
+                size: StateBadge.inlineSize,
+              ),
+              SizedBox(width: tokens.gapLg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      crash.isAnr ? l10n.appAnrTitle : l10n.appCrashTitle,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      crash.isAnr ? l10n.appAnrMessage : l10n.appCrashMessage,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    SizedBox(height: tokens.gapMd),
+                    Wrap(
+                      spacing: tokens.gapSm,
+                      runSpacing: tokens.gapSm,
+                      children: [
+                        ExpressiveButton(
+                          tonal: true,
+                          icon: const Icon(Icons.copy, size: 18),
+                          onPressed: () => _copy(context, crash),
+                          child: Text(l10n.appCrashCopy),
+                        ),
+                        ExpressiveButton(
+                          text: true,
+                          style: ButtonStyle(
+                            foregroundColor: WidgetStatePropertyAll(
+                              colors.onSurfaceVariant,
+                            ),
+                          ),
+                          onPressed: () => _showReport(context, crash),
+                          child: Text(l10n.appCrashDetails),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if (!widget.diagnostic)
+                AppIconButton(
+                  tooltip: l10n.appCrashDismiss,
+                  icon: const AppIcon(Icons.close),
+                  onPressed: () => _dismiss(context, ref, crash),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The Mornye desktop notice: no red card, a red glyph beside the text on
+  /// the page, aligned with Home's headings, and compact buttons.
+  Widget _buildDesktopNotice(BuildContext context, AppCrashReport crash) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final type = Theme.of(context).textTheme;
+    final l10n = context.l10n;
+    final start = 24 + homeContentInset(context);
+    TextStyle? text(double size, Color color, [FontWeight? weight]) =>
+        type.bodyMedium?.copyWith(
+          fontSize: size,
+          height: (size + 3) / size,
+          letterSpacing: 0,
+          fontWeight: weight,
+          color: color,
+        );
+    Widget link(String label, VoidCallback onPressed) => CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 28),
+      onPressed: onPressed,
+      child: Text(label, style: text(13, colorScheme.primary)),
+    );
+    return Padding(
+      padding: EdgeInsetsDirectional.fromSTEB(start, 4, start, 20),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppIcon.adaptive(
+                Icons.error_outline,
+                size: 16,
+                color: colorScheme.error,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      crash.isAnr ? l10n.appAnrTitle : l10n.appCrashTitle,
+                      style: text(13, colorScheme.onSurface, FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      crash.isAnr ? l10n.appAnrMessage : l10n.appCrashMessage,
+                      style: text(12, colorScheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      crash.description.isEmpty
+                          ? crash.reason
+                          : crash.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: text(11, colorScheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        HeaderFilledButton(
+                          icon: Icons.copy,
+                          label: l10n.appCrashCopy,
+                          tonal: true,
+                          onPressed: () => _copy(context, crash),
+                        ),
+                        link(
+                          l10n.appCrashDetails,
+                          () => _showReport(context, crash),
+                        ),
+                        link(
+                          l10n.appCrashDismiss,
+                          () => _dismiss(context, ref, crash),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showReport(BuildContext context, AppCrashReport crash) {
     final tokens = context.tokens;
     final colorScheme = Theme.of(context).colorScheme;
@@ -173,8 +369,9 @@ class _AppCrashBannerState extends ConsumerState<AppCrashBanner> {
       await ref.read(appCrashProvider.notifier).dismiss(crash.id);
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.appCrashDismissFailed)),
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.appCrashDismissFailed),
         );
       }
     }
@@ -185,15 +382,11 @@ class _AppCrashBannerState extends ConsumerState<AppCrashBanner> {
     try {
       await Clipboard.setData(ClipboardData(text: crash.report));
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l10n.logCopied)));
+        showAppSnackBar(context, content: Text(l10n.logCopied));
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l10n.appCrashCopyFailed)));
+        showAppSnackBar(context, content: Text(l10n.appCrashCopyFailed));
       }
     }
   }

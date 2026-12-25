@@ -1,24 +1,29 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/explore_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/widgets/explore_featured_section.dart';
-import 'package:spotiflac/widgets/audio_quality_badges.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/explore_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/widgets/explore_featured_section.dart';
+import 'package:mornye/widgets/audio_quality_badges.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+
+import 'support/preference_blob_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('home feed cache ownership', () {
-    const channel = MethodChannel('com.spotiflac.app/backend');
+    late PreferenceBlobFixture blobs;
+    setUp(() async => blobs = await PreferenceBlobFixture.create());
+    tearDown(() => blobs.close());
+    const channel = MethodChannel('com.zarz.mornye/backend');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     tearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -203,7 +208,7 @@ void main() {
                     items: items,
                     isFeatured: true,
                   ),
-                  onItemTap: (item, _) => opened = item,
+                  onItemTap: (item, _, {previewCacheWidth}) => opened = item,
                 ),
               ),
             ),

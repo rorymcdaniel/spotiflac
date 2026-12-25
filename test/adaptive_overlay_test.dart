@@ -1,24 +1,27 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/settings/download_settings_page.dart';
-import 'package:spotiflac/services/app_remote_config_service.dart';
-import 'package:spotiflac/services/update_checker.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/theme/material_symbols.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/app_announcement_dialog.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/app_choice_chip.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/spotiflac_chrome.dart';
-import 'package:spotiflac/widgets/update_dialog.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/settings/download_settings_page.dart';
+import 'package:mornye/services/app_remote_config_service.dart';
+import 'package:mornye/services/update_checker.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/material_symbols.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_announcement_dialog.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_choice_chip.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/update_dialog.dart';
+
+import 'support/tooltip_finder.dart';
 
 Widget _app(ThemeData theme, Widget home) => ProviderScope(
   child: MaterialApp(
@@ -35,12 +38,12 @@ class _ChoiceSettings extends SettingsNotifier {
 }
 
 void main() {
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final brightness in Brightness.values) {
-      final theme = spotiflac
-          ? SpotiFLACTheme.build(brightness)
+      final theme = mornye
+          ? MornyeTheme.build(brightness)
           : ThemeData(brightness: brightness);
-      final variant = 'SpotiFLAC: $spotiflac, $brightness';
+      final variant = 'Mornye: $mornye, $brightness';
 
       testWidgets('choice rows preserve adaptive appearance ($variant)', (
         tester,
@@ -97,8 +100,19 @@ void main() {
             final choiceIcons = tester
                 .widgetList<Icon>(icons('Choice'))
                 .toList();
-            expect(choiceIcons.length, selected ? 2 : 1);
-            for (var i = 0; i < choiceIcons.length; i++) {
+            // Material keeps the check's place in every choice row, hidden
+            // where it is not chosen, so a pick can ease it across.
+            expect(choiceIcons.length, selected || !mornye ? 2 : 1);
+            if (!mornye && !selected) {
+              final mark = tester.widget<AnimatedOpacity>(
+                find.descendant(
+                  of: row('Choice'),
+                  matching: find.byType(AnimatedOpacity),
+                ),
+              );
+              expect(mark.opacity, 0);
+            }
+            for (var i = 0; i < legacyIcons.length; i++) {
               expect(choiceIcons[i].icon, legacyIcons[i].icon);
               expect(choiceIcons[i].color, legacyIcons[i].color);
               expect(
@@ -110,7 +124,7 @@ void main() {
               tester.getSemantics(find.text('Choice $selected')),
               isSemantics(isSelected: selected, hasTapAction: true),
             );
-            if (spotiflac) {
+            if (mornye) {
               expect(
                 tester.getSemantics(find.text('Choice $selected')),
                 isSemantics(isInMutuallyExclusiveGroup: true),
@@ -136,36 +150,51 @@ void main() {
           final pageTheme = theme.copyWith(
             colorScheme: theme.colorScheme.copyWith(primary: Colors.green),
           );
-          await tester.pumpWidget(
-            ProviderScope(
-              overrides: [settingsProvider.overrideWith(_ChoiceSettings.new)],
-              child: _app(
-                theme,
-                Theme(
-                  data: pageTheme,
-                  child: const SpotiFLACSettingsTheme(
-                    child: DownloadSettingsPage(),
+          // A Material phone splits the page: Converting holds the output
+          // choices and Network the concurrent downloads.
+          final phone = !mornye;
+          Future<void> pumpPage(DownloadSettingsSection? section) async {
+            await tester.pumpWidget(
+              ProviderScope(
+                overrides: [settingsProvider.overrideWith(_ChoiceSettings.new)],
+                child: _app(
+                  theme,
+                  Theme(
+                    data: pageTheme,
+                    child: MornyeSettingsTheme(
+                      child: DownloadSettingsPage(section: section),
+                    ),
                   ),
                 ),
               ),
-            ),
-          );
-          await tester.pumpAndSettle();
+            );
+            await tester.pumpAndSettle();
+          }
+
+          await pumpPage(phone ? DownloadSettingsSection.converting : null);
           final container = ProviderScope.containerOf(
             tester.element(find.byType(DownloadSettingsPage)),
           );
-          final check = spotiflac
-              ? spotiflacIconFor(Icons.check)
+          final check = mornye
+              ? mornyeIconFor(Icons.check)
               : materialSymbolFor(Icons.check)!.icon;
           for (final (picker, initial, next) in [
             ('Output format', 'MP3', 'Opus'),
-            ('Output quality', '320 kbps', '192 kbps'),
+            ('Output quality', '320 kbps', '160 kbps'),
+            ('Output format', 'Opus', 'FLAC'),
+            // ALAC keeps the lossless limits and Smart Dither below.
+            ('Output format', 'FLAC', 'M4A (ALAC)'),
+            ('Maximum bit depth', '16-bit', '24-bit'),
+            ('Maximum sample rate', '48 kHz', '96 kHz'),
             (
               'Concurrent downloads',
               '1 track at a time',
               'Up to 3 tracks at once',
             ),
           ]) {
+            if (phone && picker == 'Concurrent downloads') {
+              await pumpPage(DownloadSettingsSection.network);
+            }
             Future<void> open() async {
               await tester.ensureVisible(find.text(picker));
               await tester.pumpAndSettle();
@@ -186,22 +215,47 @@ void main() {
               tester.getSemantics(option(next)),
               isSemantics(isSelected: false, hasTapAction: true),
             );
+            // A phone keeps the check's place in every row, shown only in
+            // the chosen one, so a pick can ease it across.
             final checkmark = find.descendant(
-              of: find.byType(AppBottomSheet),
+              of: phone
+                  ? find.ancestor(
+                      of: option(initial),
+                      matching: find.byType(ListTile),
+                    )
+                  : find.byType(AppBottomSheet),
               matching: find.byIcon(check),
             );
             expect(checkmark, findsOneWidget);
+            if (phone) {
+              final shown = tester
+                  .widgetList<AnimatedOpacity>(
+                    find.descendant(
+                      of: find.byType(AppBottomSheet),
+                      matching: find.byType(AnimatedOpacity),
+                    ),
+                  )
+                  .where((mark) => mark.opacity > 0);
+              expect(shown, hasLength(1));
+            }
             expect(tester.widget<Icon>(checkmark).color, Colors.green);
-            expect(tester.getSize(checkmark), Size.square(spotiflac ? 20 : 24));
+            expect(tester.getSize(checkmark), Size.square(mornye ? 20 : 24));
             await tester.tap(option(next));
             await tester.pumpAndSettle();
             expect(find.byType(AppBottomSheet), findsNothing);
             final settings = container.read(settingsProvider);
             switch (picker) {
               case 'Output format':
-                expect(settings.autoConvertFormat, 'opus');
+                expect(
+                  autoConvertFormatLabel(settings.autoConvertFormat),
+                  next,
+                );
               case 'Output quality':
-                expect(settings.autoConvertBitrate, '192k');
+                expect(settings.autoConvertBitrate, '160k');
+              case 'Maximum bit depth':
+                expect(settings.autoConvertMaxBitDepth, 24);
+              case 'Maximum sample rate':
+                expect(settings.autoConvertMaxSampleRate, 96000);
               case 'Concurrent downloads':
                 expect(settings.concurrentDownloads, 3);
             }
@@ -215,6 +269,55 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.byType(AppBottomSheet), findsNothing);
           }
+          if (phone) await pumpPage(DownloadSettingsSection.converting);
+          expect(
+            container.read(settingsProvider).autoConvertSmartDither,
+            isTrue,
+          );
+          // The M3E button group builds each label twice.
+          Future<void> tapSmartType(String label) async {
+            final finder = find.text(label).first;
+            await tester.ensureVisible(finder);
+            await tester.pumpAndSettle();
+            await tester.tap(finder, warnIfMissed: false);
+            await tester.pumpAndSettle();
+          }
+
+          expect(find.text('Smart Dither type'), findsOneWidget);
+          expect(
+            container.read(settingsProvider).autoConvertSmartDitherHighPass,
+            isFalse,
+          );
+          await tapSmartType('TPDF HP');
+          expect(
+            container.read(settingsProvider).autoConvertSmartDitherHighPass,
+            isTrue,
+          );
+          await tapSmartType('TPDF');
+          expect(
+            container.read(settingsProvider).autoConvertSmartDitherHighPass,
+            isFalse,
+          );
+          final smartDither = find.text('Smart Dither');
+          await tester.ensureVisible(smartDither);
+          await tester.pumpAndSettle();
+          await tester.tap(smartDither);
+          await tester.pumpAndSettle();
+          expect(
+            container.read(settingsProvider).autoConvertSmartDither,
+            isFalse,
+          );
+          // Without Smart Dither the type choice is disabled, or on a phone
+          // folded away.
+          if (phone) {
+            expect(find.text('Smart Dither type'), findsNothing);
+          } else {
+            await tapSmartType('TPDF HP');
+          }
+          expect(
+            container.read(settingsProvider).autoConvertSmartDitherHighPass,
+            isFalse,
+          );
           expect(tester.takeException(), isNull);
         } finally {
           semantics.dispose();
@@ -440,10 +543,10 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
         expect(
-          find.byType(SpotiFLACGlassPanel),
-          spotiflac ? findsOneWidget : findsNothing,
+          find.byType(MornyeGlassPanel),
+          mornye ? findsOneWidget : findsNothing,
         );
-        expect(find.byType(M3EChip), spotiflac ? findsNothing : findsOneWidget);
+        expect(find.byType(M3EChip), mornye ? findsNothing : findsOneWidget);
         await tester.tap(find.text('Unavailable'));
         expect(disabledTaps, 0);
         await tester.tap(find.text('Downloaded tracks'));
@@ -500,8 +603,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(nestedNavigator.currentState!.canPop(), isTrue);
         expect(
-          find.byType(SpotiFLACGlassPanel),
-          spotiflac ? findsOneWidget : findsNothing,
+          find.byType(MornyeGlassPanel),
+          mornye ? findsOneWidget : findsNothing,
         );
         expect(
           Theme.of(tester.element(find.text('Import playlist'))).brightness,
@@ -535,7 +638,6 @@ void main() {
                       version: '9.0.0',
                       changelog: 'Playback and library improvements.\n' * 8,
                       downloadUrl: 'https://example.com/release',
-                      publishedAt: DateTime(2026),
                       releasesBehind: 3,
                     ),
                     onDisableUpdates: () =>
@@ -558,46 +660,45 @@ void main() {
       });
     }
 
-    testWidgets(
-      'announcement keeps explicit dismissal (SpotiFLAC: $spotiflac)',
-      (tester) async {
-        var dismissals = 0;
-        await tester.pumpWidget(
-          _app(
-            spotiflac ? SpotiFLACTheme.build(Brightness.dark) : ThemeData(),
-            Builder(
-              builder: (context) => Scaffold(
-                body: TextButton(
-                  child: const Text('Open notice'),
-                  onPressed: () => showAppAnnouncementDialog(
-                    context,
-                    announcement: const RemoteAnnouncement(
-                      id: 'notice',
-                      enabled: true,
-                      title: 'Service notice',
-                      message: 'An announcement without an external action.',
-                      dismissible: false,
-                    ),
-                    onDismiss: () => dismissals++,
+    testWidgets('announcement keeps explicit dismissal (Mornye: $mornye)', (
+      tester,
+    ) async {
+      var dismissals = 0;
+      await tester.pumpWidget(
+        _app(
+          mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
+          Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                child: const Text('Open notice'),
+                onPressed: () => showAppAnnouncementDialog(
+                  context,
+                  announcement: const RemoteAnnouncement(
+                    id: 'notice',
+                    enabled: true,
+                    title: 'Service notice',
+                    message: 'An announcement without an external action.',
+                    dismissible: false,
                   ),
+                  onDismiss: () => dismissals++,
                 ),
               ),
             ),
           ),
-        );
-        await tester.tap(find.text('Open notice'));
-        await tester.pumpAndSettle();
-        await tester.tapAt(const Offset(5, 5));
-        await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
-        expect(find.text('Service notice'), findsOneWidget);
-        expect(dismissals, 0);
-        await tester.tap(find.byTooltip('Close'));
-        await tester.pumpAndSettle();
-        expect(find.text('Service notice'), findsNothing);
-        expect(dismissals, 1);
-        expect(tester.takeException(), isNull);
-      },
-    );
+        ),
+      );
+      await tester.tap(find.text('Open notice'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Service notice'), findsOneWidget);
+      expect(dismissals, 0);
+      await tester.tap(findByTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Service notice'), findsNothing);
+      expect(dismissals, 1);
+      expect(tester.takeException(), isNull);
+    });
   }
 }

@@ -1,12 +1,12 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 Color extensionHealthColor(BuildContext context, String status) {
   final colorScheme = Theme.of(context).colorScheme;
   switch (status) {
     case 'online':
-      return context.isSpotiFLAC
+      return context.isMornye
           ? CupertinoColors.systemGreen.resolveFrom(context)
           : colorScheme.primary;
     case 'degraded':
@@ -19,7 +19,7 @@ Color extensionHealthColor(BuildContext context, String status) {
 }
 
 IconData extensionHealthIcon(BuildContext context, String status) {
-  if (context.isSpotiFLAC) {
+  if (context.isMornye) {
     return switch (status) {
       'online' => CupertinoIcons.check_mark_circled_solid,
       'degraded' => CupertinoIcons.exclamationmark_triangle,

@@ -1,13 +1,23 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/material_symbols.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/material_symbols.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
 
-/// [widget] as an [AppIcon] when it is a plain [Icon], so shared components
-/// can adopt Material Symbols without changing every caller.
+/// [widget] as an adaptive [AppIcon] when it is a plain [Icon], so shared
+/// components draw Material Symbols in Material and Cupertino glyphs in Mornye.
 Widget symbolIconWidget(Widget widget) {
+  // A swapping glyph keeps the symbol its glyph alone would get.
+  if (widget is GlyphSwap && widget.child is Icon) {
+    return GlyphSwap(
+      key: widget.key,
+      value: widget.value,
+      kind: widget.kind,
+      child: symbolIconWidget(widget.child),
+    );
+  }
   if (widget case Icon(:final icon?)) {
-    return AppIcon(
+    return AppIcon.adaptive(
       icon,
       key: widget.key,
       size: widget.size,
@@ -23,7 +33,7 @@ Widget symbolIconWidget(Widget widget) {
 
 /// [Icon] that draws the Material theme with rounded Material Symbols.
 ///
-/// SpotiFLAC keeps [icon] unchanged, or its Cupertino counterpart with
+/// Mornye keeps [icon] unchanged, or its Cupertino counterpart with
 /// [AppIcon.adaptive]. Icons without a symbol fall back to [icon].
 class AppIcon extends StatelessWidget {
   const AppIcon(
@@ -37,7 +47,7 @@ class AppIcon extends StatelessWidget {
     this.textDirection,
   }) : _adaptive = false;
 
-  /// Uses [spotiflacIconFor] when the SpotiFLAC theme is on.
+  /// Uses [mornyeIconFor] when the Mornye theme is on.
   const AppIcon.adaptive(
     this.icon, {
     super.key,
@@ -63,9 +73,9 @@ class AppIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final icon = this.icon;
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       return Icon(
-        _adaptive && icon != null ? spotiflacIconFor(icon) : icon,
+        _adaptive && icon != null ? mornyeIconFor(icon) : icon,
         size: size,
         color: color,
         semanticLabel: semanticLabel,

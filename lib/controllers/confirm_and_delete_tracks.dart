@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/services/batch_work.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
 
 String trackDeletionResultMessage(
   AppLocalizations l10n, {
@@ -25,58 +26,56 @@ Future<int?> confirmAndDeleteTracks({
   required Future<bool> Function(String id) deleteItem,
   Future<void> Function(List<String> ids)? persistDeletedItems,
   required VoidCallback onExitSelectionMode,
+  String? message,
 }) async {
-  final confirmed = await showAppDialog<bool>(
-    context: context,
-    builder: (ctx) => AppAlertDialog(
-      title: Text(context.l10n.downloadedAlbumDeleteSelected),
-      content: Text(context.l10n.downloadedAlbumDeleteMessage(ids.length)),
-      actions: [
-        AppDialogAction(
-          isDefault: true,
-          onPressed: () => Navigator.pop(ctx, false),
-          child: Text(context.l10n.dialogCancel),
-        ),
-        AppDialogAction(
-          filled: true,
-          isDestructive: true,
-          onPressed: () => Navigator.pop(ctx, true),
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(context).colorScheme.error,
-          ),
-          child: Text(context.l10n.dialogDelete),
-        ),
-      ],
+  final confirmed = await showAppConfirmDialog(
+    context,
+    title: context.l10n.downloadedAlbumDeleteSelected,
+    message: message ?? context.l10n.downloadedAlbumDeleteMessage(ids.length),
+    confirmLabel: context.l10n.dialogDelete,
+    destructive: true,
+    cancelIsDefault: true,
+    confirmStyle: FilledButton.styleFrom(
+      backgroundColor: Theme.of(context).colorScheme.error,
     ),
   );
 
-  if (confirmed != true || !context.mounted) return null;
+  if (!confirmed || !context.mounted) return null;
 
   final deletedIds = <String>[];
-  try {
-    for (final id in ids) {
-      if (await deleteItem(id)) deletedIds.add(id);
+  // Songs left alone after Cancel did not fail.
+  var tried = 0;
+  final l10n = context.l10n;
+  final work = BatchWork(
+    title: l10n.linkFileDeleting,
+    total: ids.length,
+    l10n: l10n,
+  );
+  final result = await work.run(() async {
+    try {
+      for (final (index, id) in ids.indexed) {
+        if (work.cancelled) break;
+        work.update(current: index + 1);
+        tried++;
+        if (await deleteItem(id)) deletedIds.add(id);
+      }
+    } finally {
+      if (deletedIds.isNotEmpty && persistDeletedItems != null) {
+        await persistDeletedItems(deletedIds);
+      }
     }
-  } finally {
-    if (deletedIds.isNotEmpty && persistDeletedItems != null) {
-      await persistDeletedItems(deletedIds);
-    }
-  }
+    work.failed = deletedIds.isEmpty;
+    return work.summary = trackDeletionResultMessage(
+      l10n,
+      deleted: deletedIds.length,
+      requested: tried,
+    );
+  });
   final deletedCount = deletedIds.length;
 
   if (context.mounted) {
     onExitSelectionMode();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          trackDeletionResultMessage(
-            context.l10n,
-            deleted: deletedCount,
-            requested: ids.length,
-          ),
-        ),
-      ),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
   }
 
   return deletedCount;

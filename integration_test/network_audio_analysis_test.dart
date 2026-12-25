@@ -5,15 +5,15 @@ import 'dart:typed_data';
 
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/services/hires_check_service.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/widgets/audio_analysis_widget.dart';
-import 'package:spotiflac/widgets/hires_check_card.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/services/hires_check_service.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/widgets/audio_analysis_widget.dart';
+import 'package:mornye/widgets/hires_check_card.dart';
 
 Uint8List _hiResWav() {
   const sampleRate = 96000;

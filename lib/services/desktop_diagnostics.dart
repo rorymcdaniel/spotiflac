@@ -1,14 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, FrameTiming;
 
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/logger.dart';
 
 /// Desktop crash and log handling (desktop design 6.6), without telemetry:
 /// rotating log files in `<app support>/logs`, a "session running" marker
@@ -41,20 +41,28 @@ class DesktopDiagnostics {
   }
 
   static DesktopDiagnostics? _instance;
+  static Future<DesktopDiagnostics?>? _initializing;
 
   /// The running app's diagnostics; null on mobile and before [initialize].
   static DesktopDiagnostics? get instance => _instance;
 
-  @visibleForTesting
-  static set debugInstance(DesktopDiagnostics? value) => _instance = value;
+  /// Completes when [initialize] has finished: null on mobile or when it
+  /// failed.
+  static Future<DesktopDiagnostics?> get ready =>
+      _initializing ?? Future<DesktopDiagnostics?>.value(_instance);
 
-  static const logFileName = 'spotiflac.log';
+  static const logFileName = 'mornye.log';
   static const panicLogFileName = 'rust-panic.log';
   static const _markerFileName = 'session.running';
   static const _reportFileName = 'crash-report.json';
   static const _runtimeErrorFileName = 'last-runtime-error.json';
   static const _recentLogLines = 80;
+
+  /// How soon after a runtime error the session must have ended for the
+  /// error to explain an unclean exit.
+  static const runtimeErrorExitWindow = Duration(seconds: 10);
   static const _panicTailBytes = 16 * 1024;
+  static final _frameLog = AppLogger('DesktopFrames');
 
   final Directory directory;
   final int maxLogBytes;
@@ -64,6 +72,7 @@ class DesktopDiagnostics {
   RandomAccessFile? _log;
   int _logBytes = 0;
   DateTime? _sessionStart;
+  String? _pendingReportId;
   AppLifecycleListener? _lifecycle;
   Timer? _markerRestore;
 
@@ -76,15 +85,22 @@ class DesktopDiagnostics {
   /// Desktop startup: detects an unclean previous exit, starts this
   /// session, mirrors buffered log entries into the log file, and clears the
   /// marker when the app is asked to quit.
-  static Future<DesktopDiagnostics?> initialize() async {
-    if (!isDesktopPlatform) return null;
-    if (_instance != null) return _instance;
+  static Future<DesktopDiagnostics?> initialize() {
+    if (!isDesktopPlatform) return Future<DesktopDiagnostics?>.value(null);
+    if (_instance != null) return Future<DesktopDiagnostics?>.value(_instance);
+    return _initializing ??= _initializeImpl();
+  }
+
+  static Future<DesktopDiagnostics?> _initializeImpl() async {
     try {
       final support = await getApplicationSupportDirectory();
       final diagnostics = DesktopDiagnostics(
         directory: Directory(p.join(support.path, 'logs')),
       );
-      diagnostics.beginSession(device: _deviceDescription());
+      await diagnostics._beginSessionAsync(device: _deviceDescription());
+      for (final early in LogBuffer().entries) {
+        diagnostics.writeEntry(early);
+      }
       LogBuffer.fileSink = diagnostics.writeEntry;
       // `kill`, logout and system shutdown ask the app to quit with SIGTERM;
       // that is a clean quit, not a crash.
@@ -105,6 +121,7 @@ class DesktopDiagnostics {
           return AppExitResponse.exit;
         },
       );
+      WidgetsBinding.instance.addTimingsCallback(_recordFrameTimings);
       return _instance = diagnostics;
     } catch (error) {
       debugPrint('Desktop diagnostics unavailable: $error');
@@ -115,20 +132,67 @@ class DesktopDiagnostics {
   static String _deviceDescription() =>
       '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
 
+  static void _recordFrameTimings(List<FrameTiming> timings) {
+    if (!LogBuffer.loggingEnabled ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final message = slowFrameSummary(timings);
+    if (message != null) _frameLog.w(message);
+  }
+
+  /// At most one line per batch. Idle time between frames is irrelevant.
+  @visibleForTesting
+  static String? slowFrameSummary(List<FrameTiming> timings) {
+    FrameTiming? worst;
+    for (final frame in timings) {
+      final span = frame.totalSpan;
+      if (span >= const Duration(seconds: 1) &&
+          (worst == null || span > worst.totalSpan)) {
+        worst = frame;
+      }
+    }
+    if (worst == null) return null;
+    return 'Slow frame ${worst.totalSpan.inMilliseconds} ms '
+        '(vsync delay ${worst.vsyncOverhead.inMilliseconds} ms, '
+        'build ${worst.buildDuration.inMilliseconds} ms, '
+        'raster ${worst.rasterDuration.inMilliseconds} ms)';
+  }
+
+  /// [beginSession] for [initialize]: the OS crash report folder, which can
+  /// be large, is read with async I/O instead of blocking the UI isolate.
+  Future<void> _beginSessionAsync({required String device}) async {
+    await directory.create(recursive: true);
+    final previous = _readJson(_marker);
+    final osCrash = previous != null && previous['pid'] != _pid
+        ? await _osCrashReportSinceAsync(_startedAt(previous))
+        : null;
+    _beginSession(device, previous, (_) => osCrash);
+  }
+
   /// Turns a leftover marker from another process into a crash report when
   /// that session left evidence of a crash, then writes this session's
   /// marker. A marker alone means a force quit or power loss, which is only
   /// logged. A marker from this process (a debug hot restart) is not a crash.
   void beginSession({required String device}) {
     directory.createSync(recursive: true);
+    _beginSession(device, _readJson(_marker), _osCrashReportSince);
+  }
+
+  void _beginSession(
+    String device,
+    Map<String, dynamic>? previous,
+    File? Function(int startedAt) osCrashSince,
+  ) {
     final start = _now();
     _sessionStart = start;
-    final previous = _readJson(_marker);
+    _pendingReportId = null;
     var endedWithoutCrash = false;
     if (previous != null && previous['pid'] != _pid) {
-      final report = _buildReport(previous, device);
+      final report = _buildReport(previous, device, osCrashSince);
       if (report != null) {
         _writeJson(_report, report);
+        _pendingReportId = report['id'] as String;
       } else {
         endedWithoutCrash = true;
       }
@@ -173,14 +237,18 @@ class DesktopDiagnostics {
     });
   }
 
+  static int _startedAt(Map<String, dynamic> marker) =>
+      (marker['started_at'] as num?)?.toInt() ?? 0;
+
   /// The report for a session that ended without quitting, or null when it
   /// left no evidence of a crash (no Rust panic, no fatal Dart error, no OS
   /// crash report), which means a force quit or power loss.
   Map<String, Object?>? _buildReport(
     Map<String, dynamic> previous,
     String device,
+    File? Function(int startedAt) osCrashSince,
   ) {
-    final startedAt = (previous['started_at'] as num?)?.toInt() ?? 0;
+    final startedAt = _startedAt(previous);
     bool fromSession(DateTime? time) =>
         time != null && time.millisecondsSinceEpoch >= startedAt;
     final panic = fromSession(_modified(_panicLog))
@@ -188,8 +256,17 @@ class DesktopDiagnostics {
         : '';
     var runtime = _readJson(_runtimeError);
     final runtimeAt = (runtime?['timestamp'] as num?)?.toInt();
-    if (runtimeAt == null || runtimeAt < startedAt) runtime = null;
-    final osCrash = _osCrashReportSince(startedAt);
+    final lastLogAt = _modified(logFile)?.millisecondsSinceEpoch;
+    if (runtimeAt == null ||
+        runtimeAt < startedAt ||
+        // The app survives many runtime errors. A session that kept
+        // logging long after its last one ended another way, such as a
+        // force quit, so that error is not blamed for the exit.
+        (lastLogAt != null &&
+            lastLogAt - runtimeAt > runtimeErrorExitWindow.inMilliseconds)) {
+      runtime = null;
+    }
+    final osCrash = osCrashSince(startedAt);
     if (panic.isEmpty && runtime == null && osCrash == null) return null;
 
     final lastActivity = [
@@ -239,8 +316,14 @@ class DesktopDiagnostics {
   }
 
   Map<String, dynamic>? pendingCrash() {
+    // A report saved for the diagnostics page can be many launches old.
+    if (_pendingReportId == null) return null;
     final report = _readJson(_report);
-    if (report == null || report['shown'] == true) return null;
+    if (report == null ||
+        report['id'] != _pendingReportId ||
+        report['shown'] == true) {
+      return null;
+    }
     return report;
   }
 
@@ -262,24 +345,29 @@ class DesktopDiagnostics {
     required String error,
     required String stack,
     required String logs,
+    bool handled = false,
   }) {
-    _writeJson(_runtimeError, {
-      'error': error,
-      'stack': stack,
-      'logs': logs,
-      'timestamp': _now().millisecondsSinceEpoch,
-    });
-    _writeLine('${_now().toIso8601String()} [FATAL] [Runtime] $error\n$stack');
+    // Retain caught framework errors in the log without flushing a crash
+    // record on the UI thread or overwriting an earlier fatal error.
+    if (!handled) {
+      _writeJson(_runtimeError, {
+        'error': error,
+        'stack': stack,
+        'logs': logs,
+        'timestamp': _now().millisecondsSinceEpoch,
+      });
+    }
+    final level = handled ? 'ERROR' : 'FATAL';
+    _writeLine('${_now().toIso8601String()} [$level] [Runtime] $error\n$stack');
   }
 
   /// [LogBuffer.fileSink]: entries are already redacted and filtered by the
   /// user's logging preference.
   void writeEntry(LogEntry entry) {
     final native = entry.isFromNative ? ' [Native]' : '';
-    final error = entry.error == null ? '' : ' | ${entry.error}';
     _writeLine(
       '${entry.timestamp.toIso8601String()} [${entry.level}]$native '
-      '[${entry.tag}] ${entry.message}$error',
+      '[${entry.tag}] ${entry.reportText}',
     );
   }
 
@@ -308,14 +396,12 @@ class DesktopDiagnostics {
     }
   }
 
-  /// `spotiflac.log` becomes `spotiflac.1.log`; the oldest file is removed.
+  /// `mornye.log` becomes `mornye.1.log`; the oldest file is removed.
   void _rotate() {
     _log?.closeSync();
     _log = null;
-    String rotated(int index) => p.join(
-      directory.path,
-      index == 0 ? logFileName : 'spotiflac.$index.log',
-    );
+    String rotated(int index) =>
+        p.join(directory.path, index == 0 ? logFileName : 'mornye.$index.log');
     final oldest = File(rotated(keptLogFiles - 1));
     if (oldest.existsSync()) oldest.deleteSync();
     for (var index = keptLogFiles - 2; index >= 0; index--) {
@@ -331,6 +417,39 @@ class DesktopDiagnostics {
     _lifecycle?.dispose();
     await _log?.close();
     _log = null;
+  }
+
+  /// Async variant used during desktop startup so enumerating
+  /// `~/Library/Logs/DiagnosticReports` does not block the UI isolate.
+  Future<File?> _osCrashReportSinceAsync(int startedAt) async {
+    final folder = osCrashReportDirectory;
+    if (folder == null) return null;
+    final executable = p.basenameWithoutExtension(Platform.resolvedExecutable);
+    File? newest;
+    DateTime? newestTime;
+    try {
+      if (!await folder.exists()) return null;
+      await for (final entity in folder.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        final isReport = name.endsWith('.ips') || name.endsWith('.crash');
+        if (!isReport || !name.startsWith('$executable-')) continue;
+        DateTime modified;
+        try {
+          modified = await entity.lastModified();
+        } on FileSystemException {
+          continue;
+        }
+        if (modified.millisecondsSinceEpoch < startedAt) continue;
+        if (newestTime == null || modified.isAfter(newestTime)) {
+          newest = entity;
+          newestTime = modified;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    }
+    return newest;
   }
 
   /// The newest OS crash report for this app written since [startedAt].

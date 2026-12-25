@@ -6,8 +6,8 @@
 
 use crate::kind;
 use crate::runtime::{self, Runtime};
+use mornye_mobile::DownloadProgressSubscription;
 use serde_json::Value;
-use spotiflac_mobile::DownloadProgressSubscription;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -94,19 +94,19 @@ impl Events {
     }
 }
 
-/// `spotiflac_subscribe`. Idempotent; unknown kinds are ignored.
+/// `mornye_subscribe`. Idempotent; unknown kinds are ignored.
 pub(crate) fn subscribe(runtime: &'static Runtime, event: i32) {
     match event {
         kind::DOWNLOAD_PROGRESS => {
             if let Some(generation) = runtime.events.download.start() {
-                spawn("spotiflac-download-progress", move || {
+                spawn("mornye-download-progress", move || {
                     download_loop(runtime, generation)
                 });
             }
         }
         kind::LIBRARY_SCAN_PROGRESS => {
             if let Some(generation) = runtime.events.scan.start() {
-                spawn("spotiflac-scan-progress", move || {
+                spawn("mornye-scan-progress", move || {
                     scan_loop(runtime, generation)
                 });
             }
@@ -116,7 +116,7 @@ pub(crate) fn subscribe(runtime: &'static Runtime, event: i32) {
     }
 }
 
-/// `spotiflac_unsubscribe`. Idempotent; unknown kinds are ignored.
+/// `mornye_unsubscribe`. Idempotent; unknown kinds are ignored.
 pub(crate) fn unsubscribe(runtime: &Runtime, event: i32) {
     match event {
         kind::DOWNLOAD_PROGRESS => runtime.events.download.stop(),

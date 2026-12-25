@@ -7,12 +7,12 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/repo_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/extension_storage_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/repo_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/extension_storage_service.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 class _DelayedSettingsNotifier extends SettingsNotifier {
   final _ready = Completer<void>();
@@ -57,6 +57,15 @@ class _FailingSettingsSyncNotifier extends SettingsNotifier {
   }
 }
 
+class _PriorityExtensionNotifier extends ExtensionNotifier {
+  Future<void> loadInitialPriority() async {
+    await refreshExtensions();
+    await loadProviderPriority();
+    await loadMetadataProviderPriority();
+    state = state.copyWith(isInitialized: true);
+  }
+}
+
 class _DelayedExtensionNotifier extends ExtensionNotifier {
   final _started = Completer<void>();
   final _ready = Completer<void>();
@@ -89,7 +98,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   const secure = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
-  const backend = MethodChannel('com.spotiflac.app/backend');
+  const backend = MethodChannel('com.zarz.mornye/backend');
   late Directory root;
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -357,39 +366,46 @@ void main() {
           case 'initExtensionRepo':
             expect(container.read(extensionProvider).isInitialized, isTrue);
             return null;
-          case 'setRepoRegistryUrl':
+          case 'resolveRepoRegistryUrl':
             expect(container.read(repoProvider).isInitialized, isTrue);
-            return null;
-          case 'getRepoRegistryUrl':
             return url;
-          case 'getRepoExtensions':
-            return <Map<String, dynamic>>[];
+          case 'setRepoRegistryUrls':
+            return null;
+          case 'getRepoCatalog':
+            return {
+              'sources': [
+                {'registry_url': url, 'name': 'example', 'error': ''},
+              ],
+              'extensions': <Map<String, dynamic>>[],
+            };
           default:
             throw StateError('Unexpected backend call: ${call.method}');
         }
       });
       final repository = container.read(repoProvider.notifier);
       await repository.initialize('/cache/store');
-      await repository.setRegistryUrl(url);
+      final failed = await repository.addRegistryUrl(url);
+      expect(failed.status, RepoAddStatus.failed);
+      expect(failed.error, contains('Native initialization failed'));
       expect(
         container.read(repoProvider).error,
         contains('Native initialization failed'),
       );
       expect(calls, isEmpty);
       notifier._failInitialization = false;
-      await repository.setRegistryUrl(url);
+      final added = await repository.addRegistryUrl(url);
+      expect(added.status, RepoAddStatus.added);
       expect(calls, [
         'initExtensionRepo',
-        'setRepoRegistryUrl',
-        'getRepoRegistryUrl',
-        'getRepoExtensions',
+        'resolveRepoRegistryUrl',
+        'setRepoRegistryUrls',
+        'getRepoCatalog',
       ]);
-      expect(container.read(repoProvider).registryUrl, url);
+      expect(container.read(repoProvider).registryUrls, [url]);
       expect(container.read(repoProvider).error, isNull);
-      expect(
-        (await SharedPreferences.getInstance()).getString('store_registry_url'),
-        url,
-      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('store_registry_urls'), jsonEncode([url]));
+      expect(prefs.getString('store_registry_url'), url);
     },
   );
 
@@ -416,6 +432,94 @@ void main() {
       await first;
       expect(initializations, 1);
       expect(container.read(repoProvider).isInitialized, isTrue);
+    },
+  );
+
+  test(
+    'download and metadata priorities recover after all providers were disabled',
+    () async {
+      const saved = ['example-b', 'example-a'];
+      SharedPreferences.setMockInitialValues({
+        'provider_priority': jsonEncode(saved),
+        'metadata_provider_priority': jsonEncode(saved),
+      });
+      final notifier = _PriorityExtensionNotifier();
+      final container = ProviderContainer(
+        overrides: [extensionProvider.overrideWith(() => notifier)],
+      );
+      addTearDown(container.dispose);
+      final enabled = {'example-a': true, 'example-b': true};
+      final priorities = <List<String>>[];
+      final metadata = <List<String>>[];
+      messenger.setMockMethodCallHandler(backend, (call) async {
+        switch (call.method) {
+          case 'getInstalledExtensions':
+            return jsonEncode([
+              for (final entry in enabled.entries)
+                {
+                  'id': entry.key,
+                  'enabled': entry.value,
+                  'has_download_provider': true,
+                  'has_metadata_provider': true,
+                  'search_behavior': {
+                    'enabled': true,
+                    'primary': entry.key == 'example-c',
+                  },
+                },
+            ]);
+          case 'setProviderPriority':
+          case 'setMetadataProviderPriority':
+            final args = call.arguments as Map;
+            final target = call.method == 'setProviderPriority'
+                ? priorities
+                : metadata;
+            target.add(
+              (jsonDecode(args['priority'] as String) as List).cast<String>(),
+            );
+          case 'setExtensionEnabled':
+            final args = call.arguments as Map;
+            enabled[args['extension_id'] as String] = args['enabled'] as bool;
+        }
+        return null;
+      });
+
+      await container.read(settingsProvider.notifier).ensureLoaded();
+      container.read(extensionProvider);
+      await notifier.loadInitialPriority();
+      expect(priorities, [saved]);
+      expect(metadata, [saved]);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      container.read(settingsProvider.notifier).setSearchProvider('example-a');
+      await notifier.refreshExtensions();
+      expect(container.read(settingsProvider).searchProvider, 'example-a');
+      for (final id in saved) {
+        await notifier.setExtensionEnabled(id, false);
+      }
+      expect(priorities.last, isEmpty);
+      expect(metadata.last, isEmpty);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      await notifier.setExtensionEnabled('example-b', true);
+      expect(priorities.last, ['example-b']);
+      expect(metadata.last, ['example-b']);
+
+      enabled['example-c'] = true;
+      await notifier.refreshExtensions();
+      const updated = ['example-b', 'example-c'];
+      expect(priorities.last, updated);
+      expect(notifier.state.providerPriority, updated);
+      expect(metadata.last, updated);
+      expect(notifier.state.metadataProviderPriority, updated);
+      expect(container.read(settingsProvider).searchProvider, isNull);
+      expect(
+        resolveSearchExtension(notifier.state.extensions)?.id,
+        'example-c',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('provider_priority')!), updated);
+      expect(
+        jsonDecode(prefs.getString('metadata_provider_priority')!),
+        updated,
+      );
     },
   );
 
@@ -584,6 +688,7 @@ void main() {
       ];
       const persisted = AppSettings(
         lyricsProviders: providers,
+        lyricsPreferBestTiming: false,
         lyricsIncludeTranslationNetease: true,
         lyricsIncludeRomanizationNetease: true,
         lyricsMultiPersonWordByWord: true,
@@ -604,6 +709,7 @@ void main() {
       await first;
       final loaded = container.read(settingsProvider);
       expect(loaded.lyricsProviders, providers);
+      expect(loaded.lyricsPreferBestTiming, isFalse);
       expect(loaded.lyricsIncludeTranslationNetease, isTrue);
       expect(loaded.lyricsIncludeRomanizationNetease, isTrue);
       expect(loaded.lyricsMultiPersonWordByWord, isTrue);
@@ -615,6 +721,7 @@ void main() {
         'multi_person_word_by_word': true,
         'apple_elrc_word_sync': true,
         'musixmatch_language': 'id',
+        'prefer_best_timing': false,
       });
     },
   );

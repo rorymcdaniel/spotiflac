@@ -1,4 +1,4 @@
-import 'package:spotiflac/utils/artist_utils.dart';
+import 'package:mornye/utils/artist_utils.dart';
 
 /// Pure metadata-key conversion used by the different audio containers.
 ///
@@ -114,7 +114,6 @@ class AudioMetadataMapper {
     return fields;
   }
 
-  /// Normalizes arbitrary tag spellings to standard Vorbis comment names.
   static Map<String, String> normalizeToVorbisComments(
     Map<String, String> metadata,
   ) {
@@ -158,6 +157,9 @@ class AudioMetadataMapper {
           vorbis['GENRE'] = value;
         case 'ISRC':
           vorbis['ISRC'] = value;
+        case 'BARCODE':
+        case 'UPC':
+          vorbis['BARCODE'] = value;
         case 'LABEL':
         case 'ORGANIZATION':
           vorbis['ORGANIZATION'] = value;

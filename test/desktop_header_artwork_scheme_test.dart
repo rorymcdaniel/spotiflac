@@ -2,21 +2,23 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/screens/local_album_screen.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/cover_palette.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/theme/player_artwork_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/album_detail_header.dart';
-import 'package:spotiflac/widgets/desktop/detail_header.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/screens/local_album_screen.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/cover_palette.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/player_artwork_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/desktop/detail_header.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/tooltip_finder.dart';
 
 /// Hands out cover schemes without decoding images: [cached] answers a peek
 /// at once, and any other cover waits until the test calls [complete].
@@ -174,9 +176,8 @@ void main() {
       );
       expect(title.style?.color, cover.onSurface);
 
-      final back = find.byTooltip(
-        const DefaultMaterialLocalizations().backButtonTooltip,
-      );
+      // The tooltip also names the Back shortcut.
+      final back = findByTooltip(RegExp(r'^Back \(.+\)$'));
       expect(_schemeAt(tester, back), theme.colorScheme);
       final row = find.text('Alpha');
       expect(_schemeAt(tester, row), theme.colorScheme);
@@ -193,6 +194,66 @@ void main() {
     expectScoped();
     expect(palette.requests, contains(_cover));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the Material Play button matches its icon buttons at desktop '
+      'density', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentMediaItemProvider.overrideWithBuild(
+            (ref, notifier) => const Stream.empty(),
+          ),
+          playbackPlayingProvider.overrideWith((ref) => false),
+          musicPlayerControllerProvider.overrideWithValue(_Player()),
+        ],
+        child: MaterialApp(
+          // Flutter's default density on macOS, Windows and Linux.
+          theme: AppTheme.light().copyWith(
+            visualDensity: VisualDensity.compact,
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          navigatorKey: navigator,
+          home: const SizedBox(),
+        ),
+      ),
+    );
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => LocalAlbumScreen(
+          albumName: 'Album',
+          artistName: 'Artist',
+          coverPath: _cover,
+          tracks: _tracks,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final play = find
+        .ancestor(
+          of: find.text('Play'),
+          matching: find.byWidgetPredicate((w) => w is FilledButton),
+        )
+        .first;
+    // Shuffle, beside Play in the same row.
+    final icon = find
+        .descendant(
+          of: find.ancestor(of: play, matching: find.byType(Row)).first,
+          matching: find.byType(IconButton),
+        )
+        .first;
+    // The painted surfaces, inside their touch targets.
+    Size surface(Finder button) => tester.getSize(
+      find.descendant(of: button, matching: find.byType(Material)).first,
+    );
+    expect(surface(play).height, 40);
+    expect(surface(play).height, surface(icon).height);
   });
 
   testWidgets('an uncached cover keeps the app scheme, then moves to its own', (
@@ -230,8 +291,8 @@ void main() {
     expect(_schemeAt(tester, find.byKey(_details)), cover);
   });
 
-  testWidgets('SpotiFLAC desktop headers keep the app scheme', (tester) async {
-    final theme = SpotiFLACTheme.build(Brightness.light);
+  testWidgets('Mornye desktop headers keep the app scheme', (tester) async {
+    final theme = MornyeTheme.build(Brightness.light);
     palette.cached[_cover] = ColorScheme.fromSeed(seedColor: Colors.red);
     await tester.pumpWidget(_header(theme, _cover));
     await tester.pump(const Duration(milliseconds: 100));

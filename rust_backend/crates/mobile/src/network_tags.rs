@@ -1,36 +1,59 @@
 //! Bounded, seekable metadata reads through the app's authenticated loopback
 //! proxy. The native reader never receives NAS credentials or external URLs.
 use base64::Engine;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use spotiflac_core::fs::{DEFAULT_TEMP_PREFIX, write_atomic};
-use spotiflac_core::{lower_hex, tags};
-use spotiflac_network::{
+use mornye_core::fs::{DEFAULT_TEMP_PREFIX, OpenOptionsPortableExt, write_atomic};
+use mornye_core::{lower_hex, tags};
+use mornye_network::{
     HttpRequest, NetworkService, NetworkSession, policy::NetworkPermissions, url::UrlParts,
 };
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const BLOCK: u64 = 256 * 1024;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_REQUESTS: usize = 80;
+// Every request opens the file on the share again, so a cover comes in as few
+// as possible. The slack holds the tag that follows it.
+const MAX_BLOCK: u64 = 2 << 20;
+const SLACK: u64 = 64 * 1024;
+// Trailing tags are looked up from the end; the audio before them stays there.
+const TAIL: u64 = 16 * 1024;
+const MAX_HELD_BYTES: usize = 8 << 20;
+const MAX_COVER_BYTES: usize = 16 << 20;
+// A 16 MiB picture takes over 21 MiB in a base64 Vorbis comment. Leave
+// room for the surrounding tags and the audio tail.
+const MAX_BYTES: usize = 24 << 20;
+const MAX_REQUESTS: usize = MAX_BYTES / BLOCK as usize + 1;
 const DEADLINE: Duration = Duration::from_secs(20);
 
 fn proxy_session(url: &str, timeout: Duration) -> Result<NetworkSession, String> {
     let parsed = UrlParts::parse(url).ok_or("invalid network proxy URL")?;
-    let token = parsed.path.strip_prefix(b"/").unwrap_or_default();
+    // Playback routes carry an optional file-type hint for native players.
+    let mut route = parsed
+        .path
+        .strip_prefix(b"/")
+        .unwrap_or_default()
+        .splitn(2, |byte| *byte == b'.');
+    let token = route.next().unwrap_or_default();
+    let valid_suffix = route.next().is_none_or(|suffix| {
+        (1..=10).contains(&suffix.len())
+            && suffix
+                .iter()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    });
     if parsed.scheme != "http"
         || parsed.hostname != "127.0.0.1"
         || parsed.port.is_none()
         || parsed.has_credentials
         || !parsed.raw_query.is_empty()
         || !parsed.fragment.is_empty()
+        || !valid_suffix
         || token.len() != 48
         || !token.iter().all(u8::is_ascii_hexdigit)
     {
@@ -83,7 +106,7 @@ pub(crate) fn matches_upload(
             body: String::new(),
             headers: BTreeMap::from([("Accept-Encoding".into(), "identity".into())]),
             default_json: false,
-            user_agent: "SpotiFLAC/NetworkUploadRecovery".into(),
+            user_agent: "Mornye/NetworkUploadRecovery".into(),
         },
         Duration::from_secs(u32::MAX.into()),
         idle,
@@ -156,11 +179,23 @@ fn read_internal(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut reader = RangeReader::new(url, check)?;
-    let mut metadata = tags::read_file_metadata(&mut reader, hint, hint, check)?;
-    let extension = tags::file_metadata_extension(hint, hint)?;
-    if let Ok(cover) = tags::extract_cover(&mut reader, &extension[1..], check)
+    let mut cover = None;
+    let mut metadata =
+        tags::read_file_metadata_with_cover(&mut reader, hint, hint, Some(&mut cover), check)?;
+    let cover = if cover.is_some() {
+        cover
+    } else {
+        let format = metadata["format"].as_str().unwrap_or_default();
+        if matches!(format, "ape" | "wv" | "mpc") {
+            let extension = tags::file_metadata_extension(hint, hint)?;
+            tags::extract_cover(&mut reader, &extension[1..], check).ok()
+        } else {
+            None
+        }
+    };
+    if let Some(cover) = cover
         && !cover.data.is_empty()
-        && cover.data.len() <= 4 * 1024 * 1024
+        && cover.data.len() <= MAX_COVER_BYTES
     {
         if let Some(directory) = cache_directory {
             // Artwork I/O failures preserve successfully parsed tags/lyrics.
@@ -190,6 +225,9 @@ fn cache_cover(
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let digest = lower_hex(&Sha256::digest(bytes));
     let target = directory.join(format!("network_cover_{digest}.image"));
+    if renew_cached(&target, bytes) {
+        return Ok((target.to_string_lossy().into_owned(), digest));
+    }
     write_atomic(
         directory,
         &target,
@@ -225,6 +263,30 @@ fn cache_cover(
         }
     }
     Ok((target.to_string_lossy().into_owned(), digest))
+}
+
+/// Whether `path` already holds `bytes`. Its modification time is then
+/// renewed, as a rewrite would, so the trim keeps it among the newest files.
+fn renew_cached(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(mut file) = File::options()
+        .read(true)
+        .write(true)
+        .nofollow_nonblock()
+        .open(path)
+    else {
+        return false;
+    };
+    let mut cached = Vec::with_capacity(bytes.len());
+    file.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == bytes.len() as u64)
+        && (&mut file)
+            .take(bytes.len() as u64 + 1)
+            .read_to_end(&mut cached)
+            .is_ok()
+        && cached == bytes
+        && file.set_modified(SystemTime::now()).is_ok()
+        // A concurrent trim may have removed the name before it was renewed.
+        && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn cover_digest(name: &str) -> Option<&str> {
@@ -329,7 +391,7 @@ impl<'a> RangeReader<'a> {
             transferred: 0,
             blocks: VecDeque::new(),
         };
-        reader.fetch(0).map_err(|e| e.to_string())?;
+        reader.fetch(0, BLOCK).map_err(|e| e.to_string())?;
         Ok(reader)
     }
 
@@ -344,13 +406,20 @@ impl<'a> RangeReader<'a> {
         Ok(())
     }
 
-    fn fetch(&mut self, offset: u64) -> io::Result<()> {
+    /// The held block with the byte at `position`.
+    fn held(&self) -> Option<&(u64, Vec<u8>)> {
+        self.blocks
+            .iter()
+            .find(|(start, bytes)| (*start..*start + bytes.len() as u64).contains(&self.position))
+    }
+
+    fn fetch(&mut self, offset: u64, length: u64) -> io::Result<()> {
         self.check_budget()?;
         self.requests += 1;
         let end = if self.size == 0 {
-            offset + BLOCK - 1
+            offset + length - 1
         } else {
-            (offset + BLOCK - 1).min(self.size - 1)
+            (offset + length - 1).min(self.size - 1)
         };
         let request = HttpRequest {
             url: self.url.clone(),
@@ -361,7 +430,7 @@ impl<'a> RangeReader<'a> {
                 ("Accept-Encoding".into(), "identity".into()),
             ]),
             default_json: false,
-            user_agent: "SpotiFLAC/NetworkMetadata".into(),
+            user_agent: "Mornye/NetworkMetadata".into(),
         };
         let mut stream = self
             .session
@@ -431,8 +500,12 @@ impl<'a> RangeReader<'a> {
             count += n;
             self.transferred += n;
         }
-        if self.blocks.len() >= 32 {
-            self.blocks.pop_front();
+        let mut held = bytes.len();
+        held += self.blocks.iter().map(|(_, b)| b.len()).sum::<usize>();
+        while held > MAX_HELD_BYTES
+            && let Some((_, oldest)) = self.blocks.pop_front()
+        {
+            held -= oldest.len();
         }
         self.blocks.push_back((offset, bytes));
         Ok(())
@@ -445,19 +518,15 @@ impl Read for RangeReader<'_> {
             return Ok(0);
         }
         self.check_budget()?;
-        let block = self.position / BLOCK * BLOCK;
-        if !self.blocks.iter().any(|(start, _)| *start == block) {
-            self.fetch(block)?;
+        if self.held().is_none() {
+            let start = self.position.min(self.size.saturating_sub(TAIL));
+            let wanted = output.len() as u64 + SLACK;
+            self.fetch(start, wanted.clamp(BLOCK, MAX_BLOCK))?;
         }
-        let (_, bytes) = self
-            .blocks
-            .iter()
-            .find(|(start, _)| *start == block)
-            .expect("fetched block");
-        let index = (self.position - block) as usize;
-        if index >= bytes.len() {
+        let Some((start, bytes)) = self.held() else {
             return Err(io::Error::other("incomplete metadata range"));
-        }
+        };
+        let index = (self.position - start) as usize;
         let count = output.len().min(bytes.len() - index);
         output[..count].copy_from_slice(&bytes[index..index + count]);
         self.position += count as u64;
@@ -491,6 +560,7 @@ mod tests {
     struct Fixture {
         url: String,
         bytes: Arc<AtomicUsize>,
+        requests: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
         thread: Option<thread::JoinHandle<()>>,
     }
@@ -501,8 +571,10 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let stop = Arc::new(AtomicBool::new(false));
             let bytes = Arc::new(AtomicUsize::new(0));
+            let requests = Arc::new(AtomicUsize::new(0));
             let done = stop.clone();
             let transferred = bytes.clone();
+            let answered = requests.clone();
             let handle = thread::spawn(move || {
                 while !done.load(Ordering::Relaxed) {
                     let Ok((mut socket, _)) = listener.accept() else {
@@ -542,6 +614,7 @@ mod tests {
                     if !headers_complete {
                         continue;
                     }
+                    answered.fetch_add(1, Ordering::Relaxed);
                     if !ranges {
                         range = (0, data.len() - 1);
                     }
@@ -569,6 +642,7 @@ mod tests {
             Self {
                 url: format!("http://{address}/{}", "a".repeat(48)),
                 bytes,
+                requests,
                 stop,
                 thread: Some(handle),
             }
@@ -588,6 +662,39 @@ mod tests {
         ]
         .concat()
     }
+    #[test]
+    fn accepts_proxy_routes_with_or_without_file_type_hints() {
+        for suffix in ["", ".flac", ".mp3", ".m4a", ".opus", ".a123456789"] {
+            let url = format!("http://127.0.0.1:12345/{}{suffix}", "a".repeat(48));
+            assert!(proxy_session(&url, DEADLINE).is_ok(), "rejected {suffix:?}");
+        }
+    }
+
+    #[test]
+    fn file_type_hints_preserve_proxy_url_restrictions() {
+        let token = "a".repeat(48);
+        for url in [
+            format!("http://127.0.0.1:80/{}g.flac", "a".repeat(47)),
+            format!("http://127.0.0.1:80/{}.flac", "a".repeat(47)),
+            format!("http://127.0.0.1:80/{}.flac", "a".repeat(49)),
+            format!("http://127.0.0.1:80/{token}."),
+            format!("http://127.0.0.1:80/{token}.abcdefghijk"),
+            format!("http://127.0.0.1:80/{token}.flac.extra"),
+            format!("http://127.0.0.1:80/{token}.flac/extra"),
+            format!("http://127.0.0.1:80/{token}.fl-ac"),
+            format!("http://127.0.0.1:80/{token}.FLAC"),
+            format!("http://127.0.0.1:80/{token}.flac?query=value"),
+            format!("http://127.0.0.1:80/{token}.flac#fragment"),
+            format!("http://user:password@127.0.0.1:80/{token}.flac"),
+            format!("http://127.0.0.1/{token}.flac"),
+            format!("https://127.0.0.1:80/{token}.flac"),
+            format!("http://192.168.1.1:80/{token}.flac"),
+            format!("http://example.test:80/{token}.flac"),
+        ] {
+            assert!(proxy_session(&url, DEADLINE).is_err(), "accepted {url}");
+        }
+    }
+
     #[test]
     fn fixture_does_not_respond_to_abandoned_connections() {
         let fixture = Fixture::new(b"abc".to_vec(), false);
@@ -645,6 +752,35 @@ mod tests {
         assert_eq!(fs::read_dir(&covers).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cached_artwork_with_the_same_bytes_is_kept_and_renewed() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("network_metadata");
+        let (path, _) = cache_cover(b"same cover", &cache, &|| Ok(())).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(600);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+
+        let (again, _) = cache_cover(b"same cover", &cache, &|| Ok(())).unwrap();
+        assert_eq!(again, path);
+        let renewed = fs::metadata(&path).unwrap();
+        assert_eq!(renewed.ino(), inode);
+        assert!(renewed.modified().unwrap() > old + Duration::from_secs(300));
+
+        // A damaged file under the name is replaced.
+        fs::write(&path, [0; 10]).unwrap();
+        cache_cover(b"same cover", &cache, &|| Ok(())).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"same cover");
+        assert_ne!(fs::metadata(&path).unwrap().ino(), inode);
+    }
+
     #[test]
     fn streamed_upload_recovery_compares_content_and_checks_cancellation() {
         let fixture = Fixture::new(b"abc".to_vec(), false);
@@ -696,16 +832,225 @@ mod tests {
         .unwrap();
         data.resize(32 * 1024 * 1024, 0);
         let fixture = Fixture::new(data, true);
-        let tags = read(&fixture.url, "song.flac", &|| Ok(())).unwrap();
-        assert_eq!(tags["title"], "Title");
-        assert_eq!(tags["artist"], "Artist");
-        assert_eq!(tags["lyrics"], fields["lyrics"]);
-        assert_eq!(
-            tags["cover_base64"],
-            base64::engine::general_purpose::STANDARD.encode(cover.data)
-        );
-        assert!(fixture.bytes.load(Ordering::Relaxed) < 1024 * 1024);
+        for suffix in ["", ".flac"] {
+            let before = fixture.bytes.load(Ordering::Relaxed);
+            let url = format!("{}{suffix}", fixture.url);
+            let tags = read(&url, "song.flac", &|| Ok(())).unwrap();
+            assert_eq!(tags["title"], "Title");
+            assert_eq!(tags["artist"], "Artist");
+            assert_eq!(tags["lyrics"], fields["lyrics"]);
+            assert_eq!(
+                tags["cover_base64"],
+                base64::engine::general_purpose::STANDARD.encode(&cover.data)
+            );
+            let cache = tempfile::tempdir().unwrap();
+            let response = crate::data_jobs::run_native_data_job(
+                json!({
+                    "operation": "network_metadata", "url": url,
+                    "display_name": "song.flac", "cache_directory": cache.path()
+                })
+                .to_string(),
+                vec![],
+                None,
+            )
+            .unwrap();
+            let response: Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(response["cacheable"], true);
+            let cached = &response["metadata"];
+            assert_eq!(cached["title"], "Title");
+            assert_eq!(cached["lyrics"], fields["lyrics"]);
+            assert!(cached.get("cover_base64").is_none());
+            assert_eq!(
+                fs::read(cached["cover_path"].as_str().unwrap()).unwrap(),
+                cover.data
+            );
+            // Each of the two reads fetches the head block and, to find
+            // trailing ID3v1/APE tags for the bitrate, the last bytes: never
+            // the 32 MiB of audio in between.
+            let transferred = fixture.bytes.load(Ordering::Relaxed) - before;
+            assert!(
+                transferred <= 2 * (BLOCK + TAIL) as usize,
+                "{transferred} bytes"
+            );
+        }
     }
+    #[test]
+    fn a_large_cover_and_the_file_tail_take_one_request_each() {
+        let mut cover = vec![0x55; 1 << 20];
+        cover[..2].copy_from_slice(&[0xff, 0xd8]);
+        let mut data = Vec::new();
+        tags::rewrite_audio_tags(
+            &mut io::Cursor::new(
+                [
+                    b"fLaC".as_slice(),
+                    &[0x80, 0, 0, 34],
+                    &[0; 34],
+                    &[0xff, 0xf8, 0, 0],
+                ]
+                .concat(),
+            ),
+            &mut data,
+            "flac",
+            &BTreeMap::from([("title".into(), "Title".into())]),
+            Some(&cover),
+            &|| Ok(()),
+        )
+        .unwrap();
+        // The tail of this size starts in the middle of a block.
+        data.resize((24 << 20) + 200_000, 0);
+        let fixture = Fixture::new(data, true);
+        let cache = tempfile::tempdir().unwrap();
+        let metadata = read_to_cache(
+            &fixture.url,
+            "song.flac",
+            cache.path().to_str().unwrap(),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(metadata["title"], "Title");
+        assert!(fs::read(metadata["cover_path"].as_str().unwrap()).unwrap() == cover);
+        let requests = fixture.requests.load(Ordering::Relaxed);
+        let transferred = fixture.bytes.load(Ordering::Relaxed);
+        assert!(
+            requests == 3 && transferred <= cover.len() + 128 * 1024,
+            "{requests} requests, {transferred} bytes"
+        );
+    }
+
+    #[test]
+    fn reads_in_any_order_match_the_file_and_hold_a_bounded_part() {
+        let data: Vec<u8> = (0..12_u32 << 20).map(|i| (i % 251) as u8).collect();
+        let fixture = Fixture::new(data.clone(), true);
+        let mut reader = RangeReader::new(&fixture.url, &|| Ok(())).unwrap();
+        let size = data.len();
+        for (offset, length) in [
+            (0, 10),
+            (300_000, 3 << 20),
+            (size - 128, 128),
+            (size - 20_000, 20_000),
+            (6 << 20, 5 << 20),
+            // Dropped by now, and read again.
+            (100, 1 << 20),
+            (size - 32, 32),
+        ] {
+            let mut bytes = vec![0; length];
+            reader.seek(SeekFrom::Start(offset as u64)).unwrap();
+            reader.read_exact(&mut bytes).unwrap();
+            assert!(bytes == data[offset..offset + length], "at {offset}");
+            let held: usize = reader.blocks.iter().map(|(_, bytes)| bytes.len()).sum();
+            assert!(held <= MAX_HELD_BYTES, "{held} bytes held");
+        }
+        assert_eq!(reader.read(&mut [0; 8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn reads_dsf_tail_artwork_without_downloading_the_audio() {
+        let mut cover = vec![0x55; (4 << 20) + 1];
+        cover[..2].copy_from_slice(&[0xff, 0xd8]);
+        let last = cover.len() - 2;
+        cover[last..].copy_from_slice(&[0xff, 0xd9]);
+        // The MP3 writer on an empty source produces just an ID3v2 tag.
+        let mut tag = Vec::new();
+        tags::rewrite_audio_tags(
+            &mut io::Cursor::new([]),
+            &mut tag,
+            "mp3",
+            &BTreeMap::from([("title".into(), "Tail song".into())]),
+            Some(&cover),
+            &|| Ok(()),
+        )
+        .unwrap();
+        let audio = 2_u64 << 20;
+        let offset = 92 + audio;
+        let mut data = Vec::with_capacity(offset as usize + tag.len());
+        data.extend(b"DSD ");
+        data.extend(28_u64.to_le_bytes());
+        data.extend((offset + tag.len() as u64).to_le_bytes());
+        data.extend(offset.to_le_bytes());
+        data.extend(b"fmt ");
+        data.extend(52_u64.to_le_bytes());
+        for field in [1_u32, 0, 2, 2, 2_822_400, 1] {
+            data.extend(field.to_le_bytes());
+        }
+        data.extend((audio * 8 / 2).to_le_bytes());
+        data.extend(4096_u32.to_le_bytes());
+        data.extend(0_u32.to_le_bytes());
+        data.extend(b"data");
+        data.extend((audio + 12).to_le_bytes());
+        data.resize(offset as usize, 0);
+        data.extend_from_slice(&tag);
+        let fixture = Fixture::new(data, true);
+        let cache = tempfile::tempdir().unwrap();
+        let response = crate::data_jobs::run_native_data_job(
+            json!({
+                "operation": "network_metadata", "url": format!("{}.dsf", fixture.url),
+                "display_name": "song.DSF", "cache_directory": cache.path()
+            })
+            .to_string(),
+            vec![],
+            None,
+        )
+        .unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        let metadata = &response["metadata"];
+        assert_eq!(response["cacheable"], true);
+        assert_eq!(metadata["title"], "Tail song");
+        assert_eq!(metadata["format"], "dsf");
+        assert_eq!(metadata["channels"], 2);
+        assert!(metadata.get("cover_base64").is_none());
+        let path = metadata["cover_path"].as_str().expect("missing DSF cover");
+        assert!(fs::read(path).unwrap() == cover);
+        let transferred = fixture.bytes.load(Ordering::Relaxed);
+        assert!(
+            transferred <= tag.len() + 2 * BLOCK as usize,
+            "{transferred} bytes"
+        );
+    }
+
+    #[test]
+    fn large_embedded_covers_keep_their_bytes_and_oversize_keeps_tags() {
+        let cache = tempfile::tempdir().unwrap();
+        for size in [(4 << 20) + 1, MAX_COVER_BYTES, MAX_COVER_BYTES + 1] {
+            let mut data = atom(b"ftyp", b"isom\0\0\0\0");
+            let mut picture = vec![0, 0, 0, 13, 0, 0, 0, 0, 0xff, 0xd8];
+            picture.resize(size + 8, 0x55);
+            picture[size + 6..].copy_from_slice(&[0xff, 0xd9]);
+            let mut ilst = atom(b"covr", &atom(b"data", &picture));
+            ilst.extend(atom(b"\xa9nam", &atom(b"data", b"\0\0\0\x01\0\0\0\0Title")));
+            let mut meta = vec![0; 4];
+            meta.extend(atom(b"ilst", &ilst));
+            // Include the audio sample entry so the quality probe can seek
+            // past the artwork instead of searching a trackless movie.
+            let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+            stsd.extend(atom(b"mp4a", &[0; 28]));
+            let mut track = atom(b"stsd", &stsd);
+            for kind in [b"stbl", b"minf", b"mdia", b"trak"] {
+                track = atom(kind, &track);
+            }
+            track.extend(atom(b"udta", &atom(b"meta", &meta)));
+            data.extend(atom(b"moov", &track));
+            data.extend(atom(b"mdat", &[0; 1024]));
+            let fixture = Fixture::new(data, true);
+            let metadata = read_to_cache(
+                &fixture.url,
+                "song.m4a",
+                cache.path().to_str().unwrap(),
+                &|| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(metadata["title"], "Title");
+            assert!(metadata.get("cover_base64").is_none());
+            if size <= MAX_COVER_BYTES {
+                let path = metadata["cover_path"].as_str().expect("missing cover");
+                let saved = fs::read(path).unwrap();
+                assert_eq!(saved.len(), size);
+                assert!(saved == picture[8..]);
+            } else {
+                assert!(metadata.get("cover_path").is_none());
+            }
+        }
+    }
+
     #[test]
     fn seeks_past_audio_to_mp4_tail_tags() {
         let mut data = atom(b"ftyp", b"isom\0\0\0\0");

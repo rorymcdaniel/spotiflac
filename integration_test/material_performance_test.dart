@@ -1,19 +1,19 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/playback_seek_slider.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/playback_seek_slider.dart';
 
-import 'spotiflac_artwork_performance_test.dart' as artwork;
-import 'spotiflac_lyrics_performance_test.dart' as lyrics;
+import 'mornye_artwork_performance_test.dart' as artwork;
+import 'mornye_lyrics_performance_test.dart' as lyrics;
 import 'performance_probe.dart';
 
 void main() {
   final binding = PerformanceTestBinding.ensureInitialized();
-  lyrics.runLyricsPerformanceTests(spotiflac: false);
-  artwork.runArtworkPerformanceTests(spotiflac: false);
-  for (final spotiflac in [false, true]) {
-    final style = spotiflac ? 'spotiflac' : 'material';
+  lyrics.runLyricsPerformanceTests(mornye: false);
+  artwork.runArtworkPerformanceTests(mornye: false);
+  for (final mornye in [false, true]) {
+    final style = mornye ? 'mornye' : 'material';
     testWidgets('$style production seek track playback, drag and idle', (
       tester,
     ) async {
@@ -23,9 +23,7 @@ void main() {
       addTearDown(playing.dispose);
       await tester.pumpWidget(
         MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.dark)
-              : AppTheme.dark(),
+          theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.dark(),
           home: Scaffold(
             body: Center(
               child: ValueListenableBuilder<bool>(
@@ -44,7 +42,7 @@ void main() {
       await probe.measure(
         'playing_track_fixed_position',
         () => probe.wait(const Duration(milliseconds: 1500)),
-        // A fixed SpotiFLAC progress track has no decorative animation.
+        // A fixed Mornye progress track has no decorative animation.
         allowIdle: true,
       );
       await probe.measure('seek_drag', () async {

@@ -9,13 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/app_state_database.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/app_state_database.dart';
 
 import 'support/fixed_settings.dart';
 
@@ -79,7 +79,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'app_state_migrated_queue_to_sqlite_v1': true,
       });
-      const backend = MethodChannel('com.spotiflac.app/backend');
+      const backend = MethodChannel('com.zarz.mornye/backend');
       const sqlite = MethodChannel('com.tekartik.sqflite');
       const paths = MethodChannel('plugins.flutter.io/path_provider');
       const notifications = MethodChannel(
@@ -89,7 +89,7 @@ void main() {
         'dev.fluttercommunity.plus/connectivity_status',
       );
       const progress = MethodChannel(
-        'com.spotiflac.app/download_progress_stream',
+        'com.zarz.mornye/download_progress_stream',
       );
       final requests = <Map<String, dynamic>>[];
       final formatted = <String>[];
@@ -188,10 +188,14 @@ void main() {
       });
       queue.resumeQueue();
       await finished.future.timeout(const Duration(seconds: 10));
+      // The destination, then the album folder check (planned and marked
+      // album), each expand the whole template once.
       expect(formatted, [
-        '{artist}',
-        '{date:%Y-%m-%d} - {album}',
-        'Disc {disc:02}',
+        for (var pass = 0; pass < 3; pass++) ...[
+          '{artist}',
+          '{date:%Y-%m-%d} - {album}',
+          'Disc {disc:02}',
+        ],
       ]);
       expect(requests, hasLength(1));
       final expected = p.join(

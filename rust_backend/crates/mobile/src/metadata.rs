@@ -13,7 +13,7 @@ fn check(lease: &Option<Arc<RequestLease>>) -> Result<(), String> {
 
 /// Metadata, platform resolution and installed extensions share one root.
 /// Run network operations on a native background thread and retain any lease.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl ExtensionManager {
     pub fn handle_url_json(&self, url: String) -> Result<String, ExtensionManagerError> {
         self.inner
@@ -32,6 +32,23 @@ impl ExtensionManager {
             .custom_search_json(
                 &extension_id,
                 &query,
+                &options_json,
+                lease.map(|lease| Arc::clone(&lease.inner)),
+            )
+            .map_err(ExtensionManagerError::Operation)
+    }
+
+    pub fn get_extension_related_tracks_json(
+        &self,
+        extension_id: String,
+        seeds_json: String,
+        options_json: String,
+        lease: Option<Arc<RequestLease>>,
+    ) -> Result<String, ExtensionManagerError> {
+        self.inner
+            .get_extension_related_tracks_json(
+                &extension_id,
+                &seeds_json,
                 &options_json,
                 lease.map(|lease| Arc::clone(&lease.inner)),
             )
@@ -99,6 +116,13 @@ impl ExtensionManager {
     pub fn set_metadata_language(&self, tag: String) -> Result<(), ExtensionManagerError> {
         self.inner
             .set_metadata_language(&tag)
+            .map_err(ExtensionManagerError::Operation)
+    }
+
+    /// The region link lookups use before a download names one.
+    pub fn set_song_link_region(&self, region: String) -> Result<(), ExtensionManagerError> {
+        self.inner
+            .set_song_link_region(&region)
             .map_err(ExtensionManagerError::Operation)
     }
 

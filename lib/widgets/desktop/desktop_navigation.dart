@@ -1,46 +1,61 @@
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/cupertino.dart' show CupertinoIcons;
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderProxySliver;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/user_profile_provider.dart';
-import 'package:spotiflac/services/shell_navigation_service.dart';
-import 'package:spotiflac/services/user_profile_store.dart';
-import 'package:spotiflac/theme/app_motion.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/app_icon_button.dart';
-import 'package:spotiflac/widgets/desktop/desktop_commands.dart';
-import 'package:spotiflac/widgets/desktop/desktop_inspector.dart';
-import 'package:spotiflac/widgets/desktop/desktop_now_playing.dart';
-import 'package:spotiflac/widgets/desktop/desktop_player_bar.dart';
-import 'package:spotiflac/widgets/desktop/desktop_window.dart';
-import 'package:spotiflac/widgets/profile_avatar.dart';
-import 'package:spotiflac/widgets/no_scrollbars.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/app_icon_variant.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/playing_playlist_provider.dart';
+import 'package:mornye/providers/playlist_order_provider.dart';
+import 'package:mornye/providers/user_profile_provider.dart';
+import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/services/user_profile_store.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_icon_mark.dart';
+import 'package:mornye/widgets/app_snack_bar.dart' show messageLift;
+import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/desktop/context_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_commands.dart';
+import 'package:mornye/widgets/desktop/desktop_inspector.dart';
+import 'package:mornye/widgets/desktop/desktop_now_playing.dart';
+import 'package:mornye/widgets/desktop/desktop_player_bar.dart';
+import 'package:mornye/widgets/desktop/desktop_row_ink.dart';
+import 'package:mornye/widgets/desktop/desktop_sidebar_playlist_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_top_row.dart';
+import 'package:mornye/widgets/desktop/desktop_window.dart';
+import 'package:mornye/widgets/desktop/song_drag.dart';
+import 'package:mornye/widgets/expressive_navigation_bar.dart';
+import 'package:mornye/widgets/expressive_pressable.dart';
+import 'package:mornye/widgets/nav_destination_icons.dart';
+import 'package:mornye/widgets/no_scrollbars.dart';
+import 'package:mornye/widgets/playlist_cover.dart';
+import 'package:mornye/widgets/profile_avatar.dart';
+import 'package:mornye/widgets/scroll_edge_fade.dart';
+
+part 'desktop_rail.dart';
 
 /// Window width at which the Material rail shows labels beside its icons.
 const double desktopExpandedRailBreakpoint = 1200;
 
-/// Expanded Material rail width.
-const double desktopSidebarWidth = 220;
-
-/// Collapsed Material rail width.
-const double desktopCollapsedRailWidth = 96;
-
-/// Space between the expanded Material rail's destinations, so adjacent
-/// 56dp indicators and hover layers never touch.
-const double desktopRailItemGap = 8;
-
-/// A Library page or playlist in the SpotiFLAC sidebar.
+/// A Library page or playlist in the Mornye sidebar.
 class DesktopSidebarLink {
   const DesktopSidebarLink({
     required this.id,
     required this.icon,
     required this.label,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   /// Identifies the link to [DesktopShellLayout.onOpenLibraryLink] and
@@ -48,28 +63,45 @@ class DesktopSidebarLink {
   final String id;
   final IconData icon;
   final String label;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
 
   /// The link id of the user playlist [id].
   static String playlistId(String id) => 'playlist:$id';
 
   /// The link that opens the list of every playlist.
   static const allPlaylistsId = 'playlists';
+
+  /// The Library root, which the Material rail's Library destination opens
+  /// while a link is open.
+  static const libraryRootId = 'library';
 }
 
-/// The Library link open in the SpotiFLAC sidebar, or null for the Library
+/// The Library link open in the Mornye sidebar, or null for the Library
 /// root, which the first Library link stands for.
 final desktopSidebarLink = ValueNotifier<String?>(null);
 
-/// The user's playlists listed in the SpotiFLAC sidebar.
-final desktopSidebarPlaylistsProvider = Provider<List<UserPlaylistCollection>>(
-  (ref) => ref.watch(libraryCollectionsProvider.select((s) => s.playlists)),
-);
+/// The user's playlists listed in the sidebar, in their custom order while the
+/// Library uses it.
+final desktopSidebarPlaylistsProvider = Provider<List<UserPlaylistCollection>>((
+  ref,
+) {
+  final playlists = ref.watch(
+    libraryCollectionsProvider.select((s) => s.playlists),
+  );
+  final order = ref.watch(playlistOrderProvider);
+  return order.sort == PlaylistSort.custom
+      ? order.arrange(playlists)
+      : playlists;
+});
 
-/// The profile in the SpotiFLAC sidebar's account row, once it has loaded.
-final desktopSidebarProfileProvider = Provider<UserProfile?>(
-  (ref) => ref.watch(userProfileProvider).value,
-);
+/// The profile in the Mornye sidebar's account row and on the Material
+/// rail's Settings, once it has loaded.
+final desktopSidebarProfileProvider = Provider<UserProfile?>((ref) {
+  final profile = ref.watch(userProfileProvider).value;
+  if (profile != null) return profile;
+  final name = ref.watch(userProfileNameProvider);
+  return name.isEmpty ? null : UserProfile(name: name);
+});
 
 /// A top-level desktop destination.
 class DesktopDestination {
@@ -78,23 +110,51 @@ class DesktopDestination {
     required this.icon,
     required this.selectedIcon,
     required this.label,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   final ShellTab tab;
   final IconData icon;
   final IconData selectedIcon;
   final String label;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
+
+  /// Settings holds the profile, so on the Material rail it wears the
+  /// profile's picture and name.
+  bool get _wearsProfile => tab == ShellTab.settings;
+
+  Widget _railIcon({required bool selected}) {
+    if (_wearsProfile) return const _RailProfilePicture();
+    final child = AppIcon(selected ? selectedIcon : icon);
+    final watch = watchCount;
+    if (watch == null) return child;
+    return NavigationBadge(watchCount: watch, animate: false, child: child);
+  }
+}
+
+/// The profile picture on the rail's Settings, as large as the app's icon
+/// at the other end of the rail.
+class _RailProfilePicture extends ConsumerWidget {
+  const _RailProfilePicture();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(desktopSidebarProfileProvider);
+    return ProfileAvatar(
+      name: profile?.name ?? '',
+      photoPath: profile?.photoPath,
+      size: 40,
+    );
+  }
 }
 
 /// The desktop shell: navigation on the leading edge, the content pane and
 /// the trailing inspector.
 ///
-/// Material uses [DesktopNavigationRail] and the player bar docked across the bottom. SpotiFLAC follows Music: the
-/// [DesktopSidebar] runs the full window height, and the player floats as a
-/// glass capsule at the bottom of the content pane, which pads its pages so
-/// their last rows scroll clear of it.
+/// Material uses [DesktopNavigationRail], Mornye [DesktopSidebar], both the
+/// full height of the window. The player floats over the bottom of the
+/// content pane, as a card or a glass capsule, and the pane pads its pages
+/// so their last rows scroll clear of it.
 ///
 /// On macOS the window content reaches under a transparent title bar
 /// ([desktopTitleBarInContent]): the traffic lights sit over the top of the
@@ -104,7 +164,7 @@ class DesktopDestination {
 /// Now Playing covers the whole window while [desktopNowPlayingOpen] is
 /// set. Lyrics and Up Next ([desktopInspectorPanel]) sit beside the content
 /// from [desktopInspectorBesideBreakpoint] and float over it below that.
-class DesktopShellLayout extends StatelessWidget {
+class DesktopShellLayout extends ConsumerWidget {
   const DesktopShellLayout({
     super.key,
     required this.destinations,
@@ -118,20 +178,21 @@ class DesktopShellLayout extends StatelessWidget {
     this.nowPlaying = const DesktopNowPlaying(),
   });
 
-  /// Destinations in [desktopDestinationTabs] order; Cmd/Ctrl+1..5 follow it.
+  /// Destinations in [desktopDestinationTabs] order; Cmd/Ctrl+1..6 follow it.
   final List<DesktopDestination> destinations;
   final ShellTab? selected;
   final ValueChanged<ShellTab> onSelected;
   final Widget body;
 
-  /// SpotiFLAC: the Library pages listed under the sidebar's Library heading.
+  /// Mornye: the Library pages listed under the sidebar's Library heading.
   /// The first stands for the Library destination itself.
   final List<DesktopSidebarLink> libraryLinks;
 
-  /// SpotiFLAC: opens a Library link or a playlist from the sidebar.
+  /// Opens a Library link or a playlist from the Mornye sidebar, or a
+  /// playlist from the expanded Material rail.
   final ValueChanged<String>? onOpenLibraryLink;
 
-  /// SpotiFLAC: opens the profile from the sidebar's account row.
+  /// Mornye: opens the profile from the sidebar's account row.
   final VoidCallback? onOpenProfile;
   final Widget playerBar;
   final Widget nowPlaying;
@@ -141,10 +202,27 @@ class DesktopShellLayout extends StatelessWidget {
   /// the last full window size, so its pages keep their layout and state
   /// while the window is small.
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+  Widget build(BuildContext context, WidgetRef ref) {
+    final enabled = ref.watch(playerUiEnabledProvider);
+    final hasTrack = ref.watch(
+      currentMediaItemProvider.select((state) => state.value != null),
+    );
+    return ValueListenableBuilder<bool>(
+      valueListenable: desktopPlayerDismissed,
+      builder: (context, dismissed, _) =>
+          _window(enabled && (!dismissed || hasTrack)),
+    );
+  }
+
+  Widget _window(bool show) => ValueListenableBuilder<bool>(
     valueListenable: desktopMiniPlayerOpen,
     builder: (context, mini, window) {
-      final mediaQuery = MediaQuery.of(context);
+      mini = mini && show;
+      var mediaQuery = MediaQuery.of(context);
+      // The pages' own bars are the window's top row.
+      if (desktopOwnTitleBarPlatform) {
+        mediaQuery = mediaQuery.removePadding(removeTop: true);
+      }
       if (!mini) _fullWindowSize = mediaQuery.size;
       final full = mini ? _fullWindowSize : null;
       // Follow native resize frames instead of running a second animation
@@ -213,117 +291,479 @@ class DesktopShellLayout extends StatelessWidget {
         ),
       );
     },
-    child: Builder(builder: _nowPlayingOrShell),
+    child: Builder(builder: (context) => _nowPlayingOrShell(context, show)),
   );
 
   /// The window's size before the mini player shrank it.
   static Size? _fullWindowSize;
 
-  /// Now Playing covers the whole window, as Music's player does. The
-  /// destinations keep their state underneath, but stop painting and
-  /// ticking.
-  Widget _nowPlayingOrShell(BuildContext context) =>
+  /// Now Playing covers the whole window. The destinations keep their state
+  /// underneath, but stop painting and ticking once it has opened.
+  Widget _nowPlayingOrShell(BuildContext context, bool showPlayer) =>
       ValueListenableBuilder<bool>(
         valueListenable: desktopNowPlayingOpen,
-        builder: (context, nowPlayingOpen, shell) => Stack(
-          fit: StackFit.expand,
-          children: [
-            Visibility(
-              visible: !nowPlayingOpen,
-              maintainState: true,
-              child: shell!,
-            ),
-            if (nowPlayingOpen)
-              KeyedSubtree(
-                key: const ValueKey('desktop-now-playing'),
-                child: nowPlaying,
-              ),
-          ],
+        builder: (context, nowPlayingOpen, shell) => _NowPlayingTransition(
+          open: nowPlayingOpen && showPlayer,
+          shell: shell!,
+          nowPlaying: nowPlaying,
         ),
-        child: Builder(builder: _shell),
+        child: _WindowBreakpoints(
+          builder: (context, breakpoints) => _titleBarColored(
+            context,
+            _shell(context, showPlayer, breakpoints),
+          ),
+        ),
       );
 
-  Widget _shell(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    if (context.isSpotiFLAC) {
-      // The sidebar always shows; the page background shows around the
-      // inset panel.
+  /// A native title bar takes the color it sits on: the Mornye sidebar's,
+  /// or the window's around the Material rail. The app's own window buttons
+  /// sit on the page, or on the sidebar in a right-to-left language.
+  Widget _titleBarColored(BuildContext context, Widget shell) =>
+      ValueListenableBuilder<Color?>(
+        valueListenable: ShellNavigationService.chromeSurface,
+        builder: (context, tint, shell) {
+          final surface = Theme.of(context).colorScheme.surface;
+          return DesktopTitleBarColor(
+            layer: 1,
+            color: !context.isMornye
+                ? surface
+                : desktopOwnTitleBarFor(context) &&
+                      !_underWindowButtons(context)
+                ? tint ?? surface
+                : DesktopSidebar.panelColor(context, tint),
+            child: shell!,
+          );
+        },
+        child: shell,
+      );
+
+  Widget _shell(
+    BuildContext context,
+    bool showPlayer,
+    _ShellBreakpoints breakpoints,
+  ) {
+    if (context.isMornye) {
+      // The sidebar always shows, full height against the window's edges.
       return ColoredBox(
         color: Theme.of(context).colorScheme.surface,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            DesktopSidebar(
-              destinations: destinations,
-              selected: selected,
-              onSelected: onSelected,
-              libraryLinks: libraryLinks,
-              onOpenLibraryLink: onOpenLibraryLink,
-              onOpenProfile: onOpenProfile,
+            _SidebarRoom(
+              child: DesktopSidebar(
+                destinations: destinations,
+                selected: selected,
+                onSelected: onSelected,
+                libraryLinks: libraryLinks,
+                onOpenLibraryLink: onOpenLibraryLink,
+                onOpenProfile: onOpenProfile,
+              ),
             ),
             Expanded(
               key: const ValueKey('desktop-content'),
               child: _DesktopContentArea(
-                overlayInspector: desktopInspectorOverlays(width),
+                inspectorFitsBeside: breakpoints.besideFits,
                 body: body,
-                floatingPlayer: playerBar,
-                titleBarDrag: true,
+                player: playerBar,
+                showPlayer: showPlayer,
               ),
             ),
           ],
         ),
       );
     }
-    final railBackground = Theme.of(context).colorScheme.surfaceContainer;
-    return Column(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        // The page's own color, so the rail's panel floats on the window.
+        ColoredBox(
+          color: Theme.of(context).colorScheme.surface,
+          child: Column(
             children: [
-              ColoredBox(
-                color: railBackground,
-                child: Column(
-                  children: [
-                    // The traffic lights sit above the rail.
-                    if (desktopTitleBarInContentFor(context))
-                      const SizedBox(
-                        height: desktopTitleBarHeight,
-                        width: desktopWindowControlsWidth,
-                        child: DesktopWindowDragArea(zoomOnDoubleClick: true),
-                      ),
-                    // Collapsed by default and always below
-                    // [desktopExpandedRailBreakpoint]; the sidebar shortcut
-                    // expands it in wider windows.
-                    Expanded(
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: desktopSidebarCollapsed,
-                        builder: (context, collapsed, _) =>
-                            DesktopNavigationRail(
-                              destinations: destinations,
-                              selected: selected,
-                              onSelected: onSelected,
-                              extended:
-                                  !collapsed &&
-                                  width >= desktopExpandedRailBreakpoint,
-                            ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              // The traffic lights sit above the rail, in at least the
+              // window width the rail has at the default size.
+              if (desktopTitleBarInContentFor(context))
+                SizedBox(
+                  height: desktopTitleBarHeightFor(context),
+                  width: math.max(
+                    desktopWindowControlsWidthFor(context),
+                    desktopCollapsedRailWidth / AdaptiveUiScale.of(context),
+                  ),
+                  child: const DesktopWindowDragArea(zoomOnDoubleClick: true),
+                )
+              else if (_underWindowButtons(context))
+                SizedBox(height: desktopTitleBarHeightFor(context)),
+              // Expanded by default and always collapsed below
+              // [desktopExpandedRailBreakpoint]; the rail's menu button and
+              // the sidebar shortcut toggle it in wider windows.
               Expanded(
-                child: _DesktopContentArea(
-                  overlayInspector: desktopInspectorOverlays(width),
-                  body: body,
-                  titleBarDrag: true,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: desktopSidebarCollapsed,
+                  builder: (context, collapsed, _) {
+                    final wide = breakpoints.wide;
+                    return DesktopNavigationRail(
+                      destinations: destinations,
+                      selected: selected,
+                      onSelected: onSelected,
+                      extended: !collapsed && wide,
+                      onToggleExtended: wide ? toggleDesktopSidebar : null,
+                      onOpenLibraryLink: onOpenLibraryLink,
+                    );
+                  },
                 ),
               ),
             ],
           ),
         ),
-        playerBar,
+        Expanded(
+          child: _DesktopContentArea(
+            inspectorFitsBeside: breakpoints.besideFits,
+            body: DesktopPlayerTuck(page: selected, child: body),
+            player: playerBar,
+            showPlayer: showPlayer,
+          ),
+        ),
       ],
+    );
+  }
+}
+
+/// Whether the navigation has the window buttons over it: they stay at the
+/// window's right, where a right-to-left language puts the navigation.
+bool _underWindowButtons(BuildContext context) =>
+    desktopOwnTitleBarFor(context) &&
+    Directionality.of(context) == TextDirection.rtl;
+
+/// The Material island over the bottom of the pane. It rises into place on
+/// the surface spring and drops away on M3's standard accelerate curve, and
+/// messages float above it meanwhile.
+class _IslandPresence extends StatefulWidget {
+  const _IslandPresence({required this.shown, required this.child});
+
+  final bool shown;
+  final Widget child;
+
+  @override
+  State<_IslandPresence> createState() => _IslandPresenceState();
+}
+
+class _IslandPresenceState extends State<_IslandPresence>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    value: widget.shown ? 1 : 0,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    desktopNowPlayingOpen.addListener(_liftMessages);
+    _liftMessages();
+  }
+
+  /// After the frame, since a message on screen follows the value.
+  void _liftMessages() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted) return;
+    // Now Playing covers the island with the rest of the window.
+    messageLift.value = widget.shown && !desktopNowPlayingOpen.value
+        ? DesktopPlayerBar.insetOf(context)
+        : 0;
+  });
+
+  @override
+  void didUpdateWidget(_IslandPresence oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.shown == oldWidget.shown) return;
+    _liftMessages();
+    if (widget.shown) {
+      final motion = AppMotion.surface(context);
+      _controller.animateTo(1, duration: motion.duration, curve: motion.curve);
+    } else if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 0;
+    } else {
+      _controller.animateBack(
+        0,
+        duration: MotionPace.duration(const Duration(milliseconds: 200)),
+        curve: Easing.standardAccelerate,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    desktopNowPlayingOpen.removeListener(_liftMessages);
+    WidgetsBinding.instance.addPostFrameCallback((_) => messageLift.value = 0);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    child: widget.child,
+    builder: (context, island) {
+      final value = _controller.value;
+      if (value == 0) return const SizedBox.shrink();
+      // It slides out past the window's edge, shadow and all.
+      return Transform.translate(
+        offset: Offset(0, (1 - value) * DesktopPlayerBar.insetOf(context)),
+        child: island,
+      );
+    },
+  );
+}
+
+/// How far the computer's Now Playing has opened, from 0 (closed) to 1
+/// (open), so its own parts can move with the window's transition.
+class DesktopNowPlayingProgress extends InheritedWidget {
+  const DesktopNowPlayingProgress({
+    super.key,
+    required this.progress,
+    required super.child,
+  });
+
+  final Animation<double> progress;
+
+  /// The transition's progress, or null outside the shell.
+  static Animation<double>? of(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<DesktopNowPlayingProgress>()
+      ?.progress;
+
+  @override
+  bool updateShouldNotify(DesktopNowPlayingProgress oldWidget) =>
+      progress != oldWidget.progress;
+}
+
+/// Opens and closes the full-window Now Playing over [shell]. Material fades
+/// it in on the effects spring while it rises 24dp on the slow spatial
+/// spring and exits with a shorter eased fade.
+/// Mornye slides it, opaque, up from the window's bottom and back down, as
+/// the reference app does. The shell keeps painting until the entrance ends and
+/// Now Playing stays mounted until the exit ends, so either can reverse
+/// midway (Esc during the entrance). Reduced motion swaps at once.
+class _NowPlayingTransition extends StatefulWidget {
+  const _NowPlayingTransition({
+    required this.open,
+    required this.shell,
+    required this.nowPlaying,
+  });
+
+  final bool open;
+  final Widget shell;
+  final Widget nowPlaying;
+
+  @override
+  State<_NowPlayingTransition> createState() => _NowPlayingTransitionState();
+}
+
+class _NowPlayingTransitionState extends State<_NowPlayingTransition>
+    with SingleTickerProviderStateMixin {
+  static const double _rise = 24;
+
+  /// The resting value of [_fade] and [_move] before the first entrance.
+  /// The entrances themselves are the style's springs; reduced motion
+  /// opens and closes at once.
+  static const _initialEntrance = AppMotionSpec(
+    Duration(milliseconds: 220),
+    Curves.easeOutCubic,
+  );
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    value: widget.open ? 1 : 0,
+  )..addStatusListener(_updateVisibility);
+
+  // Only the endpoints hide the shell or unmount the player. Between them
+  // the player's transform and fade can move without rebuilding focus.
+  void _updateVisibility(AnimationStatus status) {
+    if (status.isCompleted || status.isDismissed) setState(() {});
+  }
+
+  // The entrance in use: the fade covers the first [_fadeEnd] of it.
+  AppMotionSpec _fade = _initialEntrance;
+  AppMotionSpec _move = _initialEntrance;
+  double _fadeEnd = 1;
+  double _distance = 0;
+
+  // Where the exit started, so Esc during the entrance fades out from
+  // there instead of jumping to the exit's start.
+  double _exitFrom = 1;
+  double _exitOpacity = 1;
+  double _exitOffset = 0;
+  Curve _exitCurve = Easing.standardAccelerate;
+
+  bool _slides = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) && _controller.isAnimating) {
+      _controller.value = widget.open ? 1 : 0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_NowPlayingTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.open == oldWidget.open) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = widget.open ? 1 : 0;
+      return;
+    }
+    // Mornye slides the whole player up from the window's bottom and back
+    // down, eased over 300 ms both ways, from where it is.
+    _slides = context.isMornye;
+    if (_slides) {
+      final slide = MotionPace.duration(const Duration(milliseconds: 300));
+      _controller.duration = slide;
+      _controller.reverseDuration = slide;
+      widget.open ? _controller.forward() : _controller.reverse();
+      return;
+    }
+    if (widget.open) {
+      _fade = AppMotion.effects(context, _initialEntrance);
+      _move = AppMotion.spatialSlow(context, _initialEntrance);
+      _distance = materialExpressiveEnabled(context) ? _rise : 0;
+      // Mornye only fades, so its entrance ends with the fade.
+      final entrance = _distance == 0 || _fade.duration > _move.duration
+          ? _fade.duration
+          : _move.duration;
+      _fadeEnd = _fade.duration.inMicroseconds / entrance.inMicroseconds;
+      _controller.duration = entrance;
+      _controller.forward();
+    } else {
+      _exitFrom = _controller.value;
+      _exitOpacity = _entranceOpacity(_exitFrom);
+      _exitOffset = _entranceOffset(_exitFrom);
+      _exitCurve = context.isMornye
+          ? MornyeMotion.effectsFast.curve
+          : Easing.standardAccelerate;
+      _controller.reverseDuration = MotionPace.duration(
+        context.isMornye
+            ? const Duration(milliseconds: 160)
+            : const Duration(milliseconds: 200),
+      );
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double _entranceOpacity(double t) =>
+      _fade.curve.transform((t / _fadeEnd).clamp(0.0, 1.0));
+
+  double _entranceOffset(double t) =>
+      _distance * (1 - _move.curve.transform(t));
+
+  Widget _movePlayer(BuildContext context, Widget? child) {
+    final t = _controller.value;
+    if (_slides) {
+      return FractionalTranslation(
+        translation: Offset(0, 1 - Curves.easeInOut.transform(t)),
+        child: child,
+      );
+    }
+    final opacity = widget.open
+        ? _entranceOpacity(t)
+        : _exitFrom <= 0
+        ? 0.0
+        : _exitOpacity * (1 - _exitCurve.transform(1 - t / _exitFrom));
+    return Transform.translate(
+      offset: Offset(0, widget.open ? _entranceOffset(t) : _exitOffset),
+      child: Opacity(
+        key: const ValueKey('desktop-now-playing-fade'),
+        opacity: opacity.clamp(0.0, 1.0),
+        child: child,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shellChild = RepaintBoundary(
+      child: IgnorePointer(
+        ignoring: widget.open,
+        child: ExcludeFocus(excluding: widget.open, child: widget.shell),
+      ),
+    );
+    final nowPlayingChild = RepaintBoundary(
+      child: KeyedSubtree(
+        key: const ValueKey('desktop-now-playing'),
+        child: DesktopNowPlayingProgress(
+          progress: _controller,
+          child: widget.nowPlaying,
+        ),
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Visibility(
+          visible: !widget.open || !_controller.isCompleted,
+          maintainState: true,
+          child: shellChild,
+        ),
+        // Focus leaves either surface as soon as the other opens, so a
+        // field underneath cannot take Space while the player moves.
+        if (widget.open || !_controller.isDismissed)
+          IgnorePointer(
+            ignoring: !widget.open,
+            child: ExcludeFocus(
+              excluding: !widget.open,
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: _movePlayer,
+                child: nowPlayingChild,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+typedef _ShellBreakpoints = ({bool wide, bool besideFits});
+
+/// Builds the shell again only when the window crosses a breakpoint, so a
+/// resize frame does not build the sidebar, rail and inspectors again.
+class _WindowBreakpoints extends StatefulWidget {
+  const _WindowBreakpoints({required this.builder});
+
+  final Widget Function(BuildContext context, _ShellBreakpoints breakpoints)
+  builder;
+
+  @override
+  State<_WindowBreakpoints> createState() => _WindowBreakpointsState();
+}
+
+class _WindowBreakpointsState extends State<_WindowBreakpoints> {
+  _ShellBreakpoints? _breakpoints;
+  Widget? _shell;
+
+  @override
+  void didUpdateWidget(_WindowBreakpoints oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _shell = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final breakpoints = (
+      wide: width >= desktopExpandedRailBreakpoint,
+      besideFits: width >= desktopInspectorBesideBreakpoint,
+    );
+    if (breakpoints != _breakpoints) {
+      _breakpoints = breakpoints;
+      _shell = null;
+    }
+    // A Builder of its own, so the shell's other dependencies rebuild it.
+    return _shell ??= Builder(
+      builder: (context) => widget.builder(context, breakpoints),
     );
   }
 }
@@ -342,9 +782,14 @@ class _PaneMediaQuery extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final mediaQuery = MediaQuery.of(context);
+      final rtl = Directionality.of(context) == TextDirection.rtl;
       var data = mediaQuery
           .copyWith(size: Size(constraints.maxWidth, constraints.maxHeight))
-          .removePadding(removeLeft: true, removeBottom: true);
+          .removePadding(
+            removeLeft: !rtl,
+            removeRight: rtl,
+            removeBottom: true,
+          );
       if (bottomInset > 0) {
         data = data.copyWith(
           padding: data.padding.copyWith(bottom: bottomInset),
@@ -356,59 +801,103 @@ class _PaneMediaQuery extends StatelessWidget {
   );
 }
 
-/// The content pane, the trailing inspector and, in SpotiFLAC, the floating
-/// player. Pages bring their own search fields (Home, Library), so there is
-/// no shell search bar above them.
+/// The narrowest pane that fits the Mornye capsule beside the glass inspector.
+const double _capsuleBesideInspectorWidth = mornyeGlassInspectorWidth + 520;
+
+/// The content pane, the trailing inspector and the floating player. The top
+/// of the pane is the window's title bar row, where a drag moves the window.
+/// Pages bring their own search fields (Home, Library), so there is no shell
+/// search bar above them.
 class _DesktopContentArea extends StatelessWidget {
   const _DesktopContentArea({
-    required this.overlayInspector,
+    required this.inspectorFitsBeside,
     required this.body,
-    this.floatingPlayer,
-    this.titleBarDrag = false,
+    required this.player,
+    required this.showPlayer,
   });
 
-  final bool overlayInspector;
+  /// Whether the window is wide enough for the inspector beside the pane.
+  final bool inspectorFitsBeside;
   final Widget body;
 
-  /// The SpotiFLAC player capsule, floating over the bottom of the pane.
-  final Widget? floatingPlayer;
+  /// Floats over the bottom of the pane while [showPlayer].
+  final Widget player;
+  final bool showPlayer;
 
-  /// Whether the top of the pane is the window's title bar row, where a
-  /// drag moves the window.
-  final bool titleBarDrag;
+  static final Listenable _chromeListenable = Listenable.merge([
+    desktopInspectorPanel,
+    desktopWindowFullScreen,
+  ]);
 
   @override
   Widget build(BuildContext context) {
-    final player = floatingPlayer;
-    final playerInset = player == null ? 0.0 : DesktopPlayerBar.floatingInset;
-    return ValueListenableBuilder<DesktopInspectorPanel?>(
-      valueListenable: desktopInspectorPanel,
-      builder: (context, panel, _) {
-        final content = Stack(
-          fit: StackFit.expand,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // A semantics container keeps the tab navigators'
-                // modal barriers from hiding the sidebar.
-                Expanded(
-                  key: const ValueKey('desktop-pages'),
-                  child: Semantics(
-                    container: true,
-                    child: _PaneMediaQuery(
-                      bottomInset: playerInset,
-                      child: body,
-                    ),
-                  ),
+    final playerInset = showPlayer ? DesktopPlayerBar.insetOf(context) : 0.0;
+    final mornye = context.isMornye;
+    final pages = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // A semantics container keeps the tab navigators'
+        // modal barriers from hiding the sidebar.
+        Expanded(
+          key: const ValueKey('desktop-pages'),
+          child: Semantics(
+            container: true,
+            child: _PaneMediaQuery(bottomInset: playerInset, child: body),
+          ),
+        ),
+      ],
+    );
+    return ListenableBuilder(
+      listenable: _chromeListenable,
+      builder: (context, _) {
+        final panel = showPlayer ? desktopInspectorPanel.value : null;
+        // Material keeps the inspector beside a page with room left for it,
+        // and floats it over the page as a side sheet otherwise.
+        if (!mornye) {
+          final panes = <bool, Widget>{};
+          return LayoutBuilder(
+            builder: (context, area) {
+              final floats = materialInspectorFloats(area.maxWidth);
+              reportDesktopInspectorFloats(floats);
+              return panes[floats] ??= _pane(context, panel, pages, floats);
+            },
+          );
+        }
+        reportDesktopInspectorFloats(!inspectorFitsBeside);
+        return _pane(context, panel, pages, !inspectorFitsBeside);
+      },
+    );
+  }
+
+  /// The pane with the inspector beside it or, when [overlayInspector],
+  /// over it.
+  Widget _pane(
+    BuildContext context,
+    DesktopInspectorPanel? panel,
+    Widget pages,
+    bool overlayInspector,
+  ) {
+    final playerInset = showPlayer ? DesktopPlayerBar.insetOf(context) : 0.0;
+    final mornye = context.isMornye;
+    Widget buildContent(bool beside) {
+      final motion = desktopInspectorMotion(context);
+      final stack = Stack(
+        fit: StackFit.expand,
+        children: [
+          pages,
+          if (mornye && showPlayer)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: DesktopPlayerBar.floatingMargin,
+              child: AnimatedPadding(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : motion.duration,
+                curve: motion.curve,
+                padding: EdgeInsetsDirectional.only(
+                  end: beside && panel != null ? mornyeGlassInspectorWidth : 0,
                 ),
-              ],
-            ),
-            if (player != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: DesktopPlayerBar.floatingMargin,
                 child: LayoutBuilder(
                   builder: (context, constraints) => Center(
                     child: SizedBox(
@@ -420,52 +909,154 @@ class _DesktopContentArea extends StatelessWidget {
                   ),
                 ),
               ),
-            // A narrow window's inspector floats above the player.
-            PositionedDirectional(
-              top: 0,
-              bottom: playerInset,
-              end: 0,
-              width: desktopInspectorWidth,
-              child: DesktopInspectorTransition(
-                key: const ValueKey('desktop-inspector-overlay'),
-                panel: overlayInspector ? panel : null,
-                overlay: true,
-                builder: (context, panel) =>
-                    DesktopInspector(panel: panel, overlay: true),
-              ),
             ),
-          ],
-        );
-        // One structure for every state, so opening the inspector never
-        // remounts the destinations.
-        final pane = Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(child: content),
-            DesktopInspectorTransition(
-              key: const ValueKey('desktop-inspector-beside'),
-              panel: overlayInspector ? null : panel,
-              builder: (context, panel) => DesktopInspector(panel: panel),
+          if (!mornye) ...[
+            Positioned.fill(
+              child: _InspectorScrim(open: overlayInspector && panel != null),
             ),
-          ],
-        );
-        if (!titleBarDrag || !desktopTitleBarInContentFor(context)) return pane;
-        // Pages keep their clicks in the title bar row; a drag that
-        // starts on it moves the window.
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            pane,
-            const Positioned(
-              top: 0,
+            Positioned(
               left: 0,
               right: 0,
-              height: desktopTitleBarHeight,
-              child: DesktopWindowDragArea(),
+              bottom: DesktopPlayerBar.islandMargin,
+              height: DesktopPlayerBar.islandHeight,
+              child: _IslandPresence(shown: showPlayer, child: player),
             ),
           ],
-        );
+          // A narrow window's inspector floats above the player.
+          PositionedDirectional(
+            top: 0,
+            bottom: beside ? 0 : playerInset,
+            end: 0,
+            width: mornye ? mornyeGlassInspectorWidth : desktopInspectorWidth,
+            child: DesktopInspectorTransition(
+              key: const ValueKey('desktop-inspector-overlay'),
+              panel: overlayInspector ? panel : null,
+              overlay: true,
+              builder: (context, panel) =>
+                  DesktopInspector(panel: panel, overlay: true),
+            ),
+          ),
+        ],
+      );
+      return stack;
+    }
+
+    // Mornye's glass runs the window's height and the capsule moves
+    // beside it, while the pane has room for the two.
+    Widget? besideContent;
+    Widget? stackedContent;
+    final content = LayoutBuilder(
+      builder: (context, pane) {
+        final content =
+            mornye &&
+                overlayInspector &&
+                pane.maxWidth >= _capsuleBesideInspectorWidth
+            ? (besideContent ??= buildContent(true))
+            : (stackedContent ??= buildContent(false));
+        return desktopOwnTitleBarPlatform
+            ? DesktopWindowButtonRoom(
+                rightInset: _AreaWidth.rightInsetOf(context, pane.maxWidth),
+                child: content,
+              )
+            : content;
       },
+    );
+    // One structure for every state, so opening the inspector never
+    // remounts the destinations.
+    final pane = Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: content),
+        DesktopInspectorTransition(
+          key: const ValueKey('desktop-inspector-beside'),
+          panel: overlayInspector ? null : panel,
+          builder: (context, panel) => DesktopInspector(panel: panel),
+        ),
+      ],
+    );
+    if (desktopOwnTitleBarPlatform) {
+      return LayoutBuilder(
+        builder: (context, area) =>
+            _AreaWidth(width: area.maxWidth, child: pane),
+      );
+    }
+    if (!desktopTitleBarInContentFor(context)) return pane;
+    // Pages keep their clicks in the title bar row; a drag that starts on
+    // it moves the window.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        pane,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: desktopTitleBarHeightFor(context),
+          child: const DesktopWindowDragArea(),
+        ),
+      ],
+    );
+  }
+}
+
+/// The width [_DesktopContentArea] has for its pane and the inspector.
+class _AreaWidth extends InheritedWidget {
+  const _AreaWidth({required this.width, required super.child});
+
+  final double width;
+
+  /// How far the right edge of a pane [pane] wide is from the window's: the
+  /// inspector is between them, or a right-to-left window's navigation.
+  static double rightInsetOf(BuildContext context, double pane) {
+    final area = context
+        .dependOnInheritedWidgetOfExactType<_AreaWidth>()!
+        .width;
+    return Directionality.of(context) == TextDirection.rtl
+        ? math.max(0, MediaQuery.sizeOf(context).width - area)
+        : area - pane;
+  }
+
+  @override
+  bool updateShouldNotify(_AreaWidth oldWidget) => width != oldWidget.width;
+}
+
+/// Material's scrim while the inspector floats over the page as a side
+/// sheet: a click on the page closes the sheet rather than reaching it.
+class _InspectorScrim extends StatelessWidget {
+  const _InspectorScrim({required this.open});
+
+  final bool open;
+
+  static void _close() => desktopInspectorPanel.value = null;
+
+  @override
+  Widget build(BuildContext context) {
+    final motion = desktopInspectorMotion(context);
+    return IgnorePointer(
+      ignoring: !open,
+      child: Semantics(
+        label: open
+            ? MaterialLocalizations.of(context).modalBarrierDismissLabel
+            : null,
+        onTap: open ? _close : null,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: _close,
+          child: AnimatedOpacity(
+            opacity: open ? 1 : 0,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : motion.duration,
+            curve: motion.curve,
+            child: ColoredBox(
+              color: Theme.of(
+                context,
+              ).colorScheme.scrim.withValues(alpha: 0.12),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -473,332 +1064,26 @@ class _DesktopContentArea extends StatelessWidget {
 int _positionOf(List<DesktopDestination> destinations, ShellTab tab) =>
     destinations.indexWhere((destination) => destination.tab == tab) + 1;
 
-/// Material 3 Expressive navigation rail for desktop windows: collapsed, or
-/// expanded to [desktopSidebarWidth] when [extended], with Settings anchored
-/// at the bottom.
-class DesktopNavigationRail extends StatelessWidget {
-  const DesktopNavigationRail({
-    super.key,
-    required this.destinations,
-    required this.selected,
-    required this.onSelected,
-    required this.extended,
-  });
+/// Gives [DesktopSidebar] its width for the window, so a resize frame lays
+/// the sidebar out again without building it.
+class _SidebarRoom extends StatelessWidget {
+  const _SidebarRoom({required this.child});
 
-  final List<DesktopDestination> destinations;
-  final ShellTab? selected;
-  final ValueChanged<ShellTab> onSelected;
-  final bool extended;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final background = colorScheme.surfaceContainer;
-    if (!materialExpressiveEnabled(context)) {
-      // Reduced motion keeps Flutter's rail; Settings stays last.
-      final index = destinations.indexWhere((d) => d.tab == selected);
-      return NavigationRail(
-        extended: extended,
-        minExtendedWidth: desktopSidebarWidth,
-        labelType: extended
-            ? NavigationRailLabelType.none
-            : NavigationRailLabelType.all,
-        backgroundColor: background,
-        selectedIndex: index < 0 ? null : index,
-        onDestinationSelected: (index) => onSelected(destinations[index].tab),
-        destinations: [
-          for (final destination in destinations)
-            NavigationRailDestination(
-              icon: Badge(
-                isLabelVisible: destination.badgeCount > 0,
-                label: Text('${destination.badgeCount}'),
-                child: AppIcon(destination.icon),
-              ),
-              selectedIcon: AppIcon(destination.selectedIcon),
-              label: Text(destination.label),
-            ),
-        ],
-      );
-    }
-    final primary = [
-      for (final destination in destinations)
-        if (destination.tab != ShellTab.settings) destination,
-    ];
-    final settings = destinations
-        .where((destination) => destination.tab == ShellTab.settings)
-        .firstOrNull;
-    final motion = AppMotion.spatial(
-      context,
-      const AppMotionSpec(Duration(milliseconds: 300), Curves.easeInOutCubic),
-    );
-    // One expansion value drives the width, every pill and every label, so
-    // the rail morphs continuously instead of swapping layouts at the end.
-    return TweenAnimationBuilder<double>(
-      tween: Tween(end: extended ? 1 : 0),
-      duration: motion.duration,
-      curve: motion.curve,
-      builder: (context, expansion, _) {
-        Widget item(DesktopDestination destination) => _RailDestination(
-          key: ValueKey('desktop-rail:${destination.tab.name}'),
-          destination: destination,
-          selected: destination.tab == selected,
-          expansion: expansion,
-          onTap: () => onSelected(destination.tab),
-        );
-        final gap = lerpDouble(4, desktopRailItemGap, expansion)!;
-        return ColoredBox(
-          color: background,
-          child: SizedBox(
-            width: lerpDouble(
-              desktopCollapsedRailWidth,
-              desktopSidebarWidth,
-              expansion,
-            ),
-            child: ClipRect(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Column(
-                        children: [
-                          for (final (index, destination)
-                              in primary.indexed) ...[
-                            if (index > 0) SizedBox(height: gap),
-                            item(destination),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (settings != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: item(settings),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => SizedBox(
+    width: DesktopSidebar.widthFor(MediaQuery.sizeOf(context).width),
+    child: child,
+  );
 }
 
-/// One Material rail destination at [expansion] (0 collapsed, 1 expanded).
-///
-/// Collapsed, a 56x32 indicator holds the icon with the label below it.
-/// Expanded, a 56dp pill hugs the icon and the label beside it, as M3
-/// Expressive specifies. In between the pill grows from one shape to the
-/// other around a fixed icon, and the labels cross-fade, so collapsing and
-/// expanding never jump. Only the indicator (with the label below it while
-/// collapsed) takes clicks and hover.
-class _RailDestination extends StatefulWidget {
-  const _RailDestination({
-    super.key,
-    required this.destination,
-    required this.selected,
-    required this.expansion,
-    required this.onTap,
-  });
-
-  final DesktopDestination destination;
-  final bool selected;
-  final double expansion;
-  final VoidCallback onTap;
-
-  /// Distance from the rail's leading edge to the indicator, centering the
-  /// 56dp collapsed indicator in the 96dp collapsed rail.
-  static const double _inset = (desktopCollapsedRailWidth - 56) / 2;
-
-  @override
-  State<_RailDestination> createState() => _RailDestinationState();
-}
-
-class _RailDestinationState extends State<_RailDestination> {
-  bool _hovered = false;
-  bool _focused = false;
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final textTheme = theme.textTheme;
-    final destination = widget.destination;
-    final selected = widget.selected;
-    final t = widget.expansion.clamp(0.0, 1.0);
-    const inset = _RailDestination._inset;
-
-    final expandedStyle = textTheme.labelLarge!.copyWith(
-      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-    );
-    final collapsedStyle = textTheme.labelMedium!.copyWith(
-      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-    );
-    // The expanded pill hugs its label, so measure it.
-    final labelWidth = (TextPainter(
-      text: TextSpan(text: destination.label, style: expandedStyle),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      maxLines: 1,
-    )..layout()).width;
-    final maxPillWidth = desktopSidebarWidth - inset * 2;
-    final expandedPillWidth = (16 + 24 + 8 + labelWidth + 16).clamp(
-      56.0,
-      maxPillWidth,
-    );
-
-    final height = lerpDouble(64, 56, t)!;
-    final pill = Rect.fromLTWH(
-      inset,
-      lerpDouble(4, 0, t)!,
-      lerpDouble(56, expandedPillWidth, t)!,
-      lerpDouble(32, 56, t)!,
-    );
-    // Collapsed, the label under the indicator belongs to the target too.
-    final target = Rect.lerp(Rect.fromLTWH(inset - 8, 0, 72, 64), pill, t)!;
-    final iconTop = pill.top + (pill.height - 24) / 2;
-    final collapsedLabel = (1 - t * 2).clamp(0.0, 1.0);
-    final expandedLabel = (t * 2 - 1).clamp(0.0, 1.0);
-
-    final foreground = selected
-        ? colorScheme.onSecondaryContainer
-        : colorScheme.onSurfaceVariant;
-    final stateOpacity = _pressed
-        ? 0.1
-        : _focused
-        ? 0.1
-        : _hovered
-        ? 0.08
-        : 0.0;
-    final motion = AppMotion.spatialFast(
-      context,
-      const AppMotionSpec(Duration(milliseconds: 200), Curves.easeOutCubic),
-    );
-
-    return Semantics(
-      container: true,
-      button: true,
-      selected: selected,
-      child: SizedBox(
-        height: height,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            // The selected indicator grows out from the pill's center.
-            Positioned.fromRect(
-              rect: pill,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: selected ? 1 : 0),
-                duration: motion.duration,
-                curve: motion.curve,
-                builder: (context, shown, _) => Center(
-                  child: FractionallySizedBox(
-                    widthFactor: shown.clamp(0.0, 1.0),
-                    heightFactor: 1,
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: colorScheme.secondaryContainer,
-                        shape: const StadiumBorder(),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            if (stateOpacity > 0)
-              Positioned.fromRect(
-                rect: pill,
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: foreground.withValues(alpha: stateOpacity),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-            PositionedDirectional(
-              start: inset + 16,
-              top: iconTop,
-              child: IconTheme.merge(
-                data: IconThemeData(color: foreground, size: 24),
-                child: Badge(
-                  isLabelVisible: destination.badgeCount > 0,
-                  label: Text('${destination.badgeCount}'),
-                  child: AppIcon(
-                    selected ? destination.selectedIcon : destination.icon,
-                  ),
-                ),
-              ),
-            ),
-            if (collapsedLabel > 0)
-              PositionedDirectional(
-                start: 0,
-                width: desktopCollapsedRailWidth,
-                top: 40,
-                child: Opacity(
-                  opacity: collapsedLabel,
-                  child: Text(
-                    destination.label,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: collapsedStyle.copyWith(
-                      color: selected
-                          ? colorScheme.onSurface
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
-            if (expandedLabel > 0)
-              PositionedDirectional(
-                // Slides in from under the icon as it fades in.
-                start: inset + 16 + 24 + 8 - 8 * (1 - expandedLabel),
-                width: expandedPillWidth - (16 + 24 + 8 + 16),
-                top: 0,
-                bottom: 0,
-                child: Opacity(
-                  opacity: expandedLabel,
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Text(
-                      destination.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: expandedStyle.copyWith(color: foreground),
-                    ),
-                  ),
-                ),
-              ),
-            Positioned.fromRect(
-              rect: target,
-              child: InkWell(
-                onTap: widget.onTap,
-                customBorder: const StadiumBorder(),
-                overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-                splashFactory: NoSplash.splashFactory,
-                onHover: (value) => setState(() => _hovered = value),
-                onFocusChange: (value) => setState(() => _focused = value),
-                onHighlightChanged: (value) => setState(() => _pressed = value),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The SpotiFLAC source-list sidebar, laid out like Music's: a rounded panel
-/// inset from the window edges, with the window controls and the sidebar
-/// button on top, then Search and the top-level destinations, the Library
-/// pages and the user's playlists under section headings, and the account
-/// row pinned at the bottom with Settings beside it. The panel takes a tint
-/// from the page's artwork color when the page sets one. The sidebar
-/// button, View > Hide Sidebar and Control-Command-S hide it completely.
+/// The Mornye source-list sidebar: a rounded panel
+/// inset from the window edges, with the window controls on top, then Search
+/// and the top-level destinations, the Library pages and the user's playlists
+/// under section headings, and the account row pinned at the bottom with
+/// Settings beside it and the Store over it. The panel takes a tint from the
+/// page's artwork color when the page sets one. It always shows.
 ///
 /// Without [onOpenLibraryLink] it lists the destinations alone, Library
 /// included.
@@ -814,16 +1099,15 @@ class DesktopSidebar extends ConsumerWidget {
   });
 
   /// Width of the panel.
-  static const double width = 210;
+  static const double width = 208;
 
-  /// Space between the panel and the window edges and content pane.
-  static const double margin = 8;
+  /// The narrowest the panel gets, from a 652 dp window down.
+  static const double narrowestWidth = 160;
 
-  /// Width the sidebar takes from the window.
-  static const double footprint = width + 2 * margin;
-
-  /// Corner radius of the panel.
-  static const double radius = 12;
+  /// The panel's width in a window [windowWidth] dp wide. Under 700 dp,
+  /// which only a larger Interface size reaches, it leaves the page room.
+  static double widthFor(double windowWidth) =>
+      (windowWidth - 492).clamp(narrowestWidth, width);
 
   final List<DesktopDestination> destinations;
   final ShellTab? selected;
@@ -842,10 +1126,19 @@ class DesktopSidebar extends ConsumerWidget {
 
   /// The panel fill: a step off the page background, tinted by the page's
   /// artwork color ([ShellNavigationService.chromeSurface]) when it has one.
+  /// How the panel's tint follows a page's backdrop.
+  static AppMotionSpec tintCrossFade(BuildContext context) =>
+      _SidebarBackdrop.crossFade(context);
+
   static Color panelColor(BuildContext context, Color? tint) {
     final scheme = Theme.of(context).colorScheme;
     final dark = scheme.brightness == Brightness.dark;
-    final base = dark ? const Color(0xff1e1e20) : const Color(0xffefeff3);
+    // Pure black keeps the sidebar gray it had before 5.5.
+    final base = !dark
+        ? const Color(0xffefeff3)
+        : MornyeTheme.pureBlackOf(context)
+        ? const Color(0xff1e1e20)
+        : const Color(0xff282828);
     if (tint == null) return base;
     return Color.lerp(base, tint, dark ? 0.32 : 0.18)!;
   }
@@ -867,33 +1160,29 @@ class DesktopSidebar extends ConsumerWidget {
         key: search ? const ValueKey('desktop-sidebar-search') : null,
         icon: destination.icon,
         label: destination.label,
-        badgeCount: destination.badgeCount,
+        watchCount: destination.watchCount,
         selected: destination.tab == selected,
-        tooltip: search
-            ? desktopTooltip(context, destination.label, DesktopCommand.search)
-            : desktopDestinationTooltip(
-                context,
-                destination.label,
-                _positionOf(destinations, destination.tab),
-              ),
         onTap: search
             ? ShellNavigationService.requestSearch
             : () => onSelected(destination.tab),
       );
     }
 
-    // Search leads the list, as in Music.
+    // Search leads the list. The Store is set up once, so it waits at the
+    // bottom with Settings.
     final topLevel = [
-      for (final tab in [ShellTab.search, ShellTab.home, ShellTab.repository])
+      for (final tab in [ShellTab.search, ShellTab.home, ShellTab.radio])
         ...destinations.where((destination) => destination.tab == tab),
       if (links.isEmpty)
         ...destinations.where(
           (destination) => destination.tab == ShellTab.library,
         ),
     ];
-    final libraryPosition = _positionOf(destinations, ShellTab.library);
     final settings = destinations
         .where((destination) => destination.tab == ShellTab.settings)
+        .firstOrNull;
+    final store = destinations
+        .where((destination) => destination.tab == ShellTab.repository)
         .firstOrNull;
     final list = ValueListenableBuilder<String?>(
       valueListenable: desktopSidebarLink,
@@ -901,118 +1190,259 @@ class DesktopSidebar extends ConsumerWidget {
         final current = selected == ShellTab.library
             ? openId ?? links.firstOrNull?.id
             : null;
-        Widget linkRow(DesktopSidebarLink link, {String? tooltip}) =>
-            _SidebarRow(
-              icon: link.icon,
-              label: link.label,
-              badgeCount: link.badgeCount,
-              selected: link.id == current,
-              tooltip: tooltip ?? link.label,
-              onTap: () => openLink!(link.id),
-            );
-        // A source list scrolls without a bar, as in Music's sidebar.
+        Widget linkRow(DesktopSidebarLink link) => _SidebarRow(
+          icon: link.icon,
+          label: link.label,
+          watchCount: link.watchCount,
+          selected: link.id == current,
+          onTap: () => openLink!(link.id),
+        );
+        final navigationRows = [
+          for (final destination in topLevel) destinationRow(destination),
+          if (links.isNotEmpty) ...[
+            _SidebarSectionHeader(l10n.navLibrary),
+            for (final link in links) linkRow(link),
+          ],
+          if (openLink != null) ...[
+            _SidebarSectionHeader(l10n.searchPlaylists),
+            linkRow(
+              DesktopSidebarLink(
+                id: DesktopSidebarLink.allPlaylistsId,
+                icon: CupertinoIcons.square_grid_2x2,
+                label: l10n.desktopAllPlaylists,
+              ),
+            ),
+          ],
+        ];
         return NoScrollbars(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-            children: [
-              for (final destination in topLevel) destinationRow(destination),
-              if (links.isNotEmpty) ...[
-                _SidebarSectionHeader(l10n.navLibrary),
-                for (final (index, link) in links.indexed)
-                  linkRow(
-                    link,
-                    tooltip: index == 0 && libraryPosition > 0
-                        ? desktopDestinationTooltip(
-                            context,
-                            link.label,
-                            libraryPosition,
-                          )
-                        : null,
-                  ),
-              ],
-              if (openLink != null) ...[
-                _SidebarSectionHeader(l10n.searchPlaylists),
-                linkRow(
-                  DesktopSidebarLink(
-                    id: DesktopSidebarLink.allPlaylistsId,
-                    icon: CupertinoIcons.square_grid_2x2,
-                    label: l10n.desktopAllPlaylists,
-                  ),
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+            itemCount: navigationRows.length + playlists.length,
+            itemBuilder: (_, index) {
+              if (index < navigationRows.length) return navigationRows[index];
+              final playlist = playlists[index - navigationRows.length];
+              final id = DesktopSidebarLink.playlistId(playlist.id);
+              return DesktopContextMenuRegion(
+                onContextMenu: (position) => showSidebarPlaylistMenu(
+                  context,
+                  ref,
+                  playlist,
+                  position,
+                  onOpen: () => openLink!(id),
+                  onDeleted: () {
+                    if (desktopSidebarLink.value == id) {
+                      openLink!(DesktopSidebarLink.allPlaylistsId);
+                    }
+                  },
                 ),
-                for (final playlist in playlists)
-                  linkRow(
+                child: PlaylistDropTarget(
+                  playlist: playlist,
+                  radius: _SidebarRow.radius,
+                  child: linkRow(
                     DesktopSidebarLink(
-                      id: DesktopSidebarLink.playlistId(playlist.id),
+                      id: id,
                       icon: CupertinoIcons.music_note_list,
                       label: playlist.name,
                     ),
                   ),
-              ],
-            ],
+                ),
+              );
+            },
           ),
         );
       },
     );
     final panel = ValueListenableBuilder<Color?>(
       valueListenable: ShellNavigationService.chromeSurface,
-      builder: (context, tint, child) => DecoratedBox(
-        decoration: BoxDecoration(
-          color: panelColor(context, tint),
-          borderRadius: BorderRadius.circular(radius),
-          border: Border.all(
-            color: Theme.of(
-              context,
-            ).colorScheme.onSurface.withValues(alpha: 0.08),
-            width: 0.5,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.10),
-              blurRadius: 12,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
+      // The tint follows the backdrop's crossfade instead of landing in one
+      // frame.
+      builder: (context, tint, child) => TweenAnimationBuilder<Color?>(
+        tween: ColorTween(end: panelColor(context, tint)),
+        duration: _SidebarBackdrop.crossFade(context).duration,
+        curve: _SidebarBackdrop.crossFade(context).curve,
         child: child,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const _SidebarHeader(),
-              Expanded(child: list),
-              if (settings != null)
-                _SidebarAccountRow(
-                  settings: settings,
-                  settingsSelected: selected == ShellTab.settings,
-                  settingsTooltip: desktopDestinationTooltip(
-                    context,
-                    settings.label,
-                    _positionOf(destinations, ShellTab.settings),
-                  ),
-                  onOpenSettings: () => onSelected(ShellTab.settings),
-                  onOpenProfile:
-                      onOpenProfile ?? () => onSelected(ShellTab.settings),
-                ),
-            ],
+        builder: (context, color, child) => DecoratedBox(
+          // One piece with the window: only a hairline parts it
+          // from the content, and the window's own corners are its corners.
+          decoration: BoxDecoration(
+            color: color,
+            border: BorderDirectional(
+              end: BorderSide(
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.1),
+                width: 0.5,
+              ),
+            ),
           ),
+          child: child,
         ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const _SidebarBackdrop(),
+          Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const _SidebarHeader(),
+                Expanded(child: list),
+                if (settings != null)
+                  _SidebarAccountRow(
+                    above: store == null ? null : destinationRow(store),
+                    settings: settings,
+                    settingsSelected: selected == ShellTab.settings,
+                    settingsTooltip: desktopDestinationTooltip(
+                      context,
+                      settings.label,
+                      _positionOf(destinations, ShellTab.settings),
+                    ),
+                    onOpenSettings: () => onSelected(ShellTab.settings),
+                    onOpenProfile:
+                        onOpenProfile ?? () => onSelected(ShellTab.settings),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
-    return SizedBox(
-      width: footprint,
-      child: Padding(padding: const EdgeInsets.all(margin), child: panel),
+    return SizedBox(width: width, child: panel);
+  }
+}
+
+/// Extends the page's hero beneath the sidebar's backdrop blur.
+///
+/// The sidebar and the page are separate panes, so this paints the artwork
+/// again rather than sampling the page: a tiny decode, enlarged and mirrored
+/// at the seam. The enlargement is the blur, with no filter to rerun on each
+/// scroll frame, and the mirror meets the hero's edge with the same colors.
+class _SidebarBackdrop extends StatelessWidget {
+  const _SidebarBackdrop();
+
+  /// Decoded width; the fewer pixels, the softer the enlarged image.
+  static const int _decodeWidth = 48;
+
+  /// The artwork's crossfade, which the panel's tint follows: Mornye's
+  /// effects spring, or a cut with reduced motion.
+  static AppMotionSpec crossFade(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? const AppMotionSpec(Duration.zero, Curves.linear)
+      : MornyeMotion.effects;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String?>(
+    valueListenable: ShellNavigationService.chromeBackdrop,
+    builder: (context, source, _) {
+      final image = source == null
+          ? null
+          : coverImageProvider(source, cacheWidth: _decodeWidth);
+      final fade = crossFade(context);
+      return AnimatedSwitcher(
+        duration: fade.duration,
+        switchInCurve: fade.curve,
+        switchOutCurve: fade.leaving,
+        layoutBuilder: (current, previous) =>
+            Stack(fit: StackFit.expand, children: [...previous, ?current]),
+        child: image == null
+            ? const SizedBox.expand()
+            : ClipRect(
+                key: ValueKey(source),
+                child: _SidebarArtwork(image: image),
+              ),
+      );
+    },
+  );
+}
+
+class _SidebarArtwork extends StatelessWidget {
+  const _SidebarArtwork({required this.image});
+
+  final ImageProvider image;
+
+  @override
+  Widget build(BuildContext context) {
+    final window = MediaQuery.sizeOf(context);
+    final sidebarWidth = DesktopSidebar.widthFor(window.width);
+    final hero = Size(
+      window.width - sidebarWidth,
+      // MornyeArtistHeader's hero height on the desktop.
+      (window.height * 0.82).clamp(420.0, 820.0),
+    );
+    return ValueListenableBuilder<Color?>(
+      valueListenable: ShellNavigationService.chromeSurface,
+      builder: (context, tint, _) {
+        final fill = DesktopSidebar.panelColor(context, tint);
+        return AnimatedBuilder(
+          animation: ShellNavigationService.chromeBackdropOffset,
+          builder: (context, child) => Transform.translate(
+            offset: Offset(
+              0,
+              -ShellNavigationService.chromeBackdropOffset.value,
+            ),
+            child: child,
+          ),
+          child: RepaintBoundary(
+            child: SizedBox(
+              width: sidebarWidth,
+              height: hero.height,
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: AlignmentDirectional.topEnd,
+                  minWidth: hero.width,
+                  maxWidth: hero.width,
+                  minHeight: hero.height,
+                  maxHeight: hero.height,
+                  child: Stack(
+                    key: const ValueKey('desktop-sidebar-backdrop'),
+                    fit: StackFit.expand,
+                    children: [
+                      Transform.flip(
+                        flipX: true,
+                        child: Image(
+                          image: image,
+                          fit: BoxFit.cover,
+                          alignment: Alignment.topCenter,
+                          filterQuality: FilterQuality.high,
+                          gaplessPlayback: true,
+                          excludeFromSemantics: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      ),
+                      // The sidebar glass fades out where the hero ends.
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0, 0.6, 1],
+                            colors: [
+                              fill.withValues(alpha: 0.42),
+                              fill.withValues(alpha: 0.62),
+                              fill,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
-/// The account row pinned under the sidebar's list, as in Music: the
+/// The account row pinned under the sidebar's list: the
 /// profile picture and name, which open the profile, then Settings.
 class _SidebarAccountRow extends ConsumerWidget {
   const _SidebarAccountRow({
+    this.above,
     required this.settings,
     required this.settingsSelected,
     required this.settingsTooltip,
@@ -1020,6 +1450,8 @@ class _SidebarAccountRow extends ConsumerWidget {
     required this.onOpenProfile,
   });
 
+  /// A destination row pinned over the account row, under the same hairline.
+  final Widget? above;
   final DesktopDestination settings;
   final bool settingsSelected;
   final String settingsTooltip;
@@ -1031,88 +1463,104 @@ class _SidebarAccountRow extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final profile = ref.watch(desktopSidebarProfileProvider);
     final name = profile?.name.trim() ?? '';
-    final label = name.isEmpty ? context.l10n.profileSetUp : name;
+    // The sidebar is too narrow for the full invitation in long languages,
+    // where it ellipsized mid-word; screen readers still hear all of it.
+    final label = name.isEmpty ? context.l10n.profileTitle : name;
+    final semanticLabel = name.isEmpty ? context.l10n.profileSetUp : name;
     final radius = BorderRadius.circular(_SidebarRow.radius);
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border(
           top: BorderSide(
-            color: SpotiFLACTheme.metadataDividerColor(context),
+            color: MornyeTheme.metadataDividerColor(context),
             width: 0.5,
           ),
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
-        child: Row(
-          children: [
-            Expanded(
-              child: Semantics(
-                button: true,
-                label: label,
-                excludeSemantics: true,
-                child: InkWell(
-                  key: const ValueKey('desktop-sidebar-account'),
-                  borderRadius: radius,
-                  hoverColor: _SidebarRow.hoverFill(context),
-                  onTap: onOpenProfile,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 40),
-                    child: Row(
-                      children: [
-                        const SizedBox(width: 8),
-                        SizedBox.square(
-                          dimension: 28,
-                          child: ProfileAvatar(
-                            name: name,
-                            photoPath: profile?.photoPath,
-                            size: 28,
+        padding: const EdgeInsets.fromLTRB(10, 5, 10, 12),
+        child: _withAbove(
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  label: semanticLabel,
+                  excludeSemantics: true,
+                  child: InkWell(
+                    key: const ValueKey('desktop-sidebar-account'),
+                    borderRadius: radius,
+                    hoverColor: Colors.transparent,
+                    highlightColor: Colors.transparent,
+                    onTap: onOpenProfile,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 40),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 8),
+                          SizedBox.square(
+                            dimension: 28,
+                            child: ProfileAvatar(
+                              name: name,
+                              photoPath: profile?.photoPath,
+                              size: 28,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            label,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: colorScheme.onSurface,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: colorScheme.onSurface,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Semantics(
-              selected: settingsSelected,
-              child: AppIconButton(
-                key: const ValueKey('desktop-sidebar-settings'),
-                tooltip: settingsTooltip,
-                isSelected: settingsSelected,
-                iconSize: 18,
-                color: settingsSelected
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
-                // A fill marks Settings as open by more than its color.
-                style: settingsSelected
-                    ? IconButton.styleFrom(
-                        backgroundColor: _SidebarRow.selectionFill(context),
-                      )
-                    : null,
-                icon: AppIcon(
-                  settingsSelected ? settings.selectedIcon : settings.icon,
+              Semantics(
+                selected: settingsSelected,
+                child: AppIconButton(
+                  key: const ValueKey('desktop-sidebar-settings'),
+                  tooltip: settingsTooltip,
+                  isSelected: settingsSelected,
+                  iconSize: 18,
+                  color: settingsSelected
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
+                  // A fill marks Settings as open by more than its color.
+                  style: settingsSelected
+                      ? IconButton.styleFrom(
+                          backgroundColor: _SidebarRow.selectionFill(context),
+                        )
+                      : null,
+                  icon: AppIcon(
+                    settingsSelected ? settings.selectedIcon : settings.icon,
+                  ),
+                  onPressed: onOpenSettings,
                 ),
-                onPressed: onOpenSettings,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _withAbove(Widget account) {
+    final row = above;
+    if (row == null) return account;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [row, const SizedBox(height: 2), account],
     );
   }
 }
@@ -1127,9 +1575,8 @@ class _SidebarHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    // The panel starts [DesktopSidebar.margin] below the window top.
-    height: desktopTitleBarInContentFor(context)
-        ? desktopTitleBarHeight - DesktopSidebar.margin
+    height: desktopTitleBarInContentFor(context) || _underWindowButtons(context)
+        ? desktopTitleBarHeightFor(context)
         : height,
     child: const DesktopWindowDragArea(
       zoomOnDoubleClick: true,
@@ -1147,33 +1594,47 @@ class _SidebarSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsetsDirectional.fromSTEB(14, 16, 10, 4),
+    // Measured on the reference: the heading's ink starts 38pt under the
+    // row above's and 25.75pt over the row below's.
+    padding: const EdgeInsetsDirectional.fromSTEB(6, 14.5, 10, 1),
     child: Semantics(
       header: true,
-      child: Text(
-        label,
-        style: Theme.of(
-          context,
-        ).textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: desktopWindowActive,
+        builder: (context, active, _) {
+          final style = Theme.of(context).textTheme.labelSmall;
+          return Text(
+            label,
+            style: style?.copyWith(
+              fontWeight: FontWeight.w600,
+              // The Mac's tracking at 11pt, as the reference's headings.
+              letterSpacing: 0.06,
+              color: active
+                  ? null
+                  : style.color?.withValues(
+                      alpha: (style.color?.a ?? 1) * 0.65,
+                    ),
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          );
+        },
       ),
     ),
   );
 }
 
-/// One source-list row, measured from Music: a 32pt row inset 6pt from the
+/// One source-list row: a 32pt row inset 6pt from the
 /// panel, an 18pt accent icon and a 13pt label, and an optional count. The
 /// selected row gets a rounded translucent fill and a semibold label.
-class _SidebarRow extends StatelessWidget {
+class _SidebarRow extends ConsumerWidget {
   const _SidebarRow({
     super.key,
     required this.icon,
     required this.label,
     required this.selected,
-    required this.tooltip,
     required this.onTap,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   /// Row height at the default text size; larger text grows the row.
@@ -1183,60 +1644,73 @@ class _SidebarRow extends StatelessWidget {
   static const double radius = 8;
 
   /// The selected row's fill.
-  static Color selectionFill(BuildContext context) {
+  static Color selectionFill(BuildContext context, {bool active = true}) {
     final scheme = Theme.of(context).colorScheme;
     return scheme.onSurface.withValues(
-      alpha: scheme.brightness == Brightness.dark ? 0.12 : 0.08,
+      alpha:
+          (scheme.brightness == Brightness.dark ? 0.12 : 0.08) *
+          (active ? 1 : 0.5),
     );
   }
-
-  /// A hovered row's fill, lighter than the selection.
-  static Color hoverFill(BuildContext context) =>
-      Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.05);
 
   final IconData icon;
   final String label;
   final bool selected;
-  final String tooltip;
   final VoidCallback onTap;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final borderRadius = BorderRadius.circular(radius);
+    final badgeCount = watchCount?.call(ref) ?? 0;
     final badge = badgeCount > 0 ? '$badgeCount' : null;
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 800),
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: badge == null ? label : '$label, $badge',
-        excludeSemantics: true,
-        child: InkWell(
-          borderRadius: borderRadius,
-          hoverColor: hoverFill(context),
-          onTap: onTap,
-          child: Ink(
+    // The row names itself, so it has no tooltip, as in the reference app.
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: badge == null ? label : '$label, $badge',
+      excludeSemantics: true,
+      // Source list rows show no hover or press fill; the selection moves
+      // on release, in one frame.
+      child: InkWell(
+        borderRadius: borderRadius,
+        hoverColor: Colors.transparent,
+        highlightColor: Colors.transparent,
+        onTap: onTap,
+        // An inactive window grays the icons, dims the labels and halves
+        // the selection, as a native source list does.
+        child: ValueListenableBuilder<bool>(
+          valueListenable: desktopWindowActive,
+          builder: (context, active, _) => Ink(
             decoration: BoxDecoration(
-              color: selected ? selectionFill(context) : null,
+              color: selected ? selectionFill(context, active: active) : null,
               borderRadius: borderRadius,
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: height),
               child: Row(
                 children: [
-                  // Icon at 20pt and label at 56pt from the panel edge.
-                  const SizedBox(width: 14),
-                  AppIcon(icon, size: 18, color: colorScheme.primary),
-                  const SizedBox(width: 18),
+                  // Measured on the reference: icon ink about 16pt,
+                  // centered at 37.5pt, and the label at 55pt from the
+                  // panel edge.
+                  const SizedBox(width: 17.75),
+                  AppIcon(
+                    icon,
+                    size: 19.5,
+                    color: active
+                        ? colorScheme.primary
+                        : colorScheme.onSurface.withValues(alpha: 0.18),
+                  ),
+                  const SizedBox(width: 7.75),
                   Expanded(
                     child: Text(
                       label,
                       style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurface,
+                        color: colorScheme.onSurface.withValues(
+                          alpha: active ? 1 : 0.5,
+                        ),
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w400,

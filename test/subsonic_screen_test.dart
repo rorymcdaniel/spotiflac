@@ -1,13 +1,19 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/screens/network_storage_screen.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/app_action_button.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/screens/network_storage_screen.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_action_button.dart';
+import 'package:mornye/widgets/app_search_field.dart';
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/desktop/network_desktop_list.dart';
+import 'package:mornye/widgets/settings_form_choice.dart';
+import 'package:mornye/widgets/settings_group.dart';
+
+import 'support/tooltip_finder.dart';
 
 class _Server extends NetworkStorageService {
   _Server() : super(read: () async => null, write: (_) async {});
@@ -40,13 +46,13 @@ void main() {
     TargetPlatform.windows,
     TargetPlatform.linux,
   ]) {
-    for (final spotiflac in [false, true]) {
+    for (final mornye in [false, true]) {
       for (final largeText in [false, true]) {
         final mobile =
             platform == TargetPlatform.android ||
             platform == TargetPlatform.iOS;
         testWidgets(
-          'Subsonic form and browsing on $platform SpotiFLAC=$spotiflac largeText=$largeText',
+          'Subsonic form and browsing on $platform Mornye=$mornye largeText=$largeText',
           (tester) async {
             tester.view.physicalSize = mobile
                 ? const Size(360, 800)
@@ -59,8 +65,8 @@ void main() {
             addTearDown(() => debugDesktopPlatformOverride = null);
             addTearDown(service.dispose);
             final theme =
-                (spotiflac
-                        ? SpotiFLACTheme.build(Brightness.dark)
+                (mornye
+                        ? MornyeTheme.build(Brightness.dark)
                         : ThemeData.dark(useMaterial3: true))
                     .copyWith(platform: platform);
             await tester.pumpWidget(
@@ -81,12 +87,26 @@ void main() {
               ),
             );
             await tester.pumpAndSettle();
-            await tester.tap(find.byTooltip('Add connection'));
+            await tester.tap(findByTooltip('Add connection'));
             await tester.pumpAndSettle();
-            await tester.tap(
-              find.widgetWithText(SettingsChoiceChip, 'Subsonic'),
-            );
-            await tester.pumpAndSettle();
+            // Mornye on a computer lists compact rows with detail columns
+            // and sets the form's choices as pop-up buttons.
+            final desk = mornye && !mobile;
+            Future<void> choose(String option, int popUp) async {
+              if (!desk) {
+                final chip = find.widgetWithText(SettingsChoiceChip, option);
+                await tester.ensureVisible(chip);
+                await tester.pumpAndSettle();
+                await tester.tap(chip);
+              } else {
+                await tester.tap(find.byType(SettingsFormPopUp).at(popUp));
+                await tester.pumpAndSettle();
+                await tester.tap(find.text(option).last);
+              }
+              await tester.pumpAndSettle();
+            }
+
+            await choose('Subsonic', 0);
             Future<void> field(String label, String value) async {
               final finder = find.byKey(ValueKey(label));
               await tester.ensureVisible(finder);
@@ -102,19 +122,19 @@ void main() {
 
             await field('Name', 'Personal music');
             await field('Server or audio URL', 'https://example.test/music/');
-            final apiKey = find.widgetWithText(SettingsChoiceChip, 'API key');
-            await tester.ensureVisible(apiKey);
-            await tester.pumpAndSettle();
-            await tester.tap(apiKey);
-            await tester.pumpAndSettle();
+            await choose('API key', 1);
             expect(find.byKey(const ValueKey('Username')), findsNothing);
             await field('API key', 'test-secret');
             final save = find.widgetWithText(
-              AppActionButton,
+              desk ? DesktopPushButton : AppActionButton,
               'Connect and save',
             );
-            await tester.ensureVisible(save);
-            await tester.pumpAndSettle();
+            // Twice: a lazy list knows its full length only once it has
+            // built the rows the first scroll reached.
+            for (var i = 0; i < 2; i++) {
+              await tester.ensureVisible(save);
+              await tester.pumpAndSettle();
+            }
             await tester.tap(save);
             await tester.pumpAndSettle();
             expect(service.attempted!.subsonicAuth, SubsonicAuth.apiKey);
@@ -133,13 +153,28 @@ void main() {
             expect(find.text('Add server to Library'), findsOneWidget);
             expect(find.text('Download to this folder'), findsNothing);
             expect(find.text('Search server music...'), findsOneWidget);
-            final artists = find.widgetWithText(SettingsItem, 'Artists');
+            // A Mornye computer keeps the search a short field at the start.
+            final search = tester.getSize(find.byType(AppSearchField));
+            if (desk) {
+              expect(search.width, lessThanOrEqualTo(320));
+            } else if (!mobile) {
+              expect(search.width, greaterThan(320));
+            }
+            final artists = find.widgetWithText(
+              desk ? NetworkDesktopRow : SettingsItem,
+              'Artists',
+            );
             await tester.ensureVisible(artists);
             await tester.pumpAndSettle();
             await tester.tap(artists);
             await tester.pumpAndSettle();
             expect(find.text('Song title'), findsOneWidget);
-            expect(find.text('Song artist · FLAC'), findsOneWidget);
+            if (desk) {
+              expect(find.text('Song artist'), findsOneWidget);
+              expect(find.text('FLAC'), findsOneWidget);
+            } else {
+              expect(find.text('Song artist · FLAC'), findsOneWidget);
+            }
             expect(find.text('Add folder to Library'), findsNothing);
             expect(find.textContaining('subsonic/'), findsNothing);
             expect(tester.takeException(), isNull);

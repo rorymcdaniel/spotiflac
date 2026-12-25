@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/services/library_database_models.dart';
-import 'package:spotiflac/services/library_queue_store.dart';
-import 'package:spotiflac/services/library_row_mapper.dart';
-import 'package:spotiflac/services/library_schema.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/services/library_queue_store.dart';
+import 'package:mornye/services/library_row_mapper.dart';
+import 'package:mornye/services/library_schema.dart';
 
 import 'support/sqlite_process_database.dart';
 
@@ -46,6 +46,7 @@ void main() {
     String artist = 'Artist',
     String title = 'Song',
     String? path,
+    String? origin,
   }) async {
     final file = path ?? '/$id.flac';
     await db.insert('history_db.history', {
@@ -55,6 +56,7 @@ void main() {
       'album_name': album,
       'album_artist': artist,
       'file_path': file,
+      'origin_file_path': origin,
       'downloaded_at': '2026-01-01',
       'service': 'example-provider',
       'album_key': '${album.toLowerCase()}|${artist.toLowerCase()}',
@@ -88,6 +90,9 @@ void main() {
     String source = 'legacy',
     String album = 'Local',
     String artist = 'Artist',
+    String? coverPath,
+    int depth = 16,
+    int total = 2,
   }) async {
     final file = path ?? '/$id.flac';
     final track = LocalLibraryItem(
@@ -100,10 +105,11 @@ void main() {
       scannedAt: DateTime.utc(2026),
       fileModTime: 1,
       trackNumber: number,
-      totalTracks: 2,
+      totalTracks: total,
       discNumber: 1,
       totalDiscs: 1,
-      bitDepth: 16,
+      bitDepth: depth,
+      coverPath: coverPath,
       genre: 'Pop',
       releaseDate: '2026',
       hasReplayGain: number == 1,
@@ -148,6 +154,322 @@ void main() {
   tearDown(() => db.close());
 
   test(
+    'a folder scan groups 12 standard and 24 deluxe tracks with their own covers',
+    () async {
+      const standard = 'Born To Die';
+      const deluxe = 'Born To Die – The Paradise Edition (Special Version)';
+      for (final (album, count, depth) in [
+        (standard, 12, 24),
+        (deluxe, 24, 16),
+      ]) {
+        for (var number = 1; number <= count; number++) {
+          await addLocal(
+            '$album-$number',
+            number,
+            album: album,
+            artist: 'Lana Del Rey',
+            path: '/music/$album/$number.flac',
+            coverPath: '/covers/$album.jpg',
+            depth: depth,
+            total: count,
+          );
+        }
+      }
+      final albums = (await store.albumPage(
+        const QueueLibraryDbQuery(searchQuery: 'Born To Die'),
+      )).rows;
+      expect(
+        {
+          for (final row in albums)
+            row['album_name']: (row['track_count'], row['cover_path']),
+        },
+        {
+          standard: (12, '/covers/$standard.jpg'),
+          deluxe: (24, '/covers/$deluxe.jpg'),
+        },
+      );
+    },
+  );
+
+  test('the system search lists the songs the Library shows, and its stamp '
+      'follows what comes and goes', () async {
+    await addLocal('l3', 3, coverPath: '/covers/l3.jpg');
+    Future<List<Map<String, Object?>>> songs(String source, {String? after}) =>
+        store.systemSearchSongs(source: source, afterId: after, limit: 2);
+    List<Object?> ids(List<Map<String, Object?>> rows) => [
+      for (final row in rows) row['id'],
+    ];
+    expect(ids(await songs('downloaded')), ['h1', 'h2']);
+    expect(ids(await songs('downloaded', after: 'h2')), ['single']);
+    // Not the scanned copy of a download, nor a folder that is away.
+    expect(ids(await songs('local')), ['l1', 'l2']);
+    final last = await songs('local', after: 'l2');
+    expect(last.single, {
+      'source': 'local',
+      'id': 'l3',
+      'track_name': 'Song',
+      'artist_name': 'Artist',
+      'album_name': 'Local',
+      'duration': null,
+      'cover': '/covers/l3.jpg',
+    });
+
+    Future<String> stamp({bool local = true}) =>
+        store.songsStamp(includeLocal: local);
+    final downloads = await stamp(local: false);
+    var before = await stamp();
+    expect(await stamp(), before);
+    await db.delete('library', where: "id = 'l3'");
+    expect(await stamp(), isNot(before));
+    before = await stamp();
+    await db.update('library_sources', {
+      'available': 1,
+    }, where: "id = 'offline'");
+    expect(await stamp(), isNot(before));
+    expect(await stamp(local: false), downloads);
+    await db.delete('history_db.history', where: "id = 'single'");
+    expect(await stamp(local: false), isNot(downloads));
+  });
+
+  test(
+    'offline originals stay indexed, one row plays locally, removal reveals server',
+    () async {
+      const origin = 'network://nas/Artist/Album/01.flac';
+      await addLocal('server', 1, path: origin, album: 'Offline album');
+      await addHistory(
+        'offline-copy',
+        'Offline album',
+        1,
+        path: '/phone/Artist/Album/01.flac',
+        origin: origin,
+      );
+      final before = await store.trackPage(
+        const QueueLibraryDbQuery(searchQuery: 'offline album'),
+      );
+      expect(_tracks(before), ['downloaded:offline-copy']);
+      expect((before.rows.single['item'] as Map)['originAvailable'], isTrue);
+      expect(
+        (await db.query('library', where: 'id = ?', whereArgs: ['server'])),
+        hasLength(1),
+      );
+      expect(
+        await db.rawQuery(
+          'SELECT * FROM history_db.history_path_keys WHERE path_key = ?',
+          [origin],
+        ),
+        isEmpty,
+      );
+
+      final local = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'on-device',
+          searchQuery: 'offline album',
+        ),
+      );
+      expect(_tracks(local), ['downloaded:offline-copy']);
+      await db.delete(
+        'history_db.history',
+        where: 'id = ?',
+        whereArgs: ['offline-copy'],
+      );
+      await db.delete(
+        'history_db.history_path_keys',
+        where: 'item_id = ?',
+        whereArgs: ['offline-copy'],
+      );
+      expect(
+        _tracks(
+          await store.trackPage(
+            const QueueLibraryDbQuery(searchQuery: 'offline album'),
+          ),
+        ),
+        ['local:server'],
+      );
+      expect(
+        (await store.trackPage(
+          const QueueLibraryDbQuery(
+            source: 'on-device',
+            searchQuery: 'offline album',
+          ),
+        )).rows,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'server deletion preserves phone copy, unrelated same-title file stays separate',
+    () async {
+      const origin = 'network://nas/Artist/Album/01.flac';
+      await addLocal('server', 1, path: origin, album: 'Offline album');
+      await addLocal(
+        'other-server',
+        1,
+        path: 'network://other/01.flac',
+        album: 'Offline album',
+      );
+      await addHistory(
+        'offline-copy',
+        'Offline album',
+        1,
+        path: '/phone/01.flac',
+        origin: origin,
+      );
+      expect(
+        _tracks(
+          await store.trackPage(
+            const QueueLibraryDbQuery(searchQuery: 'offline album'),
+          ),
+        ),
+        ['downloaded:offline-copy', 'local:other-server'],
+      );
+      await db.delete('library', where: 'id = ?', whereArgs: ['server']);
+      final after = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'on-device',
+          searchQuery: 'offline album',
+        ),
+      );
+      expect(_tracks(after), ['downloaded:offline-copy']);
+      expect((after.rows.single['item'] as Map)['originAvailable'], isFalse);
+      expect((after.rows.single['item'] as Map)['filePath'], '/phone/01.flac');
+    },
+  );
+
+  test(
+    'network exclusion happens before paging and keeps local URI rows',
+    () async {
+      for (var i = 0; i < 50; i++) {
+        await addLocal('remote$i', 1, path: 'network://server/song$i.flac');
+      }
+      await addHistory(
+        'remote-history',
+        'Remote',
+        1,
+        path: 'network://phone/song',
+      );
+      await addHistory(
+        'content-history',
+        'Content',
+        1,
+        path: 'content://media/1',
+      );
+      await addLocal('content-local', 1, path: 'content://media/2');
+      await addLocal('windows-local', 1, path: r'C:\Music\song.flac');
+      final all = await store.trackPage(const QueueLibraryDbQuery(limit: 100));
+      const request = QueueLibraryDbQuery(excludeNetwork: true, limit: 100);
+      final filtered = await store.trackPage(request);
+      expect(all.rows.length - filtered.rows.length, 51);
+      expect(
+        _tracks(filtered),
+        containsAll([
+          'downloaded:content-history',
+          'local:content-local',
+          'local:windows-local',
+        ]),
+      );
+      final paged = <String>[];
+      QueueLibraryDbCursor? cursor;
+      do {
+        final page = await store.trackPage(
+          QueueLibraryDbQuery(excludeNetwork: true, limit: 2, cursor: cursor),
+        );
+        paged.addAll(_tracks(page));
+        cursor = page.nextCursor;
+      } while (cursor != null);
+      expect(paged, _tracks(filtered));
+      expect((await store.counts(request)).allTrackCount, filtered.rows.length);
+    },
+  );
+
+  test(
+    'Songs column sorts use numeric legacy quality and offline stars',
+    () async {
+      await db.execute('''
+      UPDATE history_db.history SET bit_depth = NULL,
+        quality = CASE id WHEN 'h1' THEN '24-bit/96kHz'
+                          WHEN 'h2' THEN '96 kbps' ELSE '320 kbps' END,
+        sample_rate = CASE id WHEN 'h2' THEN 48000 ELSE 44100 END
+    ''');
+      await db.execute('''
+      UPDATE history_db.history SET service = 'Mornye Link',
+        origin_file_path = '/offline/file', spotify_id = 'origin'
+      WHERE id = 'single'
+    ''');
+      final quality = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'downloaded',
+          sortMode: 'quality-asc',
+        ),
+      );
+      expect(_tracks(quality), [
+        'downloaded:h2',
+        'downloaded:single',
+        'downloaded:h1',
+      ]);
+      final stars = await store.trackPage(
+        const QueueLibraryDbQuery(
+          source: 'downloaded',
+          sortMode: 'favorite-asc',
+          favoriteKeysJson: '["local:origin","example-provider:h2"]',
+        ),
+      );
+      expect(_tracks(stars), [
+        'downloaded:h2',
+        'downloaded:single',
+        'downloaded:h1',
+      ]);
+    },
+  );
+
+  test('Songs column sorts agree across pages and playback', () async {
+    await db.execute('''
+      UPDATE history_db.history SET
+        duration = CASE id WHEN 'h1' THEN 90 WHEN 'h2' THEN 300 END,
+        bit_depth = CASE id WHEN 'h1' THEN 24 WHEN 'h2' THEN 16 END,
+        sample_rate = CASE id WHEN 'h1' THEN 96000 WHEN 'h2' THEN 44100 END,
+        isrc = CASE id WHEN 'h1' THEN ' xx123 ' END
+    ''');
+    await db.execute('''
+      UPDATE library SET
+        duration = CASE id WHEN 'l1' THEN 120 ELSE 45 END,
+        bit_depth = CASE id WHEN 'l1' THEN 24 ELSE 0 END,
+        sample_rate = CASE id WHEN 'l1' THEN 48000 ELSE 0 END,
+        bitrate = CASE id WHEN 'l2' THEN 320 ELSE 0 END
+    ''');
+    for (final (mode, ids) in [
+      ('duration-asc', ['l2', 'h1', 'l1', 'h2', 'single']),
+      ('duration-desc', ['h2', 'l1', 'h1', 'l2', 'single']),
+      ('quality-asc', ['l2', 'h2', 'l1', 'h1', 'single']),
+      ('quality-desc', ['h1', 'l1', 'h2', 'l2', 'single']),
+      ('favorite-asc', ['h1', 'l2', 'h2', 'single', 'l1']),
+      ('favorite-desc', ['h2', 'single', 'l1', 'h1', 'l2']),
+    ]) {
+      QueueLibraryDbQuery query([QueueLibraryDbCursor? cursor]) =>
+          QueueLibraryDbQuery(
+            sortMode: mode,
+            favoriteKeysJson: '["isrc:XX123","local:l2"]',
+            searchQuery: 'Song',
+            limit: 2,
+            cursor: cursor,
+          );
+      final paged = <String>[];
+      QueueLibraryDbCursor? cursor;
+      do {
+        final page = await store.trackPage(query(cursor));
+        paged.addAll(_tracks(page).map((key) => key.split(':').last));
+        cursor = page.nextCursor;
+      } while (cursor != null && paged.length <= ids.length);
+      expect(paged, ids, reason: mode);
+      expect(
+        await store.playbackTracks(query(), (row) => row['id'] as String),
+        ids,
+        reason: mode,
+      );
+    }
+  });
+
+  test(
     'track cursors match offset ordering across source ties for every sort',
     () async {
       for (final sort in [
@@ -161,8 +483,16 @@ void main() {
         'album-desc',
         'release-oldest',
         'release-newest',
+        'year-asc',
+        'year-desc',
         'genre-asc',
         'genre-desc',
+        'duration-asc',
+        'duration-desc',
+        'quality-asc',
+        'quality-desc',
+        'favorite-asc',
+        'favorite-desc',
       ]) {
         final expected = _tracks(
           await store.trackPage(QueueLibraryDbQuery(sortMode: sort)),
@@ -358,8 +688,9 @@ void main() {
             ),
           )
           .length;
-      expect(duplicateChecks(fastPlan), 1);
-      expect(duplicateChecks(originalPlan), 2);
+      // The optimized plan uses half as many correlated checks.
+      expect(duplicateChecks(fastPlan), 2);
+      expect(duplicateChecks(originalPlan), 4);
     },
   );
 

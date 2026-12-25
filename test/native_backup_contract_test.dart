@@ -5,9 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/models/download_history.dart';
-import 'package:spotiflac/services/history_database.dart';
-import 'package:spotiflac/utils/path_match_keys.dart';
+import 'package:mornye/models/download_history.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/utils/path_match_keys.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -91,6 +91,7 @@ void main() {
         albumName: ' Album ',
         albumArtist: ' Album Artist ',
         coverUrl: 'https://example.test/cover.jpg',
+        originFilePath: 'network://nas/Artist/Album/Track.flac',
         filePath: 'content://nas.provider/tree/root/document/Ab%252FC.flac',
         storageMode: 'saf',
         downloadTreeUri: 'content://nas.provider/tree/root',

@@ -1,10 +1,43 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/services/playback_normalization.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/services/playback_normalization.dart';
 
 void main() {
+  test('a known played loudness decides instead of the tags', () async {
+    var reads = 0;
+    final cache = PlaybackNormalizationCache(
+      readMetadata: (_, {displayName}) async {
+        reads++;
+        return {'replaygain_track_gain': '-12.00 dB'};
+      },
+      playedLoudness: (path) async => path == 'dolby.m4a' ? -14.0 : null,
+    );
+    // Brought to the -18 LUFS reference: 4 dB down, album mode alike.
+    expect(await cache.volumeFor('dolby.m4a'), closeTo(0.630957, 0.000001));
+    expect(
+      await cache.volumeFor('dolby.m4a', preferAlbumGain: true),
+      closeTo(0.630957, 0.000001),
+    );
+    expect(await cache.volumeFor('dolby.m4a', preampDb: 4), 1.0);
+    expect(reads, 0);
+    // Other songs keep their tags.
+    expect(await cache.volumeFor('song.flac'), closeTo(0.251189, 0.000001));
+  });
+
+  test('a quiet played loudness rises only with boost', () async {
+    final cache = PlaybackNormalizationCache(
+      readMetadata: (_, {displayName}) async => const {},
+      playedLoudness: (_) async => -24.0,
+    );
+    expect(await cache.volumeFor('quiet.m4a'), 1.0);
+    expect(
+      await cache.volumeFor('quiet.m4a', boost: true),
+      closeTo(1.995262, 0.000001),
+    );
+  });
+
   test('updated gain replaces the cached volume for the same URI', () async {
     var gain = '-4.00 dB';
     final cache = PlaybackNormalizationCache(
@@ -156,6 +189,33 @@ void main() {
       closeTo(0.501187, 0.000001),
     );
     expect(await albumOnly.volumeFor('song'), closeTo(0.501187, 0.000001));
+  });
+
+  test('turning quiet songs up raises them, up to +12 dB', () async {
+    final cache = PlaybackNormalizationCache(
+      readMetadata: (path, {displayName}) async => {
+        'replaygain_track_gain': path == 'quiet' ? '+4.00 dB' : '+9.00 dB',
+      },
+    );
+    expect(await cache.volumeFor('quiet'), 1.0);
+    expect(
+      await cache.volumeFor('quiet', boost: true),
+      closeTo(1.584893, 0.000001),
+    );
+    // The -5 to -4 pre-amp step no longer reaches a wall at 0 dB.
+    expect(
+      await cache.volumeFor('quiet', preampDb: -5, boost: true),
+      closeTo(0.891251, 0.000001),
+    );
+    expect(await cache.volumeFor('quiet', preampDb: -4, boost: true), 1.0);
+    expect(
+      await cache.volumeFor('quiet', preampDb: -3, boost: true),
+      closeTo(1.122018, 0.000001),
+    );
+    expect(
+      await cache.volumeFor('very quiet', preampDb: 6, boost: true),
+      closeTo(PlaybackNormalizationCache.maxBoostVolume, 1e-9),
+    );
   });
 
   test('untagged files ignore the pre-amp', () async {

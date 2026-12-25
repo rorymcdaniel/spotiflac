@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/library_database_models.dart';
-import 'package:spotiflac/services/library_duplicates.dart';
-import 'package:spotiflac/services/library_schema.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/services/library_duplicates.dart';
+import 'package:mornye/services/library_schema.dart';
+import 'package:mornye/services/network_storage_service.dart';
 
 import 'support/sqlite_process_database.dart';
 
@@ -77,7 +77,17 @@ void main() {
         where: 'id = ?',
         whereArgs: ['nas'],
       );
-      expect((await readIsrcDuplicateGroups(db)).single.entries, hasLength(2));
+      expect(
+        (await readIsrcDuplicateGroups(
+          db,
+          supportsDocuments: true,
+        )).single.entries,
+        hasLength(2),
+      );
+      expect(
+        await readIsrcDuplicateGroups(db, supportsDocuments: false),
+        isEmpty,
+      );
       await db.update(
         'library_sources',
         {'available': 0},
@@ -103,7 +113,10 @@ void main() {
         'content://rsaf/document/$document',
         history: true,
       );
-      expect(await readIsrcDuplicateGroups(db), isEmpty);
+      expect(
+        await readIsrcDuplicateGroups(db, supportsDocuments: true),
+        isEmpty,
+      );
     },
   );
 

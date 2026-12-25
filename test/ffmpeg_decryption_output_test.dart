@@ -1,9 +1,8 @@
 import 'dart:io';
 
-import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit_config.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/ffmpeg_decryption.dart';
-import 'package:spotiflac/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_decryption.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
 
 void main() {
   late Directory directory;
@@ -19,12 +18,76 @@ void main() {
         outputExtension: extension,
       );
 
-  String outputPath(String command) =>
-      FFmpegKitConfig.parseArguments(command).reversed.skip(1).first;
+  String outputPath(List<String> command) => command.reversed.skip(1).first;
 
-  Future<FFmpegResult> succeed(String command) async {
+  Future<FFmpegResult> succeed(List<String> command) async {
     await File(outputPath(command)).writeAsString('decrypted');
     return FFmpegResult(success: true, returnCode: 0, output: '');
+  }
+
+  // Four frames of synthetic six-channel tones per file, encrypted by Shaka
+  // Packager. These hashes cover the original compressed packets.
+  for (final (codec, expected) in [
+    ('ac3', 'ff67a9131ec27f467657db33732c646456353bf72de702890ed36a446b97b690'),
+    (
+      'eac3',
+      '120941dfd03fc56eb48be6322eb4cf61473af29278acdd9c50cdab51ab878b69',
+    ),
+  ]) {
+    test('encrypted $codec 5.1 copies byte-for-byte directly to M4A', () async {
+      try {
+        await Process.run('ffmpeg', ['-version']);
+        await Process.run('ffprobe', ['-version']);
+      } on ProcessException {
+        markTestSkipped('Requires ffmpeg and ffprobe');
+        return;
+      }
+      final protected = '${directory.path}/encrypted.m4a';
+      final config = descriptor('.m4a');
+      Future<String> ffmpeg(List<String> args) async {
+        final result = await Process.run('ffmpeg', ['-v', 'error', ...args]);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+        return result.stdout.toString();
+      }
+
+      await File('test/fixtures/surround-$codec-cenc.mp4').copy(protected);
+      var attempts = 0;
+      final output = await FFmpegDecryption.decrypt(
+        inputPath: protected,
+        descriptor: config,
+        execute: (command) async {
+          attempts++;
+          await ffmpeg(command);
+          return FFmpegResult(success: true, returnCode: 0, output: '');
+        },
+      );
+      expect(attempts, 1);
+      expect(output, protected);
+      Future<String> hash(String path) => ffmpeg([
+        '-i',
+        path,
+        '-map',
+        '0:a:0',
+        '-c',
+        'copy',
+        '-f',
+        'hash',
+        '-',
+      ]);
+      expect((await hash(protected)).trim(), 'SHA256=$expected');
+      final info = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'a:0',
+        '-show_entries',
+        'stream=channels',
+        '-of',
+        'default=nk=1:nw=1',
+        protected,
+      ]);
+      expect(info.stdout.toString().trim().split('\n').first, '6');
+    });
   }
 
   for (final name in [
@@ -53,6 +116,33 @@ void main() {
       expect(await directory.list().length, 1);
     });
   }
+
+  test('what an extension returns cannot add options or other files', () async {
+    final source = await File(
+      '${directory.path}/Song" -i other.m4a',
+    ).writeAsString('encrypted');
+    const key = '00" -i /other/file -c copy /other/output "';
+    final result = await FFmpegDecryption.decrypt(
+      inputPath: source.path,
+      descriptor: DownloadDecryptionDescriptor.fromDownloadResult({
+        'decryption': {
+          'strategy': 'ffmpeg.mov_key',
+          'key': key,
+          'input_format': 'concat -safe 0',
+          'output_extension': '/../../Other.flac',
+        },
+      })!,
+      execute: (command) async {
+        expect(command.where((value) => value == '-i'), hasLength(1));
+        expect(command[command.indexOf('-i') + 1], source.path);
+        expect(command[command.indexOf('-f') + 1], 'mov');
+        expect(command[command.indexOf('-decryption_key') + 1], key.trim());
+        expect(File(outputPath(command)).parent.path, directory.path);
+        return succeed(command);
+      },
+    );
+    expect(File(result!).parent.path, directory.path);
+  });
 
   test('failed FLAC attempt falls back to the original M4A name', () async {
     final source = await File(
@@ -88,7 +178,7 @@ void main() {
       final source = await File(
         '${directory.path}/Song.flac',
       ).writeAsString('encrypted');
-      for (final execute in <Future<FFmpegResult> Function(String)>[
+      for (final execute in <Future<FFmpegResult> Function(List<String>)>[
         (command) async {
           await File(outputPath(command)).writeAsString('partial');
           return FFmpegResult(success: false, returnCode: 1, output: 'bad key');
@@ -186,10 +276,7 @@ void main() {
         inputPath: source.path,
         descriptor: descriptor('.m4a'),
         execute: (command) async {
-          final result = await Process.run(
-            'ffmpeg',
-            FFmpegKitConfig.parseArguments(command),
-          );
+          final result = await Process.run('ffmpeg', command);
           return FFmpegResult(
             success: result.exitCode == 0,
             returnCode: result.exitCode,

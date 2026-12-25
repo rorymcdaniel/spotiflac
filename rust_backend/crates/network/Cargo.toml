@@ -1,5 +1,5 @@
 [package]
-name = "spotiflac-network"
+name = "mornye-network"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,6 @@ tokio.workspace = true
 hyper-util.workspace = true
 hyper-rustls.workspace = true
 rustls.workspace = true
-rustls-pemfile.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
@@ -25,12 +24,13 @@ url.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
+[target.'cfg(any(windows, target_vendor = "apple"))'.dependencies]
 rustls-platform-verifier.workspace = true
 
-[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+[target.'cfg(not(any(windows, target_vendor = "apple")))'.dependencies]
 rustls-native-certs.workspace = true
 
 [lints]

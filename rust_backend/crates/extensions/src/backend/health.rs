@@ -3,14 +3,14 @@
 use super::Backend;
 use crate::manager::ExtensionManager;
 use crate::manifest::{ExtensionManifest, HealthCheck};
-use serde::Serialize;
-use serde_json::Value;
-use spotiflac_core::app_version::AppVersion;
-use spotiflac_network::{
+use mornye_core::app_version::AppVersion;
+use mornye_network::{
     HttpRequest, NetworkService, policy::NetworkPermissions, policy::private_literal_or_local,
     url::UrlParts,
 };
-use spotiflac_providers::resolver::Check;
+use mornye_providers::resolver::Check;
+use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -393,7 +393,8 @@ impl Backend {
         protected: &str,
         selected: &str,
     ) -> Result<Vec<String>, String> {
-        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+        let mut ordered = Vec::with_capacity(priority.len());
+        let mut offline = Vec::new();
         for id in priority {
             let id = id.trim();
             if id.is_empty() {
@@ -411,15 +412,15 @@ impl Backend {
             } else {
                 self.health.fallback_status(&self.manager, id)
             };
-            let index = match status.as_str() {
-                "online" => 0,
-                "degraded" => 1,
-                "offline" => continue,
-                _ => 2,
-            };
-            groups[index].push(id.to_owned());
+            // Keep the user's order even for providers without a health
+            // endpoint. A cached outage only moves a fallback to the end.
+            if status == "offline" {
+                offline.push(id.to_owned());
+            } else {
+                ordered.push(id.to_owned());
+            }
         }
-        let mut ordered: Vec<_> = groups.into_iter().flatten().collect();
+        ordered.extend(offline);
         if let Some(index) = ordered
             .iter()
             .position(|id| id.eq_ignore_ascii_case(selected))
@@ -540,8 +541,8 @@ mod tests {
     use crate::RuntimeLimits;
     use crate::backend::MetadataOptions;
     use crate::environment::ExtensionEnvironment;
+    use mornye_network::{Lookup, LookupFuture, NetworkOptions};
     use serde_json::json;
-    use spotiflac_network::{Lookup, LookupFuture, NetworkOptions};
     use std::sync::atomic::AtomicUsize;
 
     struct PendingLookup(Arc<AtomicUsize>);
@@ -622,7 +623,7 @@ mod tests {
         let first = backend
             .prioritize_healthy_downloads(priority(), ids[0], ids[0])
             .unwrap();
-        assert_eq!(first, [ids[0], ids[4], ids[3], ids[2]]);
+        assert_eq!(first, [ids[0], ids[2], ids[3], ids[4], ids[1]]);
         backend
             .health
             .state
@@ -637,7 +638,7 @@ mod tests {
             let order = backend
                 .prioritize_healthy_downloads(priority(), ids[0], ids[0])
                 .unwrap();
-            assert_eq!(order, [ids[0], ids[4], ids[3], ids[1], ids[2]]);
+            assert_eq!(order, ids);
         }
         assert!(
             started.elapsed() < Duration::from_secs(1),

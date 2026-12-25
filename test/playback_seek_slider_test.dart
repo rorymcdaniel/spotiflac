@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/playback_seek_preview.dart';
-import 'package:spotiflac/widgets/playback_seek_slider.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/playback_seek_preview.dart';
+import 'package:mornye/widgets/playback_seek_slider.dart';
 
 void main() {
   testWidgets('scrubbing previews locally and commits only the final target', (
@@ -15,6 +16,8 @@ void main() {
     addTearDown(sharedPreview.dispose);
     final completion = Completer<void>();
     Widget app(Duration position) => MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: PlaybackSeekSlider(
           preview: sharedPreview,
@@ -68,6 +71,8 @@ void main() {
     addTearDown(sharedPreview.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: PlaybackSeekSlider(
             preview: sharedPreview,
@@ -105,44 +110,47 @@ void main() {
     expect(sharedPreview.value, isNull);
   });
 
-  testWidgets(
-    'removing a SpotiFLAC slider releases its pending preview safely',
-    (tester) async {
-      final preview = PlaybackSeekPreview();
-      addTearDown(preview.dispose);
-      final completion = Completer<void>();
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: SpotiFLACTheme.build(Brightness.dark),
-          home: Scaffold(
-            body: PlaybackSeekSlider(
-              preview: preview,
-              position: Duration.zero,
-              duration: const Duration(seconds: 100),
-              onSeek: (_) => completion.future,
-            ),
+  testWidgets('removing a Mornye slider releases its pending preview safely', (
+    tester,
+  ) async {
+    final preview = PlaybackSeekPreview();
+    addTearDown(preview.dispose);
+    final completion = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MornyeTheme.build(Brightness.dark),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: PlaybackSeekSlider(
+            preview: preview,
+            position: Duration.zero,
+            duration: const Duration(seconds: 100),
+            onSeek: (_) => completion.future,
           ),
         ),
-      );
-      await tester.tap(find.byType(Slider));
-      await tester.pump();
-      expect(preview.value, isNotNull);
-      await tester.pumpWidget(const SizedBox());
-      expect(preview.value, isNull);
-      final session = preview.begin(const Duration(seconds: 20));
-      completion.complete();
-      await tester.pump();
-      expect(preview.value, const Duration(seconds: 20));
-      preview.end(session);
-      expect(tester.takeException(), isNull);
-    },
-  );
+      ),
+    );
+    await tester.tap(find.byType(Slider));
+    await tester.pump();
+    expect(preview.value, isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    expect(preview.value, isNull);
+    final session = preview.begin(const Duration(seconds: 20));
+    completion.complete();
+    await tester.pump();
+    expect(preview.value, const Duration(seconds: 20));
+    preview.end(session);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('failed seeks release the shared preview', (tester) async {
     final preview = PlaybackSeekPreview();
     addTearDown(preview.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: PlaybackSeekSlider(
             preview: preview,
@@ -181,6 +189,8 @@ void main() {
     final seeks = <Duration>[];
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: PlaybackSeekSlider(
             position: const Duration(minutes: 2),
@@ -196,4 +206,33 @@ void main() {
     await tester.tap(find.byType(Slider));
     expect(seeks, isEmpty);
   });
+
+  for (final mornye in [false, true]) {
+    testWidgets('a screen reader hears what the bar is (mornye: $mornye)', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlaybackSeekSlider(
+              position: const Duration(minutes: 1),
+              duration: const Duration(minutes: 2),
+              onSeek: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final data = tester
+          .getSemantics(find.bySemanticsLabel('Playback position'))
+          .getSemanticsData();
+      expect(data.flagsCollection.isSlider, isTrue);
+      expect(data.value, '50%');
+      semantics.dispose();
+    });
+  }
 }

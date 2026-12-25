@@ -7,8 +7,8 @@ import 'dart:typed_data';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/audio_analysis_jobs.dart';
-import 'package:spotiflac/services/music_haptics.dart';
+import 'package:mornye/services/audio_analysis_jobs.dart';
+import 'package:mornye/services/music_haptics.dart';
 
 Uint8List _pcm(double seconds, double Function(double time) sample) {
   final count = (seconds * musicHapticsSampleRate).round();
@@ -139,6 +139,42 @@ void main() {
 
   // Pulse timing runs on the widget binding's fake clock: the scheduler uses
   // timers and PlaybackState extrapolates its position from clock.now().
+  testWidgets('music pulses keep the media usage on the native channel', (
+    tester,
+  ) async {
+    const channel = MethodChannel('com.zarz.mornye/haptics');
+    final calls = <Map<Object?, Object?>>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.arguments as Map<Object?, Object?>);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final state = PlaybackState(
+      playing: true,
+      processingState: AudioProcessingState.ready,
+      updatePosition: Duration.zero,
+    );
+    final haptics = MusicHaptics(
+      state: () => state,
+      analyzer: _Analyzer(
+        HapticTrack(
+          Int32List.fromList([80]),
+          Uint8List.fromList([255]),
+          Uint8List.fromList([0]),
+        ),
+      ),
+    );
+    addTearDown(haptics.dispose);
+    haptics.update('/music/song.flac');
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(calls, hasLength(1));
+    // No usage means media vibration on Android, as before.
+    expect(calls.single.containsKey('usage'), isFalse);
+  });
+
   testWidgets('pulses follow the playing position and stop on pause', (
     tester,
   ) async {
@@ -245,24 +281,26 @@ void main() {
   );
 
   group('document analysis', () {
-    const channel = MethodChannel('com.spotiflac.app/backend');
+    const channel = MethodChannel('com.zarz.mornye/backend');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     late Directory temporary;
     late MusicHapticsAnalyzer analyzer;
     late List<String> inputs;
+    late Future<Object?> Function(MethodCall call) native;
     var modified = 1;
 
     setUp(() async {
       temporary = await Directory.systemTemp.createTemp('haptics-test-');
       inputs = [];
       modified = 1;
+      native = (_) async => throw MissingPluginException();
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'getSafFileModTimes') return native(call);
         expect(call.method, 'getSafFileModTimes');
-        final source =
-            (jsonDecode((call.arguments as Map)['uris'] as String) as List)
-                    .single
-                as String;
+        final args = call.arguments as Map<Object?, Object?>;
+        final uris = jsonDecode(args['uris'] as String) as List<Object?>;
+        final source = uris.single as String;
         return {source: modified};
       });
       analyzer = MusicHapticsAnalyzer(
@@ -296,6 +334,118 @@ void main() {
       expect(inputs, [source, source]);
       expect(await temporary.list().toList(), isEmpty);
     });
+
+    const candidates = {
+      'times': [250, 750],
+      'intensity': [100, 200],
+      'sharpness': [0, 255],
+      'scores': [1.25, 0.75],
+    };
+    const uri = 'content://music/document/native.flac';
+    test(
+      'native job takes the PCM path and caches selectable candidates',
+      () async {
+        late File pcm;
+        native = (call) async {
+          expect(call.method, 'runNativeDataJob');
+          final args = call.arguments as Map<Object?, Object?>;
+          final request =
+              jsonDecode(args['request_json'] as String)
+                  as Map<String, Object?>;
+          pcm = File(request['path'] as String);
+          expect(await pcm.exists(), isTrue);
+          expect(request, {
+            'operation': 'analyze_music_haptics',
+            'path': pcm.path,
+          });
+          expect(args.containsKey('bytes'), isFalse);
+          return jsonEncode(candidates);
+        };
+        final track = (await analyzer.analyze(uri))!;
+        expect(track.times, [250, 750]);
+        expect(track.intensity, [100, 200]);
+        expect(track.sharpness, [0, 255]);
+        expect(track.select(0.5).times, [250]);
+        expect(track.select(1).times, [250, 750]);
+        expect(await analyzer.analyze(uri), same(track));
+        expect(inputs, [uri]);
+        expect(await pcm.exists(), isFalse);
+      },
+    );
+
+    test(
+      'native errors and malformed candidates are not cached or retried in Dart',
+      () async {
+        native = (_) async => throw PlatformException(code: 'FAILED');
+        expect(await analyzer.analyze(uri), isNull);
+        for (final invalid in [
+          {
+            'scores': [1],
+          },
+          {
+            'times': [250, 250],
+          },
+          {
+            'times': [250, 3000],
+          },
+          {
+            'intensity': [-1, 255],
+          },
+          {
+            'sharpness': [0, 256],
+          },
+          {
+            'scores': [1e100, 1],
+          },
+        ]) {
+          native = (_) async => jsonEncode({...candidates, ...invalid});
+          expect(await analyzer.analyze(uri), isNull, reason: '$invalid');
+        }
+        native = (_) async => jsonEncode({
+          'times': <int>[],
+          'intensity': <int>[],
+          'sharpness': <int>[],
+          'scores': <double>[],
+        });
+        final silent = (await analyzer.analyze(uri))!;
+        expect(silent.length, 0);
+        expect(await analyzer.analyze(uri), same(silent));
+      },
+    );
+
+    test(
+      'cancel retains the PCM until native completion and skips caching',
+      () async {
+        final started = Completer<File>();
+        final cancelled = Completer<String>();
+        final finished = Completer<String>();
+        late String id;
+        native = (call) async {
+          final args = call.arguments as Map<Object?, Object?>;
+          if (call.method == 'cancelNativeDataJob') {
+            cancelled.complete(args['request_id'] as String);
+            return null;
+          }
+          id = args['request_id'] as String;
+          final request =
+              jsonDecode(args['request_json'] as String)
+                  as Map<String, Object?>;
+          started.complete(File(request['path'] as String));
+          return finished.future;
+        };
+        final first = analyzer.analyze(uri);
+        final pcm = await started.future;
+        analyzer.cancel();
+        expect(await cancelled.future, id);
+        expect(await pcm.exists(), isTrue);
+        finished.complete(jsonEncode(candidates));
+        expect(await first, isNull);
+        expect(await pcm.exists(), isFalse);
+        native = (_) async => jsonEncode(candidates);
+        expect((await analyzer.analyze(uri))?.length, 2);
+        expect(inputs, [uri, uri]);
+      },
+    );
 
     test(
       'unknown modification time permits analysis without caching stale pulses',

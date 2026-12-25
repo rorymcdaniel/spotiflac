@@ -1,11 +1,14 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/media_kit_playback_deck.dart';
-import 'package:spotiflac/services/music_playback_deck.dart';
-import 'package:spotiflac/services/music_player_runtime.dart';
-import 'package:spotiflac/services/playback_deck.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
+import 'package:mornye/services/exclusive_output_deck.dart';
+import 'package:mornye/services/media3_playback_deck.dart';
+import 'package:mornye/services/media_kit_playback_deck.dart';
+import 'package:mornye/services/music_playback_deck.dart';
+import 'package:mornye/services/music_player_runtime.dart';
+import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/windows_media_playback_deck.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 import 'support/fake_mpv_engine.dart';
 
@@ -76,27 +79,54 @@ void main() {
     final created = <PlaybackDeck>[];
     MediaKitPlaybackDeck.debugAvailableOverride = true;
     try {
-      for (final platform in [TargetPlatform.windows, TargetPlatform.linux]) {
-        select(platform, desktop: true);
-        created
-          ..add(dependencies.createDeck('main'))
-          ..add(dependencies.createPreviewDeck('preview'));
-        expect(
-          created.reversed.take(2),
-          everyElement(isA<MediaKitPlaybackDeck>()),
-        );
-      }
-      select(TargetPlatform.macOS, desktop: true);
-      created.add(dependencies.createDeck('main'));
-      expect(created.last, isA<AudioplayersPlaybackDeck>());
-      select(TargetPlatform.android, desktop: false);
+      // Windows plays through libmpv and moves Dolby songs to its own media
+      // engine; Linux plays everything through libmpv.
+      select(TargetPlatform.windows, desktop: true);
       created
         ..add(dependencies.createDeck('main'))
         ..add(dependencies.createPreviewDeck('preview'));
       expect(
         created.reversed.take(2),
-        everyElement(isA<AudioplayersPlaybackDeck>()),
+        everyElement(
+          isA<WindowsDolbyEngineDeck>().having(
+            (deck) => deck.activeDeck,
+            'activeDeck',
+            isA<MediaKitPlaybackDeck>(),
+          ),
+        ),
       );
+      select(TargetPlatform.linux, desktop: true);
+      created
+        ..add(dependencies.createDeck('main'))
+        ..add(dependencies.createPreviewDeck('preview'));
+      expect(
+        created.reversed.take(2),
+        everyElement(isA<MediaKitPlaybackDeck>()),
+      );
+      // macOS plays through AVPlayer and switches to libmpv only for
+      // exclusive output.
+      select(TargetPlatform.macOS, desktop: true);
+      created.add(dependencies.createDeck('main'));
+      expect(created.last, isA<ExclusiveOutputDeck>());
+      // Android plays through audioplayers until its media3 engine is on.
+      // Previews stay on audioplayers either way.
+      select(TargetPlatform.android, desktop: false);
+      created
+        ..add(dependencies.createDeck('main'))
+        ..add(dependencies.createPreviewDeck('preview'));
+      expect(
+        created[created.length - 2],
+        isA<Media3EngineDeck>().having(
+          (deck) => deck.activeDeck,
+          'activeDeck',
+          isA<AudioplayersPlaybackDeck>(),
+        ),
+      );
+      expect(created.last, isA<AudioplayersPlaybackDeck>());
+      // iOS keeps audioplayers alone.
+      select(TargetPlatform.iOS, desktop: false);
+      created.add(dependencies.createDeck('main'));
+      expect(created.last, isA<AudioplayersPlaybackDeck>());
     } finally {
       for (final deck in created) {
         await deck.dispose();

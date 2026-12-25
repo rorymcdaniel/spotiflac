@@ -21,19 +21,31 @@ struct PlayerEntry: TimelineEntry {
     let date: Date
     let state: PlayerWidgetState
     let configuration: PlayerWidgetConfiguration
+    let artworkImage: UIImage?
 }
 
 struct PlayerTimelineProvider: AppIntentTimelineProvider {
+    private static func loadArtwork(for state: PlayerWidgetState) -> UIImage? {
+        guard let url = state.artworkURL, let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return UIImage(data: data)
+    }
+
     func placeholder(in context: Context) -> PlayerEntry {
-        PlayerEntry(date: .now, state: .preview, configuration: PlayerWidgetConfiguration())
+        PlayerEntry(date: .now, state: .preview, configuration: PlayerWidgetConfiguration(), artworkImage: nil)
     }
 
     func snapshot(for configuration: PlayerWidgetConfiguration, in context: Context) async -> PlayerEntry {
-        PlayerEntry(date: .now, state: context.isPreview ? .preview : .read(), configuration: configuration)
+        let state: PlayerWidgetState = context.isPreview ? .preview : .read()
+        let image = context.isPreview ? nil : Self.loadArtwork(for: state)
+        return PlayerEntry(date: .now, state: state, configuration: configuration, artworkImage: image)
     }
 
     func timeline(for configuration: PlayerWidgetConfiguration, in context: Context) async -> Timeline<PlayerEntry> {
-        Timeline(entries: [PlayerEntry(date: .now, state: .read(), configuration: configuration)], policy: .never)
+        let state = PlayerWidgetState.read()
+        let image = Self.loadArtwork(for: state)
+        return Timeline(entries: [PlayerEntry(date: .now, state: state, configuration: configuration, artworkImage: image)], policy: .never)
     }
 }
 
@@ -92,12 +104,12 @@ struct PlayerWidgetView: View {
         .containerBackground(for: .widget) {
             LinearGradient(colors: [background.opacity(0.88), background], startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        .widgetURL(URL(string: "spotiflac://player"))
+        .widgetURL(URL(string: "mornye://player"))
     }
 
     private var artwork: some View {
         Group {
-            if let url = entry.state.artworkURL, let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+            if let image = entry.artworkImage {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
                 RoundedRectangle(cornerRadius: 12).fill(foreground.opacity(0.08))
@@ -110,7 +122,7 @@ struct PlayerWidgetView: View {
 
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(entry.state.title.isEmpty ? "SpotiFLAC Player" : entry.state.title)
+            Text(entry.state.title.isEmpty ? "Mornye Player" : entry.state.title)
                 .font(.system(size: family == .systemSmall ? 14 : 17, weight: .semibold))
                 .lineLimit(family == .systemMedium ? 2 : 1)
                 .minimumScaleFactor(0.85)
@@ -147,14 +159,41 @@ struct PlayerWidgetView: View {
     }
 }
 
+/// The Lock Screen sizes have their own layout.
+struct PlayerWidgetContent: View {
+    let entry: PlayerEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        switch family {
+        case .accessoryRectangular, .accessoryCircular, .accessoryInline: AccessoryPlayerView(entry: entry)
+        default: PlayerWidgetView(entry: entry)
+        }
+    }
+}
+
 @main
-struct SpotiFLACPlayerWidget: Widget {
+struct MornyeWidgets: WidgetBundle {
+    var body: some Widget {
+        MornyePlayerWidget()
+        WorkLiveActivity()
+        if #available(iOS 18.0, *) {
+            PlaybackControl()
+            ShuffleLibraryControl()
+            IdentifySongControl()
+        }
+    }
+}
+
+struct MornyePlayerWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: PlayerWidgetState.kind, intent: PlayerWidgetConfiguration.self, provider: PlayerTimelineProvider()) { entry in
-            PlayerWidgetView(entry: entry)
+            PlayerWidgetContent(entry: entry)
         }
-        .configurationDisplayName("SpotiFLAC Player")
+        .configurationDisplayName("Mornye Player")
         .description("Your music, artwork, and playback controls.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies([
+            .systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular, .accessoryInline,
+        ])
     }
 }

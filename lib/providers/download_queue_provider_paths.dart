@@ -1,9 +1,9 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'download_queue_provider.dart';
 
-extension _DownloadQueuePaths on DownloadQueueNotifier {
+extension DownloadQueuePaths on DownloadQueueNotifier {
   Directory _defaultDocumentsOutputDir(String documentsPath) {
-    return Directory('$documentsPath/$_defaultOutputFolderName');
+    return Directory(p.join(documentsPath, _defaultOutputFolderName));
   }
 
   Directory _defaultAndroidDownloadOutputDir(String storageRootPath) {
@@ -32,7 +32,7 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     return downloadDir;
   }
 
-  /// `<Music>/SpotiFLAC` on desktop; null when the OS gives no Music folder.
+  /// `<Music>/Mornye` on desktop; null when the OS gives no Music folder.
   Future<Directory?> _ensureDefaultDesktopOutputDir() async {
     final path = await resolveDesktopDefaultOutputDirectory();
     if (path == null) return null;
@@ -72,7 +72,7 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
       }
       probe = File(
         '${directory.path}${Platform.pathSeparator}'
-        '.spotiflac-write-${DateTime.now().microsecondsSinceEpoch}',
+        '.mornye-write-${DateTime.now().microsecondsSinceEpoch}',
       );
       await probe.writeAsBytes(const [0], flush: true);
       return await probe.exists();
@@ -225,19 +225,13 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
 
   Future<String> _buildOutputDir(
     Track track,
-    String folderOrganization, {
-    bool separateSingles = false,
-    String albumFolderStructure = 'artist_album',
+    AppSettings settings, {
     String? customFolderPath,
-    bool createPlaylistFolder = false,
-    bool useAlbumArtistForFolders = true,
-    bool usePrimaryArtistOnly = false,
-    bool filterContributingArtistsInAlbumArtist = false,
     String? playlistName,
   }) async {
     final baseDir = state.outputDir;
-    if (createPlaylistFolder &&
-        folderOrganization != 'playlist' &&
+    if (settings.createPlaylistFolder &&
+        settings.folderOrganization != 'playlist' &&
         playlistName != null &&
         playlistName.isNotEmpty) {
       final playlistFolder = _sanitizeFolderName(playlistName);
@@ -251,19 +245,16 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
 
     final relativeDir = _buildRelativeOutputDir(
       track,
-      folderOrganization,
-      separateSingles: separateSingles,
-      albumFolderStructure: albumFolderStructure,
+      settings,
       customFolderPath: customFolderPath,
-      createPlaylistFolder: createPlaylistFolder,
-      useAlbumArtistForFolders: useAlbumArtistForFolders,
-      usePrimaryArtistOnly: usePrimaryArtistOnly,
-      filterContributingArtistsInAlbumArtist:
-          filterContributingArtistsInAlbumArtist,
       playlistName: playlistName,
     );
     if (relativeDir.isEmpty) {
       return baseDir;
+    }
+    // Extensions may write in the folder returned here.
+    if (relativeDir.split(RegExp(r'[/\\]')).any((p) => p == '.' || p == '..')) {
+      throw StateError('Download folder leaves the chosen folder');
     }
 
     final fullPath =
@@ -288,10 +279,9 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     }
 
     var sanitized = buffer.toString().trim();
-    sanitized = sanitized.replaceAll(_trimDotsAndSpacesRegex, '');
     sanitized = sanitized.replaceAll(_multiWhitespaceRegex, ' ');
     sanitized = sanitized.replaceAll(_multiUnderscoreRegex, '_');
-    sanitized = sanitized.replaceAll(_trimUnderscoresAndSpacesRegex, '');
+    sanitized = sanitized.replaceAll(_trimNameEdgesRegex, '');
 
     if (sanitized.isEmpty) {
       return 'Unknown';
@@ -317,9 +307,7 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
   }
 
   String _trimSafeName(String value) {
-    var trimmed = value.trim();
-    trimmed = trimmed.replaceAll(_trimDotsAndSpacesRegex, '');
-    trimmed = trimmed.replaceAll(_trimUnderscoresAndSpacesRegex, '');
+    final trimmed = value.trim().replaceAll(_trimNameEdgesRegex, '');
     return trimmed.isEmpty ? 'Unknown' : trimmed;
   }
 
@@ -340,14 +328,14 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     return parts.join('/');
   }
 
-  /// Renders the SAF file name for [item]: filename template → sanitized,
-  /// byte-limited SAF name (quality-variant aware).
-  Future<String> _buildSafFileNameForItem(
+  /// Renders the planned filename with the destination's length limit.
+  Future<String> _buildOutputFileNameForItem(
     DownloadItem item,
     Track track, {
     required String filenameFormat,
     required String quality,
     required String outputExt,
+    bool saf = true,
   }) async {
     final qualityVariant = item.preserveQualityVariant
         ? qualityVariantStagingLabel(item.id)
@@ -363,6 +351,9 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
         playlistPosition: _validPlaylistPosition(item),
       ),
     );
+    if (!saf) {
+      return '${await PlatformBridge.sanitizeFilename(baseName)}$outputExt';
+    }
     return _buildSafFileName(
       baseName,
       outputExt,
@@ -409,111 +400,144 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
 
   String _buildRelativeOutputDir(
     Track track,
-    String folderOrganization, {
-    bool separateSingles = false,
-    String albumFolderStructure = 'artist_album',
+    AppSettings settings, {
     String? customFolderPath,
-    bool createPlaylistFolder = false,
-    bool useAlbumArtistForFolders = true,
-    bool usePrimaryArtistOnly = false,
-    bool filterContributingArtistsInAlbumArtist = false,
     String? playlistName,
   }) {
+    final organization = settings.folderOrganization;
+    final hasPlaylist = playlistName != null && playlistName.isNotEmpty;
     final playlistPrefix =
-        createPlaylistFolder &&
-            folderOrganization != 'playlist' &&
-            playlistName != null &&
-            playlistName.isNotEmpty
+        settings.createPlaylistFolder &&
+            organization != 'playlist' &&
+            hasPlaylist
         ? _sanitizeFolderName(playlistName)
         : '';
-    if (!separateSingles && folderOrganization == 'custom') {
+    if (!settings.separateSingles && organization == 'custom') {
       return _joinRelativePath(
         playlistPrefix,
         customFolderPath ??
             (throw StateError('Folder template was not resolved')),
       );
     }
-    final folderArtist = _folderArtistForTrack(
-      track,
-      useAlbumArtistForFolders: useAlbumArtistForFolders,
-      usePrimaryArtistOnly: usePrimaryArtistOnly,
-      filterContributingArtistsInAlbumArtist:
-          filterContributingArtistsInAlbumArtist,
+    final artistName = _sanitizeFolderName(
+      _folderArtistForTrack(track, settings),
     );
+    final albumName = _sanitizeFolderName(track.albumName);
 
-    if (separateSingles) {
-      final isSingle = _shouldTreatAsSingleRelease(track);
-      final artistName = _sanitizeFolderName(folderArtist);
-
-      if (albumFolderStructure == 'artist_album_singles') {
-        if (isSingle) {
-          return _joinRelativePath(playlistPrefix, '$artistName/Singles');
-        }
-        final albumName = _sanitizeFolderName(track.albumName);
-        return _joinRelativePath(playlistPrefix, '$artistName/$albumName');
+    if (settings.separateSingles) {
+      final structure = settings.albumFolderStructure;
+      if (_shouldTreatAsSingleRelease(track)) {
+        return _joinRelativePath(playlistPrefix, switch (structure) {
+          'artist_album_singles' => '$artistName/Singles',
+          'artist_album_flat' => artistName,
+          _ => 'Singles',
+        });
       }
-
-      if (albumFolderStructure == 'artist_album_flat') {
-        if (isSingle) {
-          return _joinRelativePath(playlistPrefix, artistName);
-        }
-        final albumName = _sanitizeFolderName(track.albumName);
-        return _joinRelativePath(playlistPrefix, '$artistName/$albumName');
-      }
-
-      if (isSingle) {
-        return _joinRelativePath(playlistPrefix, 'Singles');
-      }
-
-      final albumName = _sanitizeFolderName(track.albumName);
       final year = _extractYear(track.releaseDate);
-      switch (albumFolderStructure) {
-        case 'album_only':
-          return _joinRelativePath(playlistPrefix, 'Albums/$albumName');
-        case 'artist_year_album':
-          final yearAlbum = year != null ? '[$year] $albumName' : albumName;
-          return _joinRelativePath(
-            playlistPrefix,
-            'Albums/$artistName/$yearAlbum',
-          );
-        case 'year_album':
-          final yearAlbum = year != null ? '[$year] $albumName' : albumName;
-          return _joinRelativePath(playlistPrefix, 'Albums/$yearAlbum');
-        default:
-          return _joinRelativePath(
-            playlistPrefix,
-            'Albums/$artistName/$albumName',
-          );
-      }
+      final yearAlbum = year != null ? '[$year] $albumName' : albumName;
+      return _joinRelativePath(playlistPrefix, switch (structure) {
+        'artist_album_singles' ||
+        'artist_album_flat' => '$artistName/$albumName',
+        'album_only' => 'Albums/$albumName',
+        'artist_year_album' => 'Albums/$artistName/$yearAlbum',
+        'year_album' => 'Albums/$yearAlbum',
+        _ => 'Albums/$artistName/$albumName',
+      });
     }
 
-    if (folderOrganization == 'none') {
-      return playlistPrefix;
-    }
+    return switch (organization) {
+      'playlist' => hasPlaylist ? _sanitizeFolderName(playlistName) : '',
+      'artist' => _joinRelativePath(playlistPrefix, artistName),
+      'album' => _joinRelativePath(playlistPrefix, albumName),
+      'artist_album' => _joinRelativePath(
+        playlistPrefix,
+        '$artistName/$albumName',
+      ),
+      _ => playlistPrefix,
+    };
+  }
 
-    switch (folderOrganization) {
-      case 'playlist':
-        if (playlistName != null && playlistName.isNotEmpty) {
-          return _sanitizeFolderName(playlistName);
-        }
-        return '';
-      case 'artist':
-        return _joinRelativePath(
-          playlistPrefix,
-          _sanitizeFolderName(folderArtist),
-        );
-      case 'album':
-        return _joinRelativePath(
-          playlistPrefix,
-          _sanitizeFolderName(track.albumName),
-        );
-      case 'artist_album':
-        final artistName = _sanitizeFolderName(folderArtist);
-        final albumName = _sanitizeFolderName(track.albumName);
-        return _joinRelativePath(playlistPrefix, '$artistName/$albumName');
-      default:
-        return playlistPrefix;
+  /// The folder, as relative parts, when downloads of [track] go to a folder
+  /// of their album alone, so files that belong to the whole album can sit
+  /// beside them. Planned again with a marker for the album name: a folder
+  /// that holds an album names it in its last part and nowhere else differs.
+  Future<List<String>?> _albumFolderParts(
+    Track track,
+    DownloadItem item,
+    AppSettings settings,
+    String quality,
+  ) async {
+    if (track.albumName.trim().isEmpty) return null;
+    const marker = 'mornyealbumfolder';
+    Future<List<String>> folder(Track value) async => _buildRelativeOutputDir(
+      value,
+      settings,
+      customFolderPath: await _resolveCustomFolderPath(
+        value,
+        item,
+        settings,
+        quality,
+      ),
+      playlistName: item.playlistName,
+    ).split('/').where((part) => part.isNotEmpty).toList();
+    final markedTrack = track.copyWith(albumName: marker);
+    // An album named like "Singles" counts as a single: renaming it must
+    // not move it out of the shared Singles folder.
+    if (settings.separateSingles &&
+        _shouldTreatAsSingleRelease(track) !=
+            _shouldTreatAsSingleRelease(markedTrack)) {
+      return null;
     }
+    final planned = await folder(track);
+    final marked = await folder(markedTrack);
+    bool named(String part) => part.toLowerCase().contains(marker);
+    // A playlist folder or a shared Singles folder names no album.
+    if (marked.isEmpty || planned.length != marked.length) return null;
+    if (!named(marked.last)) return null;
+    for (var i = 0; i < marked.length; i++) {
+      if (!named(marked[i]) && marked[i] != planned[i]) return null;
+    }
+    return planned;
+  }
+
+  /// Whether the song of [track] saved at [filePath], or as a document in
+  /// [relativeDir], sits in a folder of its album alone, and not in one an
+  /// earlier copy of it was kept in.
+  Future<bool> _holdsAlbumFiles(
+    Track track,
+    DownloadItem item,
+    AppSettings settings,
+    String quality, {
+    required String filePath,
+    String? relativeDir,
+  }) async {
+    final parts = await _albumFolderParts(track, item, settings, quality);
+    return parts != null && _isInAlbumFolder(filePath, relativeDir, parts);
+  }
+
+  bool _isInAlbumFolder(
+    String filePath,
+    String? relativeDir,
+    List<String> parts,
+  ) {
+    final List<String> folder;
+    if (isContentUri(filePath)) {
+      folder = (relativeDir ?? '').split('/');
+    } else if (filePath.startsWith('network://')) {
+      final segments = Uri.tryParse(filePath)?.pathSegments ?? const [];
+      folder = segments.isEmpty
+          ? const []
+          : segments.sublist(0, segments.length - 1);
+    } else {
+      folder = p.split(p.dirname(filePath));
+    }
+    final named = folder.where((part) => part.isNotEmpty).toList();
+    if (named.length < parts.length) return false;
+    final tail = named.sublist(named.length - parts.length);
+    for (var i = 0; i < parts.length; i++) {
+      if (tail[i] != parts[i]) return false;
+    }
+    return true;
   }
 
   String _joinRelativePath(String prefix, String suffix) {
@@ -522,19 +546,15 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     return '$prefix/$suffix';
   }
 
-  String _folderArtistForTrack(
-    Track track, {
-    required bool useAlbumArtistForFolders,
-    required bool usePrimaryArtistOnly,
-    required bool filterContributingArtistsInAlbumArtist,
-  }) {
+  String _folderArtistForTrack(Track track, AppSettings settings) {
     final albumArtist = normalizeOptionalString(track.albumArtist);
-    var artist = useAlbumArtistForFolders
+    final useAlbumArtist = settings.useAlbumArtistForFolders;
+    var artist = useAlbumArtist
         ? albumArtist ?? track.artistName
         : track.artistName;
-    if (usePrimaryArtistOnly ||
-        (useAlbumArtistForFolders &&
-            filterContributingArtistsInAlbumArtist &&
+    if (settings.usePrimaryArtistOnly ||
+        (useAlbumArtist &&
+            settings.filterContributingArtistsInAlbumArtist &&
             albumArtist != null)) {
       artist = _extractPrimaryArtist(artist);
     }
@@ -558,13 +578,7 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
         quality: quality,
         playlistPosition: _validPlaylistPosition(item),
       ),
-      'artist': _folderArtistForTrack(
-        track,
-        useAlbumArtistForFolders: settings.useAlbumArtistForFolders,
-        usePrimaryArtistOnly: settings.usePrimaryArtistOnly,
-        filterContributingArtistsInAlbumArtist:
-            settings.filterContributingArtistsInAlbumArtist,
-      ),
+      'artist': _folderArtistForTrack(track, settings),
       'album_artist':
           normalizeOptionalString(track.albumArtist) ?? track.artistName,
       'playlist': item.playlistName ?? '',
@@ -584,14 +598,7 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     if (track.albumName.trim().isNotEmpty) return '';
     String folderFor(Track value) => _buildRelativeOutputDir(
       value,
-      settings.folderOrganization,
-      separateSingles: settings.separateSingles,
-      albumFolderStructure: settings.albumFolderStructure,
-      createPlaylistFolder: settings.createPlaylistFolder,
-      useAlbumArtistForFolders: settings.useAlbumArtistForFolders,
-      usePrimaryArtistOnly: settings.usePrimaryArtistOnly,
-      filterContributingArtistsInAlbumArtist:
-          settings.filterContributingArtistsInAlbumArtist,
+      settings,
       playlistName: item.playlistName,
     );
     final planned = folderFor(track);
@@ -689,23 +696,13 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
         .downloadProviderReplacesLegacyProvider(service, legacyProviderId);
   }
 
-  String _mimeTypeForExt(String ext) {
-    switch (ext.toLowerCase()) {
-      case '.m4a':
-      case '.mp4':
-        return 'audio/mp4';
-      case '.mp3':
-        return 'audio/mpeg';
-      case '.opus':
-        return 'audio/ogg';
-      case '.flac':
-        return 'audio/flac';
-      case '.lrc':
-        return 'application/octet-stream';
-      default:
-        return 'application/octet-stream';
-    }
-  }
+  String _mimeTypeForExt(String ext) => switch (ext.toLowerCase()) {
+    '.m4a' || '.mp4' => 'audio/mp4',
+    '.mp3' => 'audio/mpeg',
+    '.opus' => 'audio/ogg',
+    '.flac' => 'audio/flac',
+    _ => 'application/octet-stream',
+  };
 
   Future<String?> _getSafMimeType(String uri) async {
     try {
@@ -728,7 +725,16 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
     return position;
   }
 
-  String _filenameFormatForItem(DownloadItem item, String baseFormat) {
+  Future<String> filenameFormatForItem(
+    DownloadItem item,
+    String baseFormat, {
+    required Track track,
+    required AppSettings settings,
+    required String quality,
+    required String outputDir,
+    required String outputExt,
+    required bool saf,
+  }) async {
     final trimmed = baseFormat.trim();
     if (trimmed.isEmpty) {
       return baseFormat;
@@ -748,7 +754,87 @@ extension _DownloadQueuePaths on DownloadQueueNotifier {
         !_qualityFilenameTokenPattern.hasMatch(effective)) {
       effective = '$effective - {quality_variant}';
     }
+    final album = track.albumName.trim().toLowerCase();
+    if (album.isEmpty ||
+        effective.toLowerCase().contains('{album}') ||
+        await _albumFolderParts(track, item, settings, quality) != null) {
+      return effective;
+    }
+    // Two editions can enter the queue before either file exists on disk.
+    // In a shared folder the earlier request keeps the plain filename.
+    final lookup = state.lookup;
+    for (final id in lookup.activeItemIds) {
+      if (id == item.id) break;
+      final previous = lookup.byItemId[id]!;
+      if (previous.playlistName == item.playlistName &&
+          previous.networkDownloadFolder == item.networkDownloadFolder &&
+          previous.track.name.trim().toLowerCase() ==
+              track.name.trim().toLowerCase() &&
+          previous.track.artistName.trim().toLowerCase() ==
+              track.artistName.trim().toLowerCase() &&
+          previous.track.albumName.trim().isNotEmpty &&
+          previous.track.albumName.trim().toLowerCase() != album) {
+        return '{album} - $effective';
+      }
+    }
+    if (item.networkDownloadFolder.isNotEmpty || item.preserveQualityVariant) {
+      return effective;
+    }
+    try {
+      final name = await _buildOutputFileNameForItem(
+        item,
+        track,
+        filenameFormat: effective,
+        quality: quality,
+        outputExt: outputExt,
+        saf: saf,
+      );
+      String? path;
+      if (saf) {
+        final found = await PlatformBridge.inspectSafFiles([
+          {
+            'key': item.id,
+            'tree_uri': settings.downloadTreeUri,
+            'relative_dir': outputDir,
+            'current_uri': '',
+            'file_names': [name],
+            'exact_relative_dir': true,
+          },
+        ]);
+        final hit = found.firstOrNull;
+        if (hit?['status'] == 'found' &&
+            hit?['file_name'] == name &&
+            hit?['relative_dir'] == outputDir) {
+          path = hit?['uri'] as String?;
+        }
+      } else {
+        final candidate = p.join(outputDir, name);
+        if (await File(candidate).exists()) path = candidate;
+      }
+      if (path != null) {
+        final storedAlbum = await _existingFileAlbum(path);
+        if (storedAlbum != null && storedAlbum.toLowerCase() != album) {
+          return '{album} - $effective';
+        }
+      }
+    } catch (error) {
+      _log.d(
+        'Could not identify the edition at the planned download path: $error',
+      );
+    }
     return effective;
+  }
+
+  Future<String?> _existingFileAlbum(String path) async {
+    try {
+      final tags = await PlatformBridge.readDisplayAudioMetadata(path);
+      final album = normalizeOptionalString(tags['album']?.toString());
+      if (album != null) return album;
+    } catch (error) {
+      _log.d('Could not read album tags at the planned download path: $error');
+    }
+    final stored = await HistoryDatabase.instance.findByPhysicalFilePath(path);
+    return normalizeOptionalString(stored?['albumName'] as String?);
   }
 
   Map<String, dynamic> _filenameMetadataForTrack(

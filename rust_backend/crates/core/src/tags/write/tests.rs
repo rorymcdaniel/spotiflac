@@ -26,6 +26,25 @@ impl Seek for CountingReader {
 #[test]
 fn split_artist_credits_recognize_variants_without_splitting_band_words() {
     assert_eq!(
+        split_artists("One & ABOVE & BEYOND feat. Guest"),
+        vec!["One", "ABOVE & BEYOND", "Guest"]
+    );
+    assert_eq!(split_artists("R&B, Malcolm X"), vec!["R&B", "Malcolm X"]);
+    assert_eq!(split_artists("One & Two"), vec!["One", "Two"]);
+    assert_eq!(
+        split_artists("Earth, Wind & Fire feat. 50 Cent & Mumford & Sons"),
+        vec!["Earth, Wind & Fire", "50 Cent", "Mumford & Sons"]
+    );
+    assert_eq!(
+        split_artists("Tyler, The Creator, U2"),
+        vec!["Tyler, The Creator", "U2"]
+    );
+    assert_eq!(
+        split_artists("Simon & Garfunkelish"),
+        vec!["Simon", "Garfunkelish"]
+    );
+    assert_eq!(split_artists("AC/DC / Jay-Z"), vec!["AC/DC / Jay-Z"]);
+    assert_eq!(
         split_artists("One Featured Two; Three"),
         vec!["One", "Two", "Three"]
     );
@@ -43,6 +62,15 @@ fn split_artist_credits_recognize_variants_without_splitting_band_words() {
 #[test]
 fn primary_artist_uses_the_shared_separator_set() {
     for (input, expected) in [
+        ("Above & Beyond & Guest", "Above & Beyond"),
+        ("Simon & Garfunkel", "Simon & Garfunkel"),
+        ("Earth, Wind & Fire feat. Guest", "Earth, Wind & Fire"),
+        (
+            "Crosby, Stills, Nash & Young",
+            "Crosby, Stills, Nash & Young",
+        ),
+        ("Mumford & Sons, Guest", "Mumford & Sons"),
+        ("R&B", "R&B"),
         ("Calle 24, Chino Pacas", "Calle 24"),
         ("Calle 24 & Chino Pacas", "Calle 24"),
         ("Artist A; Artist B", "Artist A"),
@@ -69,7 +97,7 @@ fn primary_artist_uses_the_shared_separator_set() {
 
 fn editable_flac() -> (Vec<u8>, usize, Fields) {
     let mut comments = Vec::new();
-    put_string(&mut comments, b"SpotiFLAC");
+    put_string(&mut comments, b"Mornye");
     comments.extend(2_u32.to_le_bytes());
     put_string(&mut comments, b"CUSTOM=preserve");
     put_string(&mut comments, b"TITLE=Example");
@@ -145,6 +173,234 @@ fn changed_flac_tags_match_full_rewrite_and_preserve_audio() {
         assert_eq!(output, expected);
         assert!(output.ends_with(&input[audio_start..]));
     }
+}
+
+fn flac_with_comments(items: &[&str]) -> Vec<u8> {
+    let mut comments = Vec::new();
+    put_string(&mut comments, b"Mornye");
+    comments.extend((items.len() as u32).to_le_bytes());
+    for item in items {
+        put_string(&mut comments, item.as_bytes());
+    }
+    let mut input = b"fLaC".to_vec();
+    for (index, (kind, data)) in [(0, vec![0; 34]), (4, comments)].iter().enumerate() {
+        input.push(kind | if index == 1 { 0x80 } else { 0 });
+        input.extend(&(data.len() as u32).to_be_bytes()[1..]);
+        input.extend(data);
+    }
+    input.extend([0xff, 0xf8, 0, 0]);
+    input
+}
+
+/// The Vorbis comments of a FLAC file, sorted.
+fn flac_comment_list(data: &[u8]) -> Vec<String> {
+    let mut offset = 4;
+    loop {
+        let header = &data[offset..offset + 4];
+        let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        let body = &data[offset + 4..offset + 4 + length];
+        if header[0] & 0x7f == 4 {
+            let mut comments: Vec<_> = parse_comments(body)
+                .unwrap()
+                .1
+                .iter()
+                .map(|comment| String::from_utf8_lossy(comment).into_owned())
+                .collect();
+            comments.sort();
+            return comments;
+        }
+        assert_eq!(header[0] & 0x80, 0, "no comment block");
+        offset += 4 + length;
+    }
+}
+
+fn read_flac(data: &[u8]) -> crate::tags::AudioMetadata {
+    crate::tags::read_audio_tags(&mut Cursor::new(data), "flac", &|| Ok(())).unwrap()
+}
+
+#[test]
+fn flac_comments_round_trip_ffmpeg_description_and_keep_the_release_barcode() {
+    let input = flac_with_comments(&["DESCRIPTION=Notes 音楽", "BARCODE=001234567890"]);
+    assert_eq!(read_flac(&input).comment, "Notes 音楽");
+    let mut output = Vec::new();
+    rewrite_audio_tags(
+        &mut Cursor::new(&input),
+        &mut output,
+        "flac",
+        &Fields::from([("comment".into(), "Notes 音楽".into())]),
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        flac_comment_list(&output),
+        ["BARCODE=001234567890", "COMMENT=Notes 音楽"]
+    );
+    assert_eq!(read_flac(&output).upc, "001234567890");
+    assert_eq!(read_flac(&output).comment, "Notes 音楽");
+    assert_eq!(output[output.len() - 4..], input[input.len() - 4..]);
+}
+
+#[test]
+fn flac_comments_prefer_explicit_comment_and_allow_clearing_legacy_description() {
+    let both = flac_with_comments(&["description=Other text", "COMMENT=Notes"]);
+    assert_eq!(read_flac(&both).comment, "Notes");
+    let input = flac_with_comments(&["description=Legacy notes", "CUSTOM=Keep"]);
+    let mut output = Vec::new();
+    rewrite_audio_tags(
+        &mut Cursor::new(input),
+        &mut output,
+        "flac",
+        &Fields::from([("comment".into(), String::new())]),
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert!(read_flac(&output).comment.is_empty());
+    assert_eq!(flac_comment_list(&output), ["CUSTOM=Keep"]);
+}
+
+#[test]
+fn flac_downloads_clear_excluded_provider_tags_only() {
+    let input = flac_with_comments(&[
+        "TITLE=Example",
+        "GENRE=Jazz",
+        "COMMENT=Source",
+        "DESCRIPTION=Source",
+        "PUBLISHER=Original",
+        "UPC=100",
+        "CUSTOM=Keep",
+    ]);
+    let fields = Fields::from([
+        ("GENRE".into(), String::new()),
+        ("COMMENT".into(), String::new()),
+        ("ORGANIZATION".into(), String::new()),
+        ("BARCODE".into(), String::new()),
+    ]);
+    let mut output = Vec::new();
+    embed_flac_metadata(
+        &mut Cursor::new(&input),
+        &mut output,
+        &fields,
+        "",
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(flac_comment_list(&output), flac_comment_list(&input));
+    output.clear();
+    embed_flac_download(
+        &mut Cursor::new(&input),
+        &mut output,
+        &fields,
+        "",
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(flac_comment_list(&output), ["CUSTOM=Keep", "TITLE=Example"]);
+}
+
+#[test]
+fn flac_downloads_write_totals_in_their_own_comments() {
+    let input = flac_with_comments(&["TITLE=Example", "TRACKTOTAL=99"]);
+    let fields = Fields::from([
+        ("TRACKNUMBER".into(), "6/12".into()),
+        ("DISCNUMBER".into(), "1/2".into()),
+    ]);
+    let mut output = Vec::new();
+    embed_flac_metadata(
+        &mut Cursor::new(&input),
+        &mut output,
+        &fields,
+        "",
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        flac_comment_list(&output),
+        [
+            "DISCNUMBER=1",
+            "DISCTOTAL=2",
+            "TITLE=Example",
+            "TOTALDISCS=2",
+            "TOTALTRACKS=12",
+            "TRACKNUMBER=6",
+            "TRACKTOTAL=12",
+        ]
+    );
+    let metadata = read_flac(&output);
+    assert_eq!((metadata.track_number, metadata.total_tracks), (6, 12));
+    assert_eq!((metadata.disc_number, metadata.total_discs), (1, 2));
+
+    // Without a total from the fields, the file's own total stays.
+    let fields = Fields::from([("TRACKNUMBER".into(), "3".into())]);
+    let mut output = Vec::new();
+    embed_flac_metadata(
+        &mut Cursor::new(&input),
+        &mut output,
+        &fields,
+        "",
+        None,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        flac_comment_list(&output),
+        ["TITLE=Example", "TRACKNUMBER=3", "TRACKTOTAL=99"]
+    );
+}
+
+#[test]
+fn flac_tag_edits_split_combined_numbers_and_keep_totals() {
+    let edit = |input: &[u8], fields: &[(&str, &str)]| {
+        let fields = fields
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<Fields>();
+        let mut output = Vec::new();
+        rewrite_audio_tags(
+            &mut Cursor::new(input),
+            &mut output,
+            "flac",
+            &fields,
+            None,
+            &|| Ok(()),
+        )
+        .unwrap();
+        output
+    };
+
+    // An older `6/12` file becomes separate fields on any number edit.
+    let old = flac_with_comments(&["TRACKNUMBER=6/12", "DISCNUMBER=1/2"]);
+    let output = edit(&old, &[("track_number", "7")]);
+    assert_eq!(
+        flac_comment_list(&output),
+        [
+            "DISCNUMBER=1/2",
+            "TOTALTRACKS=12",
+            "TRACKNUMBER=7",
+            "TRACKTOTAL=12"
+        ]
+    );
+    assert_eq!(read_flac(&output).total_discs, 2);
+
+    // A total written by another tag editor is read and kept.
+    let separate = flac_with_comments(&["TRACKNUMBER=2", "TOTALTRACKS=9"]);
+    let metadata = read_flac(&separate);
+    assert_eq!((metadata.track_number, metadata.total_tracks), (2, 9));
+    let output = edit(&separate, &[("track_number", "4")]);
+    assert_eq!(
+        flac_comment_list(&output),
+        ["TOTALTRACKS=9", "TRACKNUMBER=4", "TRACKTOTAL=9"]
+    );
+
+    let output = edit(&separate, &[("track_total", "")]);
+    assert_eq!(flac_comment_list(&output), ["TRACKNUMBER=2"]);
+
+    let output = edit(&separate, &[("disc_number", "3"), ("track_number", "")]);
+    assert_eq!(flac_comment_list(&output), ["DISCNUMBER=3"]);
 }
 
 fn flac_id3_prefix(version: u8, footer: bool, padding: usize) -> Vec<u8> {

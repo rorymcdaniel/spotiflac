@@ -13,6 +13,10 @@ class _SpectrogramView extends StatelessWidget {
   /// Saves the plot as an image; null while a save or channel load runs.
   final VoidCallback? onSave;
 
+  /// Shows the save button. Off for plots that are not a file's own, such
+  /// as the null test residual.
+  final bool canSave;
+
   const _SpectrogramView({
     required this.image,
     required this.sampleRate,
@@ -23,10 +27,128 @@ class _SpectrogramView extends StatelessWidget {
     required this.channelLoading,
     required this.onChannelChanged,
     required this.onSave,
+    this.canSave = true,
+    this.plain = false,
   });
+
+  /// Draws the plot on the window with gray axis text, a pop-up for the
+  /// channel and a caption, as the desktop info layout sets it.
+  final bool plain;
+
+  Widget _buildPlain(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final l10n = context.l10n;
+    final fontFamily = theme.textTheme.bodySmall?.fontFamily;
+    final axis = TextStyle(
+      color: cs.onSurfaceVariant,
+      fontSize: 10,
+      fontFamily: fontFamily,
+    );
+    final channelLabels = [
+      l10n.audioAnalysisChannels,
+      for (var channel = 0; channel < channels; channel++)
+        l10n.audioAnalysisChannelNumber(channel + 1),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (channels > 1 || canSave)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(
+              start: _SpectrogramPainter.leftGutter,
+              bottom: 6,
+            ),
+            child: Row(
+              spacing: 8,
+              children: [
+                if (channels > 1)
+                  SettingsFormPopUp(
+                    labels: channelLabels,
+                    selectedIndex: selectedChannel + 1,
+                    enabled: !channelLoading,
+                    semanticLabel: l10n.audioAnalysisChannels,
+                    onChanged: (index) => onChannelChanged(index - 1),
+                  ),
+                if (channelLoading)
+                  const AppLoadingIndicator(size: 12, strokeWidth: 1.5),
+                const Spacer(),
+                if (canSave)
+                  DesktopGlyphButton(
+                    key: const ValueKey('audio-analysis-save-spectrogram'),
+                    icon: CupertinoIcons.arrow_down_to_line,
+                    label: l10n.audioAnalysisSaveSpectrogram,
+                    size: 22,
+                    onPressed: onSave,
+                  ),
+              ],
+            ),
+          ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final plotWidth =
+                constraints.maxWidth - _SpectrogramPainter.leftGutter;
+            final totalHeight =
+                plotWidth / 2 + _SpectrogramPainter.bottomGutter;
+            return SizedBox(
+              width: constraints.maxWidth,
+              height: totalHeight,
+              child: CustomPaint(
+                painter: _SpectrogramPainter(
+                  image: image,
+                  maxFreqHz: maxFreq,
+                  durationSec: duration,
+                  labelColor: cs.onSurfaceVariant,
+                  gridColor: Colors.white.withValues(alpha: 0.10),
+                  labelSize: 10,
+                  fontFamily: fontFamily,
+                ),
+              ),
+            );
+          },
+        ),
+        Padding(
+          padding: const EdgeInsetsDirectional.only(
+            start: _SpectrogramPainter.leftGutter,
+            top: 6,
+          ),
+          child: Row(
+            spacing: 6,
+            children: [
+              Text('-120 dBFS', style: axis),
+              Expanded(
+                child: Container(
+                  height: 6,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(3),
+                    gradient: LinearGradient(colors: _legendColors()),
+                  ),
+                ),
+              ),
+              Text('0 dBFS', style: axis),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsetsDirectional.only(
+            start: _SpectrogramPainter.leftGutter,
+            top: 6,
+          ),
+          child: Text(
+            '${l10n.audioAnalysisSampleRate}: $sampleRate Hz  ·  '
+            '${l10n.audioAnalysisNyquist}: '
+            '${(maxFreq / 1000).toStringAsFixed(1)} kHz',
+            style: desktopInfoNoteStyle(context),
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (plain) return _buildPlain(context);
     final cs = Theme.of(context).colorScheme;
     const labelColor = Color(0xFFB5B5B5);
 
@@ -37,57 +159,68 @@ class _SpectrogramView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(12, 4, 4, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: channels > 1
-                      ? SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              AppChoiceChip(
-                                singleChoice: true,
-                                label: Text(context.l10n.audioAnalysisChannels),
-                                selected: selectedChannel < 0,
-                                onSelected: channelLoading
-                                    ? null
-                                    : (_) => onChannelChanged(-1),
+          if (channels > 1 || canSave)
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 4, 4, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: channels > 1
+                        ? SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            // One channel at a time: the selection travels.
+                            child: AppChoiceChipGroup(
+                              child: Row(
+                                children: [
+                                  AppChoiceChip(
+                                    singleChoice: true,
+                                    label: Text(
+                                      context.l10n.audioAnalysisChannels,
+                                    ),
+                                    selected: selectedChannel < 0,
+                                    onSelected: channelLoading
+                                        ? null
+                                        : (_) => onChannelChanged(-1),
+                                  ),
+                                  for (
+                                    var channel = 0;
+                                    channel < channels;
+                                    channel++
+                                  ) ...[
+                                    const SizedBox(width: 6),
+                                    AppChoiceChip(
+                                      singleChoice: true,
+                                      label: Text(
+                                        context.l10n.audioAnalysisChannelNumber(
+                                          channel + 1,
+                                        ),
+                                      ),
+                                      selected: selectedChannel == channel,
+                                      onSelected: channelLoading
+                                          ? null
+                                          : (_) => onChannelChanged(channel),
+                                    ),
+                                  ],
+                                ],
                               ),
-                              for (
-                                var channel = 0;
-                                channel < channels;
-                                channel++
-                              ) ...[
-                                const SizedBox(width: 6),
-                                AppChoiceChip(
-                                  singleChoice: true,
-                                  label: Text('Ch ${channel + 1}'),
-                                  selected: selectedChannel == channel,
-                                  onSelected: channelLoading
-                                      ? null
-                                      : (_) => onChannelChanged(channel),
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                AppIconButton(
-                  key: const ValueKey('audio-analysis-save-spectrogram'),
-                  icon: const AppIcon.adaptive(
-                    Icons.download_outlined,
-                    size: 20,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                  tooltip: context.l10n.audioAnalysisSaveSpectrogram,
-                  color: labelColor,
-                  onPressed: onSave,
-                ),
-              ],
+                  if (canSave)
+                    AppIconButton(
+                      key: const ValueKey('audio-analysis-save-spectrogram'),
+                      icon: const AppIcon.adaptive(
+                        Icons.download_outlined,
+                        size: 20,
+                      ),
+                      tooltip: context.l10n.audioAnalysisSaveSpectrogram,
+                      color: labelColor,
+                      onPressed: onSave,
+                    ),
+                ],
+              ),
             ),
-          ),
           if (channelLoading)
             const Padding(
               padding: EdgeInsets.fromLTRB(12, 0, 12, 0),
@@ -125,7 +258,7 @@ class _SpectrogramView extends StatelessWidget {
               children: [
                 const Text(
                   '-120 dBFS',
-                  style: TextStyle(color: labelColor, fontSize: 10),
+                  style: TextStyle(color: labelColor, fontSize: 11),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -140,7 +273,7 @@ class _SpectrogramView extends StatelessWidget {
                 const SizedBox(width: 8),
                 const Text(
                   '0 dBFS',
-                  style: TextStyle(color: labelColor, fontSize: 10),
+                  style: TextStyle(color: labelColor, fontSize: 11),
                 ),
               ],
             ),
@@ -166,13 +299,10 @@ class _SpectrogramView extends StatelessWidget {
       ),
     );
     // The plot stays black in both appearances; its controls need matching
-    // contrast even when the surrounding SpotiFLAC page uses the light theme.
-    return context.isSpotiFLAC
+    // contrast even when the surrounding Mornye page uses the light theme.
+    return context.isMornye
         ? Theme(
-            data: SpotiFLACTheme.fromContext(
-              context,
-              brightness: Brightness.dark,
-            ),
+            data: MornyeTheme.fromContext(context, brightness: Brightness.dark),
             child: card,
           )
         : card;
@@ -192,6 +322,8 @@ class _SpectrogramPainter extends CustomPainter {
   final double durationSec;
   final Color labelColor;
   final Color gridColor;
+  final double labelSize;
+  final String? fontFamily;
 
   static const double leftGutter = 34;
   static const double bottomGutter = 18;
@@ -202,6 +334,8 @@ class _SpectrogramPainter extends CustomPainter {
     required this.durationSec,
     required this.labelColor,
     required this.gridColor,
+    this.labelSize = 11,
+    this.fontFamily,
   });
 
   @override
@@ -267,23 +401,31 @@ class _SpectrogramPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(color: labelColor, fontSize: 10),
+        style: TextStyle(
+          color: labelColor,
+          fontSize: labelSize,
+          fontFamily: fontFamily,
+        ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    double dx = anchor.dx;
-    double dy = anchor.dy;
-    switch (align) {
-      case _TextAlignV.rightCenter:
-        dx = anchor.dx - tp.width;
-        dy = anchor.dy - tp.height / 2;
-        break;
-      case _TextAlignV.topCenter:
-        dx = anchor.dx - tp.width / 2;
-        dy = anchor.dy;
-        break;
+    try {
+      double dx = anchor.dx;
+      double dy = anchor.dy;
+      switch (align) {
+        case _TextAlignV.rightCenter:
+          dx = anchor.dx - tp.width;
+          dy = anchor.dy - tp.height / 2;
+          break;
+        case _TextAlignV.topCenter:
+          dx = anchor.dx - tp.width / 2;
+          dy = anchor.dy;
+          break;
+      }
+      tp.paint(canvas, Offset(dx, dy));
+    } finally {
+      tp.dispose();
     }
-    tp.paint(canvas, Offset(dx, dy));
   }
 
   static double _niceStepKHz(double maxKHz) {
@@ -306,7 +448,11 @@ class _SpectrogramPainter extends CustomPainter {
   bool shouldRepaint(covariant _SpectrogramPainter old) =>
       old.image != image ||
       old.maxFreqHz != maxFreqHz ||
-      old.durationSec != durationSec;
+      old.durationSec != durationSec ||
+      old.labelColor != labelColor ||
+      old.gridColor != gridColor ||
+      old.labelSize != labelSize ||
+      old.fontFamily != fontFamily;
 }
 
 enum _TextAlignV { rightCenter, topCenter }
@@ -375,7 +521,7 @@ Future<Uint8List> renderAudioSpectrogramPng({
     details.join('   '),
     const TextStyle(color: labelColor, fontSize: 11),
   );
-  const legendStyle = TextStyle(color: labelColor, fontSize: 10);
+  const legendStyle = TextStyle(color: labelColor, fontSize: 11);
   final minLabel = text('-120 dBFS', legendStyle);
   final maxLabel = text('0 dBFS', legendStyle);
 

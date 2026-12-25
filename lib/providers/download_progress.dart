@@ -1,5 +1,5 @@
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/providers/download_queue_state.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/providers/download_queue_state.dart';
 
 /// A native transfer sample, preserving raw values for logging/notifications.
 /// Applying it handles UI quantization and protects terminal queue states.
@@ -37,50 +37,123 @@ class DownloadProgressSample {
             status != 'finalizing')) {
       return current;
     }
-    final DownloadItem next;
+    final DownloadStatus nextStatus;
+    final double nextProgress;
+    final double nextSpeed;
+    final int nextBytesReceived;
+    final int nextBytesTotal;
+    final String nextStage;
     if (status == 'finalizing') {
-      next = current.copyWith(
-        status: DownloadStatus.finalizing,
-        progress: 1,
-        preparationStage: '',
-      );
+      nextStatus = DownloadStatus.finalizing;
+      nextProgress = 1;
+      nextSpeed = current.speedMBps;
+      nextBytesReceived = current.bytesReceived;
+      nextBytesTotal = current.bytesTotal;
+      nextStage = '';
     } else if (status == 'preparing') {
-      next = current.copyWith(
-        status: DownloadStatus.downloading,
-        progress: 0,
-        speedMBps: 0,
-        bytesReceived: 0,
-        bytesTotal: 0,
-        preparationStage: preparationStage,
-      );
+      nextStatus = DownloadStatus.downloading;
+      nextProgress = 0;
+      nextSpeed = 0;
+      nextBytesReceived = 0;
+      nextBytesTotal = 0;
+      nextStage = preparationStage;
     } else if (hasProgress) {
       final clamped = progress.clamp(0.0, 1.0).toDouble();
       final rounded = double.parse(clamped.toStringAsFixed(2));
-      next = current.copyWith(
-        status: DownloadStatus.downloading,
-        progress: clamped > 0 && rounded == 0 ? 0.01 : rounded,
-        speedMBps: speedMBps <= 0
-            ? 0
-            : double.parse(speedMBps.toStringAsFixed(1)),
-        // ~0.1 MiB, matching the queue's one-decimal MB display.
-        bytesReceived: bytesReceived <= 0
-            ? 0
-            : (bytesReceived ~/ 104857) * 104857,
-        bytesTotal: bytesTotal,
-        preparationStage: '',
-      );
+      nextStatus = DownloadStatus.downloading;
+      nextProgress = clamped > 0 && rounded == 0 ? 0.01 : rounded;
+      nextSpeed = speedMBps <= 0
+          ? 0
+          : double.parse(speedMBps.toStringAsFixed(1));
+      // ~0.1 MiB, matching the queue's one-decimal MB display.
+      nextBytesReceived = bytesReceived <= 0
+          ? 0
+          : (bytesReceived ~/ 104857) * 104857;
+      nextBytesTotal = bytesTotal;
+      nextStage = '';
     } else {
       return current;
     }
-    return current.status == next.status &&
-            current.progress == next.progress &&
-            current.speedMBps == next.speedMBps &&
-            current.bytesReceived == next.bytesReceived &&
-            current.bytesTotal == next.bytesTotal &&
-            current.preparationStage == next.preparationStage
-        ? current
-        : next;
+    if (current.status == nextStatus &&
+        current.progress == nextProgress &&
+        current.speedMBps == nextSpeed &&
+        current.bytesReceived == nextBytesReceived &&
+        current.bytesTotal == nextBytesTotal &&
+        current.preparationStage == nextStage) {
+      return current;
+    }
+    return current.copyWith(
+      status: nextStatus,
+      progress: nextProgress,
+      speedMBps: nextSpeed,
+      bytesReceived: nextBytesReceived,
+      bytesTotal: nextBytesTotal,
+      preparationStage: nextStage,
+    );
   }
+}
+
+/// How far a run is: [done] of [total] songs, and [percent] of the whole,
+/// which stays under 100 until the run ends.
+typedef DownloadRun = ({int done, int total, int percent});
+
+int downloadRunPercent({
+  required int finished,
+  required Iterable<DownloadItem> items,
+}) => downloadRun(finished: finished, items: items).percent;
+
+/// Counts the [finished] downloads and what [items] still has to do.
+DownloadRun downloadRun({
+  required int finished,
+  required Iterable<DownloadItem> items,
+}) {
+  var total = finished;
+  var done = finished.toDouble();
+  for (final item in items) {
+    switch (item.status) {
+      case DownloadStatus.queued:
+        total++;
+      case DownloadStatus.downloading:
+        total++;
+        done += item.progress.clamp(0.0, 1.0);
+      case DownloadStatus.finalizing:
+        total++;
+        done += 1;
+      case DownloadStatus.completed ||
+          DownloadStatus.failed ||
+          DownloadStatus.skipped:
+        break;
+    }
+  }
+  return (
+    done: finished,
+    total: total,
+    percent: total == 0 ? 0 : (done * 100 / total).floor().clamp(0, 99),
+  );
+}
+
+/// How fast the running downloads are together and, when no other song waits
+/// behind them and their sizes are known, how long they still take.
+({double speedMBps, Duration? left}) downloadPace(
+  Iterable<DownloadItem> items,
+) {
+  var speed = 0.0;
+  var bytesLeft = 0;
+  var known = true;
+  for (final item in items) {
+    if (item.status == DownloadStatus.queued) known = false;
+    if (item.status != DownloadStatus.downloading) continue;
+    speed += item.speedMBps;
+    if (item.bytesTotal <= 0) known = false;
+    bytesLeft += item.bytesTotal - item.bytesReceived;
+  }
+  final seconds = known && speed > 0 && bytesLeft > 0
+      ? (bytesLeft / (speed * 1024 * 1024)).ceil()
+      : 0;
+  return (
+    speedMBps: speed,
+    left: seconds > 0 ? Duration(seconds: seconds) : null,
+  );
 }
 
 /// Tracks sampling cadence and notification deduplication for one queue run.

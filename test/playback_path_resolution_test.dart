@@ -1,25 +1,48 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/playback_provider.dart';
-import 'package:spotiflac/services/history_database.dart';
-import 'package:spotiflac/services/library_database.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/playback_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/music_player_service.dart';
+import 'package:mornye/services/track_file_resolver.dart';
+
+import 'support/fixed_settings.dart';
 
 class _Library extends Fake implements LibraryDatabase {
+  /// Scanned files by track name.
+  final Map<String, String> paths = {};
+
   @override
   Future<List<Map<String, dynamic>?>> findExistingBatch(
     List<LocalLibraryBatchLookupRequest> requests,
-  ) async => List.filled(requests.length, null);
+  ) async => [
+    for (final request in requests)
+      if (paths[request.trackName] case final path?)
+        {'filePath': path}
+      else
+        null,
+  ];
 }
 
 class _HistoryDatabase extends Fake implements HistoryDatabase {
   final Map<String, String> paths = {};
   final List<List<String>> deletes = [];
   bool failDelete = false;
+
+  @override
+  Future<Map<String, dynamic>?> getById(String id) async => null;
+
+  @override
+  Future<Map<String, dynamic>?> findByFilePath(String path) async => null;
 
   @override
   Future<List<Map<String, dynamic>?>> findExistingTracks(
@@ -67,9 +90,33 @@ class _History extends DownloadHistoryNotifier {
   }
 }
 
+/// Keeps the song it was asked to start and the loader of its queue.
+class _Handler extends Fake implements MusicPlayerHandler {
+  String? started;
+  PlaybackQueueLoader? load;
+
+  @override
+  Future<void> playWithQueue(
+    PlayableMedia song,
+    PlaybackQueueLoader load,
+  ) async {
+    started = song.source;
+    this.load = load;
+  }
+}
+
+class _Player extends MusicPlayerController {
+  _Player(this.handler);
+
+  final MusicPlayerHandler handler;
+
+  @override
+  Future<MusicPlayerHandler?> ensureInitialized() async => handler;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -85,27 +132,124 @@ void main() {
       ),
   ];
 
-  ProviderContainer containerFor(_HistoryDatabase history) {
+  test(
+    'a moved download is resolved before it can be removed as an orphan',
+    () async {
+      final database = _HistoryDatabase()..paths['0'] = 'content://old/song';
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => jsonEncode({'content://old/song': 'missing'}),
+      );
+      final result = await resolveTrackFiles(
+        tracks(1),
+        library: _Library(),
+        history: database,
+        includeLocal: false,
+        recoverDownload: (source, id) async {
+          expect(source, 'content://old/song');
+          expect(id, '0');
+          return 'content://new/song';
+        },
+      );
+      expect(result.paths, ['content://new/song']);
+      expect(result.missingHistoryIds, isEmpty);
+    },
+  );
+
+  test(
+    'recovery access errors retain the download for a later retry',
+    () async {
+      final database = _HistoryDatabase()..paths['0'] = 'content://old/song';
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => jsonEncode({'content://old/song': 'missing'}),
+      );
+      final result = await resolveTrackFiles(
+        tracks(1),
+        library: _Library(),
+        history: database,
+        includeLocal: false,
+        recoverDownload: (_, _) => throw StateError('Folder access denied'),
+      );
+      expect(result.paths, [null]);
+      expect(result.missingHistoryIds, isEmpty);
+    },
+  );
+
+  ProviderContainer containerFor(
+    _HistoryDatabase history, {
+    _Library? library,
+    bool localLibrary = false,
+    MusicPlayerHandler? handler,
+  }) {
     final container = ProviderContainer(
       overrides: [
         playbackProvider.overrideWith(
-          () => PlaybackController(library: _Library(), history: history),
+          () => PlaybackController(
+            library: library ?? _Library(),
+            history: history,
+          ),
         ),
+        if (handler != null)
+          musicPlayerControllerProvider.overrideWithValue(_Player(handler)),
         downloadHistoryProvider.overrideWith(() => _History(history)),
+        settingsProvider.overrideWith(
+          () => FixedSettingsNotifier(
+            AppSettings(localLibraryEnabled: localLibrary),
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
     return container;
   }
 
-  test('album preview retains missing files in download history', () async {
-    final database = _HistoryDatabase()
-      ..paths['0'] = '/unmounted/music/intro.flac';
-    final paths = await containerFor(database)
+  test('scanned files play only while Local Library is on', () async {
+    final library = _Library()..paths['Track 0'] = 'content://library/0';
+    final database = _HistoryDatabase()..paths['1'] = 'content://downloads/1';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final uris = List<String>.from(
+        jsonDecode((call.arguments as Map)['uris_json'] as String) as List,
+      );
+      return jsonEncode({for (final uri in uris) uri: 'found'});
+    });
+    for (final enabled in [false, true]) {
+      final paths = await containerFor(
+        database,
+        library: library,
+        localLibrary: enabled,
+      ).read(playbackProvider.notifier).resolveTrackFilePaths(tracks(2));
+      expect(paths, [
+        enabled ? 'content://library/0' : null,
+        'content://downloads/1',
+      ]);
+    }
+  });
+
+  test('a long list checks one file before its first song', () async {
+    final database = _HistoryDatabase();
+    for (var index = 0; index < 2000; index++) {
+      database.paths['$index'] = 'content://music/$index';
+    }
+    final batches = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final uris = List<String>.from(
+        jsonDecode((call.arguments as Map)['uris_json'] as String) as List,
+      );
+      batches.add(uris.length);
+      return jsonEncode({for (final uri in uris) uri: 'found'});
+    });
+    final handler = _Handler();
+    final container = containerFor(database, handler: handler);
+    await container
         .read(playbackProvider.notifier)
-        .resolveTrackFilePaths(tracks(1), pruneMissingHistory: false);
-    expect(paths, [null]);
-    expect(database.deletes, isEmpty);
+        .playTrackList(tracks(2000), startIndex: 1500);
+    expect(handler.started, 'content://music/1500');
+    expect(batches, [1]);
+
+    final queue = (await handler.load!(Completer<void>().future))!;
+    expect(queue.items, hasLength(2000));
+    expect(queue.items[queue.index].source, handler.started);
   });
 
   test('large SAF queues use bounded batches and deduplicate paths', () async {

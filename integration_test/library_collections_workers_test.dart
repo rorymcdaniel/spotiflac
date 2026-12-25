@@ -6,10 +6,10 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/services/library_collections_database.dart';
-import 'package:spotiflac/services/library_collections_hydration.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/services/library_collections_database.dart';
+import 'package:mornye/services/library_collections_hydration.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 import '../test/support/library_collections_benchmark.dart';
 
@@ -282,7 +282,6 @@ void main() {
   testWidgets(
     'collection export worker preserves model JSON and caller heartbeat',
     (tester) async {
-      report['collection_export'] = await benchmarkCollectionExport();
       report['collection_json_export'] = await benchmarkCollectionJsonExport();
       publish();
     },

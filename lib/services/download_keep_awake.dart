@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('DownloadKeepAwake');
 

@@ -1,6 +1,6 @@
 part of 'queue_tab.dart';
 
-class _QueueItemSliverRow extends ConsumerWidget {
+class _QueueItemSliverRow extends ConsumerStatefulWidget {
   final String itemId;
   final ColorScheme colorScheme;
   final Widget Function(BuildContext, DownloadItem, ColorScheme) itemBuilder;
@@ -13,199 +13,57 @@ class _QueueItemSliverRow extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final item = ref.watch(
+  ConsumerState<_QueueItemSliverRow> createState() =>
+      _QueueItemSliverRowState();
+}
+
+class _QueueItemSliverRowState extends ConsumerState<_QueueItemSliverRow> {
+  /// What the row last showed, which a Material row removed from the queue
+  /// keeps while it closes up.
+  DownloadItem? _shown;
+
+  @override
+  Widget build(BuildContext context) {
+    final itemId = widget.itemId;
+    final live = ref.watch(
       downloadQueueLookupProvider.select((lookup) => lookup.byItemId[itemId]),
     );
+    final item =
+        live ??
+        (materialRefreshedLayout(context) && _shown?.id == itemId
+            ? _shown
+            : null);
+    _shown = item;
     if (item == null) {
       return const SizedBox.shrink();
     }
 
-    return RepaintBoundary(child: itemBuilder(context, item, colorScheme));
-  }
-}
-
-class _LibraryTool {
-  const _LibraryTool({
-    required this.icon,
-    required this.onPressed,
-    this.label,
-    this.tooltip,
-    this.onLongPress,
-  });
-
-  final Widget icon;
-  final String? label;
-  final String? tooltip;
-
-  /// Receives the tool button's own context, which a menu can anchor below.
-  final ValueChanged<BuildContext> onPressed;
-  final VoidCallback? onLongPress;
-}
-
-/// A Library page's tools (sort, filter, view) as one connected Material 3
-/// Expressive button group, so the related controls read as one object.
-/// The group is 44dp tall on phones and 40dp for desktop pointer input;
-/// both keep the 48dp touch target.
-class _LibraryToolGroup extends StatefulWidget {
-  const _LibraryToolGroup({required this.tools});
-
-  final List<_LibraryTool> tools;
-
-  @override
-  State<_LibraryToolGroup> createState() => _LibraryToolGroupState();
-}
-
-class _LibraryToolGroupState extends State<_LibraryToolGroup> {
-  // The button group attaches each node to its tool's button, which makes
-  // the node's context the button's own.
-  final _focusNodes = <FocusNode>[];
-
-  FocusNode _focusNodeAt(int index) {
-    while (_focusNodes.length <= index) {
-      _focusNodes.add(FocusNode(debugLabel: 'Library tool $index'));
-    }
-    return _focusNodes[index];
-  }
-
-  BuildContext _toolContext(int index) =>
-      _focusNodeAt(index).context ?? context;
-
-  /// Runs the long press of the tool under the pointer, if it has one.
-  void _handleLongPress(LongPressStartDetails details) {
-    for (final (index, tool) in widget.tools.indexed) {
-      final box = _focusNodeAt(index).context?.findRenderObject();
-      if (box is! RenderBox || !box.hasSize) continue;
-      final x = box.globalToLocal(details.globalPosition).dx;
-      if (x >= 0 && x < box.size.width) {
-        tool.onLongPress?.call();
-        return;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    for (final node in _focusNodes) {
-      node.dispose();
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tools = widget.tools;
-    final height = isDesktopPlatform ? 40.0 : 44.0;
-    return GestureDetector(
-      onLongPressStart: tools.any((tool) => tool.onLongPress != null)
-          ? _handleLongPress
-          : null,
-      excludeFromSemantics: true,
-      child: _TouchTargetPadding(
-        minHeight: context.tokens.minTouchTarget,
-        child: MaterialExpressiveScope(
-          skipAutofocus: true,
-          child: M3EButtonGroup(
-            type: M3EButtonGroupType.connected,
-            style: M3EButtonStyle.filled,
-            size: M3EButtonSize.sm.copyWith(height: height),
-            // Tools are actions, not options: nothing stays selected, and a
-            // press reports the tool through the selection callback.
-            onSelectedIndexChanged: (index) {
-              if (index != null) tools[index].onPressed(_toolContext(index));
-            },
-            actions: [
-              for (final (index, tool) in tools.indexed)
-                M3EButtonGroupAction(
-                  icon: tool.icon,
-                  label: tool.label == null ? null : Text(tool.label!),
-                  tooltip: tool.tooltip,
-                  focusNode: _focusNodeAt(index),
-                ),
-            ],
+    final checking =
+        live != null &&
+        item.status == DownloadStatus.downloading &&
+        ref.watch(
+          downloadQueueProvider.select(
+            (queue) => queue.isCheckingSession(item),
           ),
-        ),
+        );
+    final child = widget.itemBuilder(context, item, widget.colorScheme);
+    if (!checking) return RepaintBoundary(child: child);
+    return RepaintBoundary(
+      child: Stack(
+        children: [
+          child,
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 0,
+            child: IgnorePointer(
+              child: AppProgressIndicator.linear(
+                semanticsLabel: context.l10n.queueCheckingDownloadSession,
+              ),
+            ),
+          ),
+        ],
       ),
-    );
-  }
-}
-
-/// Grows [child] to [minHeight] and sends a touch above or below it to the
-/// nearest point of [child], so a compact control keeps its full touch
-/// target.
-class _TouchTargetPadding extends SingleChildRenderObjectWidget {
-  const _TouchTargetPadding({required this.minHeight, required super.child});
-
-  final double minHeight;
-
-  @override
-  _RenderTouchTargetPadding createRenderObject(BuildContext context) =>
-      _RenderTouchTargetPadding(minHeight);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderTouchTargetPadding renderObject,
-  ) {
-    renderObject.minHeight = minHeight;
-  }
-}
-
-class _RenderTouchTargetPadding extends RenderShiftedBox {
-  _RenderTouchTargetPadding(this._minHeight) : super(null);
-
-  double _minHeight;
-
-  set minHeight(double value) {
-    if (value == _minHeight) return;
-    _minHeight = value;
-    markNeedsLayout();
-  }
-
-  Size _paddedSize(BoxConstraints constraints, Size childSize) =>
-      constraints.constrain(
-        Size(
-          childSize.width,
-          childSize.height < _minHeight ? _minHeight : childSize.height,
-        ),
-      );
-
-  @override
-  Size computeDryLayout(covariant BoxConstraints constraints) => _paddedSize(
-    constraints,
-    child?.getDryLayout(constraints.loosen()) ?? Size.zero,
-  );
-
-  @override
-  void performLayout() {
-    final child = this.child;
-    if (child == null) {
-      size = _paddedSize(constraints, Size.zero);
-      return;
-    }
-    child.layout(constraints.loosen(), parentUsesSize: true);
-    size = _paddedSize(constraints, child.size);
-    (child.parentData! as BoxParentData).offset = Offset(
-      0,
-      (size.height - child.size.height) / 2,
-    );
-  }
-
-  @override
-  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    final child = this.child;
-    if (child == null) return false;
-    final offset = (child.parentData! as BoxParentData).offset;
-    final bottom = child.size.height - 1;
-    final local = Offset(
-      position.dx - offset.dx,
-      clampDouble(position.dy - offset.dy, 0, bottom < 0 ? 0 : bottom),
-    );
-    return result.addWithPaintOffset(
-      offset: position - local,
-      position: position,
-      hitTest: (result, transformed) =>
-          child.hitTest(result, position: transformed),
     );
   }
 }
@@ -227,122 +85,33 @@ class _CollectionEntry {
       _CollectionEntry._(_CollectionEntryType.playlist, index);
 }
 
-class _FilterChip extends ConsumerWidget {
-  final String label;
-
-  /// Leading glyph; it fills in while the tab is selected.
-  final IconData icon;
-
-  /// Items in the tab; null hides the count.
-  final int? count;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _FilterChip({
-    required this.label,
-    required this.icon,
-    required this.count,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final glyph = AppIcon.adaptive(
-      icon,
-      size: 18,
-      fill: isSelected ? 1 : 0,
-      color: isSelected ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
-    );
-
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        glyph,
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: isSelected
-                ? colorScheme.onSurface
-                : colorScheme.onSurfaceVariant,
-            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-          ),
-        ),
-        if (count != null) ...[
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? colorScheme.primary.withValues(alpha: 0.2)
-                  : colorScheme.outline.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              count.toString(),
-              style: TextStyle(
-                fontSize: 11,
-                color: isSelected
-                    ? colorScheme.onPrimaryContainer
-                    : colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-
-    return Semantics(
-      button: true,
-      selected: isSelected,
-      label: count == null ? label : '$label, $count',
-      excludeSemantics: true,
-      onTap: onTap,
-      child: SpotiFLACGlass(
-        radius: 22,
-        blurEnabled: ref.watch(spotiflacBlurEnabledProvider),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(22),
-            child: AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : context.tokens.motionFast,
-              constraints: const BoxConstraints(minHeight: 44),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? colorScheme.primary.withValues(alpha: 0.10)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: content,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Library page switcher on Material: primary tabs, since the pages are
 /// views of one collection rather than filters. Counts trail each label.
+/// A phone shows a scrolling row of pills instead ([pills]), bound to the
+/// same [TabController], which follows [pager] while it is swiped.
 class _LibraryPageTabs extends StatefulWidget {
   const _LibraryPageTabs({
     required this.tabs,
     required this.selectedIndex,
     required this.onSelected,
+    this.pills = false,
+    this.pager,
+    this.pillInset = 0,
   });
 
-  /// Label and item count per page; a null count is hidden.
+  /// Label and item count per page; a null count is hidden. Pills show no
+  /// counts: the count line under them names the number.
   final List<(String, int?)> tabs;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+  final bool pills;
+
+  /// The pages' pager, which the pills follow during a swipe.
+  final PageController? pager;
+
+  /// Start and end padding of the pill row, which itself reaches the
+  /// screen edges.
+  final double pillInset;
 
   @override
   State<_LibraryPageTabs> createState() => _LibraryPageTabsState();
@@ -355,23 +124,200 @@ class _LibraryPageTabsState extends State<_LibraryPageTabs>
     initialIndex: widget.selectedIndex,
     vsync: this,
   );
+  late List<GlobalKey> _pillKeys = _newPillKeys();
+  final _pillScroll = ScrollController();
+  int _shownIndex = -1;
+
+  List<GlobalKey> _newPillKeys() => [
+    for (var i = 0; i < widget.tabs.length; i++) GlobalKey(),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_revealSelectedPill);
+    if (widget.pills) {
+      widget.pager?.addListener(_followPager);
+      _revealSelectedPill(animate: false);
+    }
+  }
 
   @override
   void didUpdateWidget(covariant _LibraryPageTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.pager != widget.pager || oldWidget.pills != widget.pills) {
+      if (oldWidget.pills) oldWidget.pager?.removeListener(_followPager);
+      if (widget.pills) widget.pager?.addListener(_followPager);
+    }
+    if (oldWidget.tabs.length != widget.tabs.length) {
+      _pillKeys = _newPillKeys();
+    }
     if (widget.selectedIndex != _controller.index) {
-      _controller.animateTo(widget.selectedIndex);
+      final page = _pagerPage();
+      if (widget.pills &&
+          !_controller.indexIsChanging &&
+          page != null &&
+          (page - widget.selectedIndex).abs() < 1) {
+        // A swipe crossed into the page: the pills keep following it.
+        _controller.index = widget.selectedIndex;
+        _controller.offset = (page - widget.selectedIndex).clamp(-1.0, 1.0);
+        return;
+      }
+      if (widget.pills) {
+        // A picked page fades in past no other, so the two pills crossfade
+        // (LibraryPill eases the jump) and the pills between stay as they are.
+        _controller.index = widget.selectedIndex;
+        return;
+      }
+      final motion = AppMotion.spatial(
+        context,
+        const AppMotionSpec(Duration.zero, Curves.linear),
+        mornye: MornyeMotion.standard,
+      );
+      _controller.animateTo(
+        widget.selectedIndex,
+        duration: motion.duration,
+        curve: motion.curve,
+      );
     }
   }
 
   @override
   void dispose() {
+    if (widget.pills) widget.pager?.removeListener(_followPager);
     _controller.dispose();
+    _pillScroll.dispose();
     super.dispose();
+  }
+
+  /// The pager's fractional page, or null while it has no single position.
+  double? _pagerPage() {
+    final pager = widget.pager;
+    if (pager == null || !pager.hasClients || pager.positions.length != 1) {
+      return null;
+    }
+    final position = pager.position;
+    if (!position.hasContentDimensions || !position.hasPixels) return null;
+    return pager.page;
+  }
+
+  /// Moves the selection between two pills as the pages slide, as a
+  /// [TabBarView] drives its tabs.
+  void _followPager() {
+    if (_controller.indexIsChanging) return;
+    final page = _pagerPage();
+    if (page == null) return;
+    final offset = page - _controller.index;
+    if (offset.abs() > 1) return;
+    _controller.offset = offset;
+  }
+
+  /// Scrolls the selected pill toward the middle of the row once the
+  /// selection changes, after the frame that lays it out.
+  void _revealSelectedPill({bool animate = true}) {
+    if (!widget.pills || _controller.index == _shownIndex) return;
+    _shownIndex = _controller.index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_pillScroll.hasClients ||
+          _shownIndex >= _pillKeys.length) {
+        return;
+      }
+      final pill = _pillKeys[_shownIndex].currentContext?.findRenderObject();
+      if (pill == null || !pill.attached) return;
+      final viewport = RenderAbstractViewport.maybeOf(pill);
+      if (viewport == null) return;
+      // Only the pill row scrolls, never the page around it.
+      final position = _pillScroll.position;
+      final target = viewport
+          .getOffsetToReveal(pill, 0.5)
+          .offset
+          .clamp(position.minScrollExtent, position.maxScrollExtent);
+      final motion = animate
+          ? AppMotion.spatial(
+              context,
+              const AppMotionSpec(Duration.zero, Curves.linear),
+            )
+          : const AppMotionSpec(Duration.zero, Curves.linear);
+      if (motion.duration == Duration.zero) {
+        position.jumpTo(target);
+      } else {
+        position.animateTo(
+          target,
+          duration: motion.duration,
+          curve: motion.curve,
+        );
+      }
+    });
+  }
+
+  Widget _buildPills(BuildContext context) {
+    final animation = _controller.animation!;
+    Widget pill(int index, double selection) {
+      final (label, count) = widget.tabs[index];
+      final child = KeyedSubtree(
+        key: _pillKeys[index],
+        child: LibraryPill(
+          key: ValueKey('library-page-pill-$index'),
+          label: label,
+          count: count,
+          selection: selection,
+          selected: _controller.index == index,
+          onTap: () => widget.onSelected(index),
+        ),
+      );
+      // A wrapped pill takes its label's width, as in the scrolling row.
+      return isDesktopPlatform ? UnconstrainedBox(child: child) : child;
+    }
+
+    // A swipe only changes the two pills it crosses. Reuse the others
+    // until the parent rebuilds, e.g. with new labels or counts.
+    final idle = List<Widget?>.filled(widget.tabs.length, null);
+    Widget pillAt(int index, double page) {
+      final selection = (1 - (page - index).abs()).clamp(0.0, 1.0);
+      if (selection == 0 && _controller.index != index) {
+        return idle[index] ??= pill(index, 0);
+      }
+      return pill(index, selection);
+    }
+
+    final pills = AppChoiceChipGroup(
+      child: AnimatedBuilder(
+        animation: animation,
+        builder: (context, _) {
+          final page = animation.value;
+          final children = [
+            for (var i = 0; i < idle.length; i++) pillAt(i, page),
+          ];
+          return isDesktopPlatform
+              ? Wrap(children: children)
+              : Row(children: children);
+        },
+      ),
+    );
+    // Pills carry 4dp of their gap on each side.
+    final padding = EdgeInsets.symmetric(horizontal: widget.pillInset - 4);
+    // A mouse cannot swipe a clipped row, so a computer wraps the pages
+    // onto view, as Search's filters do.
+    if (isDesktopPlatform) {
+      return Padding(
+        key: const ValueKey('library-page-pills'),
+        padding: padding,
+        child: pills,
+      );
+    }
+    return SingleChildScrollView(
+      key: const ValueKey('library-page-pills'),
+      controller: _pillScroll,
+      scrollDirection: Axis.horizontal,
+      padding: padding,
+      child: pills,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.pills) return _buildPills(context);
     // Inherits the tab's label color, so the count follows the selection.
     const countStyle = TextStyle(fontWeight: FontWeight.w400);
     return TabBar(

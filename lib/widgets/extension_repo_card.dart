@@ -1,12 +1,11 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/providers/runtime_profile_provider.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/spotiflac_chrome.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_content_card.dart';
 
-/// Repo cards share the SpotiFLAC glass material, including their detail pages.
-class ExtensionRepoCard extends ConsumerWidget {
+/// Repo cards use tonal surfaces in Material and plain grouped fills in Mornye
+/// so content-layer cards never draw Liquid Glass.
+class ExtensionRepoCard extends StatelessWidget {
   const ExtensionRepoCard({
     super.key,
     required this.child,
@@ -21,8 +20,8 @@ class ExtensionRepoCard extends ConsumerWidget {
   final EdgeInsetsGeometry margin;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!context.isSpotiFLAC) {
+  Widget build(BuildContext context) {
+    if (!context.isMornye) {
       return AppContentCard(
         elevation: 0,
         color: color,
@@ -35,13 +34,12 @@ class ExtensionRepoCard extends ConsumerWidget {
     }
     return Padding(
       padding: margin,
-      // Repo pages scroll these cards over the plain page background, where a
-      // backdrop blur is invisible but re-filters the whole card every frame.
-      child: SpotiFLACGlass.navigation(
-        radius: 24,
-        blurEnabled: ref.watch(spotiflacBlurEnabledProvider),
-        samplesBackdrop: false,
-        child: Material(color: Colors.transparent, child: child),
+      child: Material(
+        // Callers' Material tones can match the grouped page background.
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(context.tokens.radiusCard),
+        clipBehavior: Clip.antiAlias,
+        child: child,
       ),
     );
   }

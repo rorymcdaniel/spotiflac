@@ -1,9 +1,15 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_3_expressive/components/sliders/components/m3e_slider_track_painter.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/widgets/decorative_phase.dart';
+import 'package:mornye/widgets/settings_group.dart'
+    show materialRefreshedLayout;
+import 'package:mornye/widgets/slider_hold.dart' show springHold;
 
 /// Expressive track motion around the native slider's seeking and accessibility.
 class ExpressiveSeekTrack extends StatefulWidget {
@@ -11,10 +17,21 @@ class ExpressiveSeekTrack extends StatefulWidget {
     super.key,
     required this.playing,
     required this.child,
+    this.held = false,
   });
 
   final bool playing;
   final Widget child;
+
+  /// A finger is scrubbing: in the refreshed Material look the track
+  /// doubles to [heldTrack] and the handle grows to [heldHandle] until it
+  /// lets go.
+  final bool held;
+
+  static const double restTrack = 4;
+  static const double heldTrack = 8;
+  static const Size restHandle = Size(4, 24);
+  static const Size heldHandle = Size(4, 32);
 
   @override
   State<ExpressiveSeekTrack> createState() => _ExpressiveSeekTrackState();
@@ -22,23 +39,28 @@ class ExpressiveSeekTrack extends StatefulWidget {
 
 class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
     with TickerProviderStateMixin {
-  late final _phase = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1800),
-  );
+  final _phase = DecorativePhase(const Duration(milliseconds: 1800));
   late final _amplitude =
       AnimationController(
         vsync: this,
-        duration: const Duration(milliseconds: 300),
+        duration: const Duration(milliseconds: 250),
       )..addStatusListener((status) {
         if (status == AnimationStatus.dismissed) _phase.stop();
       });
-  late final _animation = Listenable.merge([_phase, _amplitude]);
+  late final _amplitudeCurve = CurvedAnimation(
+    parent: _amplitude,
+    curve: Curves.easeInOutCubic,
+  );
+  late final _hold = AnimationController.unbounded(vsync: this);
+  late final _animation = Listenable.merge([_phase, _amplitude, _hold]);
   late final _trackShape = ExpressiveSeekTrackShape(
     phase: _phase,
-    amplitude: _amplitude,
+    amplitude: _amplitudeCurve,
+    hold: _hold,
   );
+  late final _thumbShape = _HeldHandleShape(_hold);
   bool _motionEnabled = false;
+  bool _answersHold = false;
 
   @override
   void didChangeDependencies() {
@@ -46,6 +68,15 @@ class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
     _motionEnabled =
         !MediaQuery.disableAnimationsOf(context) &&
         TickerMode.valuesOf(context).enabled;
+    _answersHold = materialRefreshedLayout(context);
+    _syncHold();
+    final motion = AppMotion.effects(
+      context,
+      const AppMotionSpec(Duration(milliseconds: 250), Curves.easeInOutCubic),
+    );
+    _amplitude.duration = motion.duration;
+    _amplitudeCurve.curve = motion.curve;
+    _amplitudeCurve.reverseCurve = motion.leaving;
     _syncAnimation();
   }
 
@@ -53,14 +84,21 @@ class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
   void didUpdateWidget(ExpressiveSeekTrack oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.playing != widget.playing) _syncAnimation();
+    if (oldWidget.held != widget.held) _syncHold();
   }
+
+  void _syncHold() => springHold(
+    _hold,
+    _answersHold && widget.held,
+    still: MediaQuery.disableAnimationsOf(context),
+  );
 
   void _syncAnimation() {
     if (!_motionEnabled) {
       _phase.stop();
       _amplitude.value = 0;
     } else if (widget.playing) {
-      if (!_phase.isAnimating) _phase.repeat();
+      _phase.start();
       _amplitude.forward();
     } else {
       _amplitude.reverse();
@@ -70,6 +108,8 @@ class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
 
   @override
   void dispose() {
+    _hold.dispose();
+    _amplitudeCurve.dispose();
     _amplitude.dispose();
     _phase.dispose();
     super.dispose();
@@ -81,10 +121,12 @@ class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
       repaint: _animation,
       child: SliderTheme(
         data: SliderTheme.of(context).copyWith(
-          trackHeight: 4,
+          trackHeight: ExpressiveSeekTrack.restTrack,
           trackShape: _trackShape,
-          thumbShape: const HandleThumbShape(),
-          thumbSize: const WidgetStatePropertyAll(Size(4, 24)),
+          thumbShape: _answersHold ? _thumbShape : const HandleThumbShape(),
+          thumbSize: const WidgetStatePropertyAll(
+            ExpressiveSeekTrack.restHandle,
+          ),
         ),
         child: widget.child,
       ),
@@ -92,8 +134,57 @@ class _ExpressiveSeekTrackState extends State<ExpressiveSeekTrack>
   );
 }
 
+/// The handle bar, grown toward [ExpressiveSeekTrack.heldHandle] by [hold].
+class _HeldHandleShape extends HandleThumbShape {
+  const _HeldHandleShape(this.hold);
+
+  final Animation<double> hold;
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final t = hold.value;
+    super.paint(
+      context,
+      center,
+      activationAnimation: activationAnimation,
+      enableAnimation: enableAnimation,
+      isDiscrete: isDiscrete,
+      labelPainter: labelPainter,
+      parentBox: parentBox,
+      sliderTheme: t <= 0
+          ? sliderTheme
+          : sliderTheme.copyWith(
+              thumbSize: WidgetStatePropertyAll(
+                Size.lerp(
+                  ExpressiveSeekTrack.restHandle,
+                  ExpressiveSeekTrack.heldHandle,
+                  t,
+                ),
+              ),
+            ),
+      textDirection: textDirection,
+      value: value,
+      textScaleFactor: textScaleFactor,
+      sizeWithOverflow: sizeWithOverflow,
+    );
+  }
+}
+
 /// A wave tick changes paint only. In particular it must not invalidate the
-/// SliderTheme dependency of the native slider on every display frame.
+/// SliderTheme dependency of the native slider on every tick.
 class _AnimatedTrackRepaint extends SingleChildRenderObjectWidget {
   const _AnimatedTrackRepaint({required this.repaint, required super.child});
 
@@ -139,16 +230,22 @@ class _RenderAnimatedTrackRepaint extends RenderProxyBox {
 /// Uses the package's wave renderer without changing the slider gesture cycle.
 class ExpressiveSeekTrackShape extends RoundedRectSliderTrackShape {
   const ExpressiveSeekTrackShape({
-    required Animation<double> phase,
+    required ValueListenable<double> phase,
     required Animation<double> amplitude,
+    ValueListenable<double>? hold,
   }) : _phase = phase,
-       _amplitude = amplitude;
+       _amplitude = amplitude,
+       _hold = hold;
 
-  final Animation<double> _phase;
+  final ValueListenable<double> _phase;
   final Animation<double> _amplitude;
+  final ValueListenable<double>? _hold;
 
   double get phase => _phase.value * 2 * math.pi;
-  double get amplitude => Curves.easeInOutCubic.transform(_amplitude.value);
+  double get amplitude => _amplitude.value;
+
+  /// How far a scrub has thickened the track, 0 to 1.
+  double get hold => _hold?.value ?? 0;
 
   @override
   void paint(
@@ -164,14 +261,30 @@ class ExpressiveSeekTrackShape extends RoundedRectSliderTrackShape {
     bool isEnabled = false,
     double additionalActiveTrackHeight = 2,
   }) {
-    final track = getPreferredRect(
+    final preferred = getPreferredRect(
       parentBox: parentBox,
       offset: offset,
       sliderTheme: sliderTheme,
       isEnabled: isEnabled,
       isDiscrete: isDiscrete,
     );
-    if (track.isEmpty) return;
+    if (preferred.isEmpty) return;
+    // A scrub thickens the track about its centre line; touch and layout
+    // keep the resting track.
+    final held = hold;
+    final track = held <= 0
+        ? preferred
+        : Rect.fromCenter(
+            center: preferred.center,
+            width: preferred.width,
+            height:
+                preferred.height *
+                (1 +
+                    held *
+                        (ExpressiveSeekTrack.heldTrack /
+                                ExpressiveSeekTrack.restTrack -
+                            1)),
+          );
     final rtl = textDirection == TextDirection.rtl;
     final fraction =
         ((rtl ? track.right - thumbCenter.dx : thumbCenter.dx - track.left) /
@@ -207,7 +320,7 @@ class ExpressiveSeekTrackShape extends RoundedRectSliderTrackShape {
       handleGap: 6,
       handleThickness: 4,
       insideCornerSize: 2,
-      cornerRadius: 2,
+      cornerRadius: track.height / 2,
       stopIndicatorSize: 4,
       tickSize: 0,
       edgeInset: 2,

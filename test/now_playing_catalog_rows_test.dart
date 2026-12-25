@@ -1,29 +1,32 @@
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/library_search_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/library_tracks_folder_screen.dart';
-import 'package:spotiflac/services/library_search.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/desktop/track_list_table.dart';
-import 'package:spotiflac/widgets/library_search_results.dart';
-import 'package:spotiflac/widgets/now_playing_indicator.dart';
-import 'package:spotiflac/widgets/track_card.dart';
-import 'package:spotiflac/widgets/track_list_tile.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/library_search_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/library_tracks_folder_screen.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/desktop/track_list_table.dart';
+import 'package:mornye/widgets/library_search_results.dart';
+import 'package:mornye/widgets/now_playing_indicator.dart';
+import 'package:mornye/widgets/song_row_tap.dart';
+import 'package:mornye/widgets/track_card.dart';
+import 'package:mornye/widgets/track_list_tile.dart';
 
+import 'support/empty_library_lyrics.dart';
 import 'support/fixed_settings.dart';
+import 'support/tooltip_finder.dart';
 
 /// The playing track, a different track, and a track another provider lists
 /// under the same catalog id.
@@ -120,7 +123,7 @@ List<Override> _overrides({MediaItem? current, required bool identified}) => [
 
 Widget _app(
   Widget home, {
-  bool spotiflac = false,
+  bool mornye = false,
   MediaItem? current,
   bool identified = true,
   List<Override> overrides = const [],
@@ -130,9 +133,7 @@ Widget _app(
     ...overrides,
   ],
   child: MaterialApp(
-    theme: spotiflac
-        ? SpotiFLACTheme.build(Brightness.light)
-        : AppTheme.light(),
+    theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: home,
@@ -164,6 +165,19 @@ TrackCard _card(WidgetTester tester, String title) => tester.widget<TrackCard>(
   find.ancestor(of: find.text(title), matching: find.byType(TrackCard)),
 );
 
+/// Mornye marks the current row with its title's colour alone.
+void _expectOnlyCurrentAccented(WidgetTester tester) {
+  Color? titleColor(String title) =>
+      tester.widget<Text>(find.text(title)).style?.color;
+  final accent = Theme.of(
+    tester.element(find.text('Current song')),
+  ).colorScheme.primary;
+  expect(titleColor('Current song'), accent);
+  expect(titleColor('Other song'), isNot(accent));
+  expect(titleColor('Same id song'), isNot(accent));
+  expect(find.byType(NowPlayingIndicator), findsNothing);
+}
+
 void _expectOnlyCurrentMarked(WidgetTester tester) {
   expect(_card(tester, 'Current song').isCurrent, isTrue);
   expect(_card(tester, 'Other song').isCurrent, isFalse);
@@ -184,7 +198,7 @@ void main() {
           for (final track in _tracks)
             TrackListTile(
               track: track,
-              isInHistory: true,
+              history: Provider((_) => true),
               onDownload: ({bool forceQualityPicker = false}) {},
               leading: Text('${track.trackNumber}'),
             ),
@@ -205,11 +219,12 @@ void main() {
       expect(find.byType(NowPlayingIndicator), findsNothing);
     });
 
-    testWidgets('SpotiFLAC rows show no current-track state', (tester) async {
-      await tester.pumpWidget(_app(list(), spotiflac: true));
+    testWidgets('Mornye rows show only the current title in the accent', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_app(list(), mornye: true));
       await _pumpFor(tester);
-      expect(_card(tester, 'Current song').isCurrent, isFalse);
-      expect(find.byType(NowPlayingIndicator), findsNothing);
+      _expectOnlyCurrentAccented(tester);
     });
   });
 
@@ -258,12 +273,12 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('SpotiFLAC rows show no current-track state', (tester) async {
+    testWidgets('Mornye rows show no current-track state', (tester) async {
       debugDesktopPlatformOverride = true;
       tester.view.physicalSize = const Size(1200, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(_app(table(), spotiflac: true));
+      await tester.pumpWidget(_app(table(), mornye: true));
       await _pumpFor(tester);
       expect(find.byType(NowPlayingIndicator), findsNothing);
     });
@@ -339,6 +354,7 @@ void main() {
       extras: {'source': '/music/current.flac'},
     );
     final searchOverrides = [
+      ...emptyLibraryLyrics,
       librarySearchProvider.overrideWith(
         (ref, request) async =>
             request.kind == LibrarySearchKind.songs ? hits : [],
@@ -351,28 +367,38 @@ void main() {
       ) async {
         debugDesktopPlatformOverride = desktop;
         await tester.pumpWidget(
-          _app(results(), current: current, overrides: searchOverrides),
+          _app(
+            results(),
+            current: current,
+            overrides: [
+              ...searchOverrides,
+              // The rows keep their Play buttons while a tap opens details.
+              librarySongTapPlaysProvider.overrideWithValue(false),
+            ],
+          ),
         );
         await _pumpFor(tester);
         _expectOnlyCurrentMarked(tester);
         // The current row's button pauses rather than restarting.
-        expect(find.byTooltip('Pause'), findsOneWidget);
-        expect(find.byTooltip('Play'), findsNWidgets(2));
+        expect(findByTooltip('Pause'), findsOneWidget);
+        expect(findByTooltip('Play'), findsNWidgets(2));
         expect(tester.takeException(), isNull);
       });
     }
 
-    testWidgets('SpotiFLAC rows show no current-track state', (tester) async {
+    testWidgets('Mornye rows show only the current title in the accent', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         _app(
           results(),
-          spotiflac: true,
+          mornye: true,
           current: current,
           overrides: searchOverrides,
         ),
       );
       await _pumpFor(tester);
-      expect(find.byType(NowPlayingIndicator), findsNothing);
+      _expectOnlyCurrentAccented(tester);
     });
   });
 }

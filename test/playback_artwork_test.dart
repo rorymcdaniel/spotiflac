@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/utils/playback_artwork.dart';
+import 'package:mornye/utils/playback_artwork.dart';
 
 void main() {
   late Directory directory;
@@ -99,6 +99,40 @@ void main() {
           extract: (_) async => null,
         ),
         isNull,
+      );
+    },
+  );
+
+  test('a song on a Windows drive gets its embedded cover', () async {
+    const source = r'D:\Music\Example Album\10 - Song.opus';
+    final cover = File('${directory.path}/embedded.jpg');
+    await cover.writeAsBytes([1]);
+    for (final artwork in [null, r'C:\covers\removed.jpg']) {
+      expect(
+        await resolveEmbeddedArtworkUri(
+          source,
+          artwork,
+          extract: (path) async {
+            expect(path, source);
+            return cover.path;
+          },
+        ),
+        cover.uri.toString(),
+      );
+    }
+  });
+
+  test(
+    'a restored queue replaces a removed cover on a Windows drive',
+    () async {
+      final current = File('${directory.path}/current.jpg');
+      await current.writeAsBytes([1]);
+      expect(
+        await resolveRestoredArtworkUri(
+          r'C:\covers\removed.jpg',
+          loadLibraryCoverPath: () async => current.path,
+        ),
+        current.uri.toString(),
       );
     },
   );

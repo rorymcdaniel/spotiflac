@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dart_smb2/dart_smb2.dart';
-import 'package:spotiflac/services/local_network_access.dart';
-import 'package:spotiflac/services/network_certificate.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
+import 'package:mornye/services/local_network_access.dart';
+import 'package:mornye/services/network_certificate.dart';
+import 'package:mornye/services/network_storage_service.dart';
 
 enum NetworkStorageError {
   unreachable,
@@ -17,11 +17,14 @@ enum NetworkStorageError {
   invalidAddress,
   certificate,
   serverApi,
+  listing,
+  storage,
   unknown,
 }
 
 /// Classify transport failures without exposing URLs, usernames or passwords.
 NetworkStorageError classifyNetworkStorageError(Object error) {
+  if (error is NetworkListingException) return NetworkStorageError.listing;
   if (error is SubsonicException) {
     return switch (error.code) {
       40 || 44 => NetworkStorageError.authentication,
@@ -80,7 +83,7 @@ NetworkStorageError classifyNetworkStorageError(Object error) {
       Smb2ErrorType.timeout => NetworkStorageError.timeout,
       Smb2ErrorType.auth => NetworkStorageError.authentication,
       Smb2ErrorType.accessDenied => NetworkStorageError.permission,
-      Smb2ErrorType.fileNotFound ||
+      Smb2ErrorType.notFound ||
       Smb2ErrorType.notADirectory => NetworkStorageError.missingShare,
       Smb2ErrorType.invalidParam => NetworkStorageError.invalidAddress,
       _ => NetworkStorageError.unknown,

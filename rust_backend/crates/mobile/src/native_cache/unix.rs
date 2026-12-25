@@ -129,6 +129,18 @@ fn modified(stat: &Stat) -> i128 {
     i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec)
 }
 
+/// When a Library cover name appeared. A hard link shares its inode's mtime,
+/// so a thumbnail linked moments ago (desktop and iOS) counts from the ctime
+/// that linking updates; a file with one name keeps its mtime.
+fn named(stat: &Stat) -> i128 {
+    let changed = i128::from(stat.st_ctime) * 1_000_000_000 + i128::from(stat.st_ctime_nsec);
+    if stat.st_nlink > 1 {
+        modified(stat).max(changed)
+    } else {
+        modified(stat)
+    }
+}
+
 fn unchanged(before: &Stat, after: &Stat) -> bool {
     regular(after)
         && before.st_dev == after.st_dev
@@ -299,6 +311,7 @@ fn trim(request: &Value, check: Check<'_>) -> Result<Value, String> {
 fn references(
     request: &Value,
     db: Option<&Connection>,
+    root: &CacheRoot,
     check: Check<'_>,
 ) -> Result<HashSet<PathBuf>, String> {
     let mut paths = HashSet::new();
@@ -324,15 +337,58 @@ fn references(
             ));
         }
     }
+    let companions: Vec<_> = paths
+        .iter()
+        .filter_map(|path| subsonic_companions(path))
+        .flatten()
+        .collect();
+    paths.extend(companions);
     let mut canonical = Vec::new();
     for path in &paths {
         check()?;
+        // Nearly every cached cover sits directly under root.display or
+        // root.canonical; avoid thousands of fs::canonicalize() syscalls while
+        // holding the SQLite write lock. A link, or a volume that ignores
+        // letter case, still needs the real name on disk.
+        if !cfg!(any(target_os = "macos", target_os = "ios"))
+            && let Some(rel) = path
+                .strip_prefix(&root.display)
+                .ok()
+                .or_else(|| path.strip_prefix(&root.canonical).ok())
+        {
+            let mut components = rel.components();
+            if let (Some(std::path::Component::Normal(name)), None) =
+                (components.next(), components.next())
+                && fs::symlink_metadata(path).is_ok_and(|file| !file.file_type().is_symlink())
+            {
+                let direct = root.canonical.join(name);
+                if direct != *path {
+                    canonical.push(direct);
+                }
+                continue;
+            }
+        }
         if let Ok(path) = fs::canonicalize(path) {
             canonical.push(path);
         }
     }
     paths.extend(canonical);
     Ok(paths)
+}
+
+/// A Subsonic cover (`subsonic_<hash>.image`, or `subsonic_<hash>_<id>.image`
+/// after a refresh) is found again through `subsonic_<hash>.image.current`.
+/// Its ETag stays beside it in `<cover>.etag`.
+fn subsonic_companions(path: &Path) -> Option<[PathBuf; 2]> {
+    let name = path.file_name()?.to_str()?;
+    let hash = name.strip_prefix("subsonic_")?.strip_suffix(".image")?;
+    let hash = hash.split_once('_').map_or(hash, |(hash, _)| hash);
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| {
+        [
+            path.with_file_name(format!("subsonic_{hash}.image.current")),
+            path.with_file_name(format!("{name}.etag")),
+        ]
+    })
 }
 
 fn prune(request: &Value, check: Check<'_>) -> Result<Value, String> {
@@ -354,9 +410,9 @@ fn prune(request: &Value, check: Check<'_>) -> Result<Value, String> {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|e| e.to_string())?;
-        if version != 17 {
+        if version != 17 && version != 18 {
             return Err(format!(
-                "Cover reference schema v{version} is incompatible with native v17"
+                "Cover reference schema v{version} is incompatible with native v17/v18"
             ));
         }
         Some(db)
@@ -371,7 +427,7 @@ fn prune(request: &Value, check: Check<'_>) -> Result<Value, String> {
         .map(|db| db.transaction_with_behavior(TransactionBehavior::Immediate))
         .transpose()
         .map_err(|e| format!("Lock cover references: {e}"))?;
-    let retained = references(request, transaction.as_deref(), check)?;
+    let retained = references(request, transaction.as_deref(), &root, check)?;
     let entries = collect(&root, false, check)?;
     let mut outcome = Outcome::default();
     for entry in entries {
@@ -380,7 +436,7 @@ fn prune(request: &Value, check: Check<'_>) -> Result<Value, String> {
         }
         if retained.contains(&entry.display)
             || retained.contains(&entry.canonical)
-            || modified(&entry.stat) > cutoff
+            || named(&entry.stat) > cutoff
         {
             continue;
         }

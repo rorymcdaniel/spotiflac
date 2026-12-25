@@ -4,14 +4,14 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/app.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/app.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const backendChannel = MethodChannel('com.spotiflac.app/backend');
+  const backendChannel = MethodChannel('com.zarz.mornye/backend');
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -107,6 +107,11 @@ void main() {
       localLibraryBookmark: 'library-bookmark',
       localLibraryAutoScan: 'daily',
       hasCompletedTutorial: true,
+      autoBackupEnabled: true,
+      autoBackupFrequency: 'weekly',
+      autoBackupFolder: 'content://tree/backups',
+      autoBackupFolderLabel: 'Backups',
+      autoBackupFolderBookmark: 'backup-bookmark',
     );
 
     test('resets installation-bound fields and keeps portable preferences', () {
@@ -123,6 +128,12 @@ void main() {
       expect(sanitized.localLibraryPath, isEmpty);
       expect(sanitized.localLibraryBookmark, isEmpty);
       expect(sanitized.localLibraryAutoScan, 'off');
+      // A folder grant does not survive a new install.
+      expect(sanitized.autoBackupEnabled, isFalse);
+      expect(sanitized.autoBackupFolder, isEmpty);
+      expect(sanitized.autoBackupFolderLabel, isEmpty);
+      expect(sanitized.autoBackupFolderBookmark, isEmpty);
+      expect(sanitized.autoBackupFrequency, 'weekly');
       expect(sanitized.defaultService, restored.defaultService);
       expect(sanitized.audioQuality, restored.audioQuality);
       expect(sanitized.locale, restored.locale);

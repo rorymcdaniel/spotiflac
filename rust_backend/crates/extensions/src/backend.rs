@@ -12,6 +12,7 @@ mod reenrich;
 mod share;
 mod tags;
 
+pub use cover::{LIBRARY_COVER_REGENERATE_MARKER, library_cover_is_current, library_cover_stem};
 pub use lyrics::LyricsRequest;
 pub use metadata::MetadataOptions;
 
@@ -19,11 +20,11 @@ use crate::RuntimeLimits;
 use crate::environment::ExtensionEnvironment;
 use crate::lyrics::InstalledLyricsFetcher;
 use crate::manager::{ExtensionManager, ManagerError};
-use spotiflac_core::lyrics::config::{self, FetchOptions};
-use spotiflac_providers::deezer::DeezerClient;
-use spotiflac_providers::lyrics::{LyricsService, builtin::BuiltinLyricsClient};
-use spotiflac_providers::musicbrainz::MusicBrainzClient;
-use spotiflac_providers::resolver::{PlatformResolverChain, availability::AvailabilityService};
+use mornye_core::lyrics::config::{self, FetchOptions};
+use mornye_providers::deezer::DeezerClient;
+use mornye_providers::lyrics::{LyricsService, builtin::BuiltinLyricsClient};
+use mornye_providers::musicbrainz::MusicBrainzClient;
+use mornye_providers::resolver::{PlatformResolverChain, availability::AvailabilityService};
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -191,20 +192,38 @@ impl Backend {
             return Ok(String::new());
         }
         let environment = self.manager.environment();
-        if let Some(pending) = environment
-            .pending_auth(id)
-            .map_err(|error| error.to_string())?
+        let recheck = self.manager.download_manifest(id).is_ok_and(|manifest| {
+            manifest
+                .signed_session
+                .as_ref()
+                .is_some_and(crate::signed_session::protocol::requests_device)
+        }) && matches!(self.manager.account_download_enabled(id), Ok(false));
+        if !recheck
+            && let Some(pending) = environment
+                .pending_auth(id)
+                .map_err(|error| error.to_string())?
         {
             return serde_json::to_string(&pending).map_err(|error| error.to_string());
         }
         // A missing or expired challenge may require network preflight. Reuse
         // cancellable provider work so owner shutdown interrupts that request.
-        self.metadata_provider_work(&|| self.check(), |lease| {
-            self.manager
-                .preflight_auth(id, lease)
-                .map(|_| "null".into())
-        })
-        .map_err(|error| error.to_string())?;
+        let state = self
+            .metadata_provider_work_result(&|| self.check(), |lease| {
+                self.manager.preflight_auth(id, lease)
+            })
+            .map_err(|error| error.to_string())?;
+        if state.shared && !state.pending {
+            return Ok(r#"{"authenticated":true}"#.into());
+        }
+        if state.shared {
+            let pending = state.owner.ok_or("Verification no longer pending")?;
+            return Ok(serde_json::json!({
+                "auth_url": pending.auth_url,
+                "callback_url": pending.callback_url,
+                "verification_owner": pending.extension_id,
+            })
+            .to_string());
+        }
         environment
             .pending_auth(id)
             .map_err(|error| error.to_string())?

@@ -5,10 +5,10 @@ import 'dart:isolate';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/services/library_cleanup.dart';
-import 'package:spotiflac/services/library_schema.dart';
-import 'package:spotiflac/services/native_cache_maintenance.dart';
-import 'package:spotiflac/utils/cache_byte_budget.dart';
+import 'package:mornye/services/library_cleanup.dart';
+import 'package:mornye/services/library_schema.dart';
+import 'package:mornye/services/native_cache_maintenance.dart';
+import 'package:mornye/utils/cache_byte_budget.dart';
 
 Future<File> _payload(
   Directory directory,
@@ -155,6 +155,7 @@ void main() {
           await pruneUnreferencedLibraryCovers(
             Directory(alias.path),
             {},
+            referenceColumns: const [],
             libraryDatabase: db,
             temporaryDirectory: root,
             minimumAge: const Duration(minutes: 1),
@@ -216,6 +217,7 @@ void main() {
           await pruneUnreferencedLibraryCovers(
             covers,
             const {},
+            referenceColumns: const [],
             libraryDatabase: db,
             temporaryDirectory: root,
             minimumAge: const Duration(minutes: 1),
@@ -302,6 +304,7 @@ void main() {
                 deleted = await pruneUnreferencedLibraryCovers(
                   covers,
                   {},
+                  referenceColumns: const [],
                   libraryDatabase: db,
                   temporaryDirectory: root,
                 );

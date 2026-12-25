@@ -1,17 +1,17 @@
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_3_expressive/material_3_expressive.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/preview_player_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/widgets/preview_button.dart';
-import 'package:spotiflac/widgets/track_collection_quick_actions.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/preview_player_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/preview_button.dart';
+import 'package:mornye/widgets/track_collection_quick_actions.dart';
 
 import 'support/app_icon_finder.dart';
 
@@ -33,7 +33,12 @@ void main() {
     source: 'metadata-extension',
   );
 
-  Future<void> pumpButton(WidgetTester tester, {MediaItem? currentItem}) async {
+  Future<void> pumpButton(
+    WidgetTester tester, {
+    MediaItem? currentItem,
+    bool overArtwork = false,
+    ThemeData? theme,
+  }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -42,10 +47,13 @@ void main() {
           ),
           playbackPlayingProvider.overrideWith((ref) => false),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
+          theme: theme,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(body: PreviewButton(track: track)),
+          home: Scaffold(
+            body: PreviewButton(track: track, overArtwork: overArtwork),
+          ),
         ),
       ),
     );
@@ -53,9 +61,7 @@ void main() {
   }
 
   void expectCenteredHitbox(WidgetTester tester, IconData iconData) {
-    final button = find.byWidgetPredicate(
-      (widget) => widget is IconButton || widget is M3EIconButton,
-    );
+    final button = find.byType(IconButton).first;
     final icon = findAppIcon(iconData);
     final hitbox = tester.getRect(button);
 
@@ -64,11 +70,50 @@ void main() {
     expect(tester.getCenter(icon), hitbox.center);
   }
 
+  for (final current in [false, true]) {
+    testWidgets('Material fills the button on a cover (current: $current)', (
+      tester,
+    ) async {
+      await pumpButton(
+        tester,
+        overArtwork: true,
+        currentItem: current
+            ? const MediaItem(id: 'current', title: 'Track', artist: 'Artist')
+            : null,
+      );
+      await tester.pump();
+      expect(findAppIcon(Icons.play_arrow), findsOneWidget);
+      expect(findAppIcon(Icons.play_circle_outline_rounded), findsNothing);
+      expect(findAppIcon(Icons.play_circle_fill_rounded), findsNothing);
+      expectCenteredHitbox(tester, Icons.play_arrow);
+    });
+  }
+
+  testWidgets('Mornye keeps its own button on a cover', (tester) async {
+    await pumpButton(
+      tester,
+      overArtwork: true,
+      theme: MornyeTheme.build(Brightness.dark),
+    );
+    expect(findAppIcon(Icons.play_arrow), findsNothing);
+  });
+
   testWidgets('preview icon is centered inside its 48dp hitbox', (
     tester,
   ) async {
     await pumpButton(tester);
     expectCenteredHitbox(tester, Icons.play_circle_outline_rounded);
+  });
+
+  testWidgets('a link that did not play is not offered again', (tester) async {
+    await pumpButton(tester);
+    expect(findAppIcon(Icons.play_circle_outline_rounded), findsOneWidget);
+
+    ProviderScope.containerOf(
+      tester.element(find.byType(PreviewButton)),
+    ).read(previewUnavailableLinksProvider.notifier).add(track.previewUrl!);
+    await tester.pump();
+    expect(findAppIcon(Icons.play_circle_outline_rounded), findsNothing);
   });
 
   testWidgets('current-track play icon uses the same centered hitbox', (
@@ -83,6 +128,42 @@ void main() {
       ),
     );
     expectCenteredHitbox(tester, Icons.play_circle_fill_rounded);
+  });
+
+  testWidgets('a preview that starts trades its glyph on a spring', (
+    tester,
+  ) async {
+    final player = _TestPreviewPlayer();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentMediaItemProvider.overrideWithBuild(
+            (ref, notifier) => Stream.value(null),
+          ),
+          previewPlayerProvider.overrideWith(() => player),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: PreviewButton(track: track)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    player.emit(
+      PreviewPlayerState(
+        activeUrl: track.previewUrl,
+        status: PreviewStatus.playing,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    // Play leaves while pause grows in, so the tap reads as taken.
+    expect(findAppIcon(Icons.play_circle_outline_rounded), findsOneWidget);
+    expect(findAppIcon(Icons.pause_circle_filled_rounded), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(findAppIcon(Icons.play_circle_outline_rounded), findsNothing);
+    expect(findAppIcon(Icons.pause_circle_filled_rounded), findsOneWidget);
   });
 
   testWidgets('preview progress does not rebuild track buttons', (

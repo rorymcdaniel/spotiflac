@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
-import 'package:spotiflac/models/download_history.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/providers/download_queue_state.dart';
+import 'package:mornye/models/download_history.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/providers/download_queue_state.dart';
 
 /// Just-completed queue items that the Library keeps showing until their
 /// History row lands in the paged Library query.
@@ -13,7 +13,6 @@ class CompletionBridgeTracker {
   /// Bridged queue items by queue item id.
   final Map<String, DownloadItem> items = {};
 
-  /// When each bridged item completed.
   final Map<String, DateTime> addedAt = {};
 
   /// Bridged items whose cover precache has already been scheduled.
@@ -71,6 +70,17 @@ class CompletionBridgeTracker {
       });
     }
     if (identical(previous.notCompletedItemIds, next.notCompletedItemIds)) {
+      return;
+    }
+    final fastCompletedIds = next.justCompletedFrom(previous);
+    if (fastCompletedIds != null) {
+      for (final id in fastCompletedIds) {
+        final nextItem = next.byItemId[id];
+        if (nextItem == null) continue;
+        refreshPath(nextItem.filePath);
+        items[id] = nextItem;
+        addedAt[id] = DateTime.now();
+      }
       return;
     }
     for (final id in previous.notCompletedItemIds) {

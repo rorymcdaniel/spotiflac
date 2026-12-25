@@ -1,6 +1,13 @@
 part of 'queue_tab.dart';
 
 extension _QueueTabBatchActions on _QueueTabState {
+  // Restoring the toolbar after a dialog only needs the current inset.
+  // Its builder follows subsequent changes.
+  double get _selectionBottomInset {
+    final media = context.getInheritedWidgetOfExactType<MediaQuery>();
+    return media?.data.padding.bottom ?? 0;
+  }
+
   List<LocalLibraryItem> _selectedFlacEligibleLocalItems(
     List<UnifiedLibraryItem> allItems,
   ) {
@@ -21,22 +28,25 @@ extension _QueueTabBatchActions on _QueueTabState {
         onComplete: _exitSelectionMode,
       );
 
-  Future<void> _reEnrichSelectedFromQueue(List<UnifiedLibraryItem> allItems) =>
-      reEnrichLibraryTracks(
-        context,
-        ref,
-        _selectedItemsFromAll(allItems),
-        isActive: () => mounted,
-        onSelectionHide: () async {
-          _setState(() => _isSelectionMode = false);
-          _hideSelectionOverlay();
-        },
-        onSelectionRestore: () => _setState(() => _isSelectionMode = true),
-        onComplete: () {
-          _onEmbeddedCoverChanged();
-          _exitSelectionMode();
-        },
-      );
+  Future<void> _reEnrichSelectedFromQueue(
+    List<UnifiedLibraryItem> allItems,
+    ReEnrichTask task,
+  ) => reEnrichLibraryTracks(
+    context,
+    ref,
+    _selectedItemsFromAll(allItems),
+    task: task,
+    isActive: () => mounted,
+    onSelectionHide: () async {
+      _setState(() => _isSelectionMode = false);
+      _hideSelectionOverlay();
+    },
+    onSelectionRestore: () => _setState(() => _isSelectionMode = true),
+    onComplete: () {
+      _onEmbeddedCoverChanged();
+      _exitSelectionMode();
+    },
+  );
 
   Future<void> _showBatchConvertSheet(
     BuildContext context,
@@ -52,7 +62,7 @@ extension _QueueTabBatchActions on _QueueTabState {
         _hideSelectionOverlay();
         _hidePlaylistSelectionOverlay();
       },
-      onSheetClosed: (didStartConversion) async {
+      onSheetClosed: (_) async {
         // Wait out the sheet's exit animation before restoring the toolbar so
         // it doesn't pop in front of the still-closing sheet.
         await Future<void>.delayed(const Duration(milliseconds: 260));
@@ -61,16 +71,13 @@ extension _QueueTabBatchActions on _QueueTabState {
           return;
         }
         _suppressSelectionOverlay = false;
-        if (didStartConversion) return;
+        final bottomPadding = _selectionBottomInset;
         if (_isSelectionMode) {
-          _syncSelectionOverlay(
-            items: allItems,
-            bottomPadding: MediaQuery.of(this.context).padding.bottom,
-          );
+          _syncSelectionOverlay(items: allItems, bottomPadding: bottomPadding);
         } else if (_isPlaylistSelectionMode) {
           _syncPlaylistSelectionOverlay(
             playlists: ref.read(libraryCollectionsProvider).playlists,
-            bottomPadding: MediaQuery.of(this.context).padding.bottom,
+            bottomPadding: bottomPadding,
           );
         }
       },
@@ -107,7 +114,7 @@ extension _QueueTabBatchActions on _QueueTabState {
         if (_isSelectionMode) {
           _syncSelectionOverlay(
             items: allItems,
-            bottomPadding: MediaQuery.paddingOf(context).bottom,
+            bottomPadding: _selectionBottomInset,
           );
         }
       },

@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Darwin
 import ffmpegkit
-import SpotiFLACBackend
+import MornyeBackend
 import Flutter
 
 struct CoreFFmpegCommand: Decodable {
@@ -62,7 +62,7 @@ final class CoreFFmpegExecution {
 private enum CoreFFmpegStaging {
     static let lock = NSLock()
     static var directories = Set<String>()
-    static let prefix = ".spotiflac-ffmpeg-\(Bundle.main.bundleIdentifier ?? "spotiflac")-"
+    static let prefix = ".mornye-ffmpeg-\(Bundle.main.bundleIdentifier ?? "mornye")-"
 
     static func create(for target: URL) throws -> URL {
         let directory = target.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -295,12 +295,13 @@ final class RustCoreBackend: CoreBackend {
             throw failure("Missing native data job lease")
         }
         defer { finishDataJob(id, lease) }
-        guard let raw = args["request_json"] as? String,
-              var request = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+        guard let raw = args["request_json"] as? String else {
             throw failure("Missing native data job request")
         }
         let bytes = (args["bytes"] as? FlutterStandardTypedData)?.data ?? Data()
-        if request["operation"] as? String == "library_scan_incremental" {
+        if raw.contains("\"library_scan_incremental\""),
+           var request = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+           request["operation"] as? String == "library_scan_incremental" {
             guard let folder = request["folder_path"] as? String else { throw failure("Missing library folder") }
             return try withLibraryDirectories([folder]) { current in
                 let staged = root.appendingPathComponent("files", isDirectory: true)
@@ -315,7 +316,7 @@ final class RustCoreBackend: CoreBackend {
                 return try current.runNativeDataJob(requestJson: encoded, bytes: bytes, lease: lease)
             }
         }
-        return try SpotiFLACBackend.runNativeDataJob(requestJson: raw, bytes: bytes, lease: lease)
+        return try MornyeBackend.runNativeDataJob(requestJson: raw, bytes: bytes, lease: lease)
     }
 
     private func repositoryOwner() throws -> ExtensionRepository {
@@ -341,6 +342,10 @@ final class RustCoreBackend: CoreBackend {
 
     private func directoryAliases(_ value: String, sources: String, data: String) throws -> [String] {
         guard value.hasPrefix("/") else { throw failure("Output directories must be absolute") }
+        // Folder names come from song details; a step up would leave the chosen folder.
+        guard !value.split(separator: "/").contains("..") else {
+            throw failure("Output directories must not contain '..'")
+        }
         let url = URL(fileURLWithPath: value)
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         guard path != "/", ![sources, data].contains(where: {
@@ -548,17 +553,25 @@ final class RustCoreBackend: CoreBackend {
     func fileMetadataImplementation(path: String) -> String { "rust" }
 
     func readFileMetadata(path: String, hint: String) throws -> String {
-        try SpotiFLACBackend.readFileMetadata(path: path, hint: hint, lease: nil)
+        try MornyeBackend.readFileMetadata(path: path, hint: hint, lease: nil)
     }
 
     func checkHiResAuthenticity(path: String, optionsJson: String) throws -> String {
-        try SpotiFLACBackend.checkHiresAuthenticity(path: path, optionsJson: optionsJson, lease: nil)
+        try MornyeBackend.checkHiresAuthenticity(path: path, optionsJson: optionsJson, lease: nil)
     }
 
     func editFileMetadata(path: String, metadataJson: String) throws -> String {
         let fields = try JSONSerialization.jsonObject(with: Data(metadataJson.utf8), options: [.fragmentsAllowed]) as? [String: Any]
-        return try withMediaFiles([path, fields?["cover_path"] as? String ?? ""]) {
-            try $0.editFileMetadata(path: mediaPath(path), metadataJson: metadataJson, lease: nil)
+        let cover = fields?["cover_path"] as? String ?? ""
+        var resolved = metadataJson
+        // The cover's folder is granted under its standardized spelling, which
+        // drops /private from a temporary path; the cover must use it too.
+        if var object = fields, cover.hasPrefix("/") {
+            object["cover_path"] = mediaPath(cover)
+            resolved = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+        return try withMediaFiles([path, cover]) {
+            try $0.editFileMetadata(path: mediaPath(path), metadataJson: resolved, lease: nil)
         }
     }
 
@@ -659,11 +672,14 @@ final class RustCoreBackend: CoreBackend {
             defer { ownerLock.unlock() }
             try requestRegistryLocked().cancel(id: string("request_id"))
             return nil
-        case "customSearchWithExtension", "getExtensionHomeFeed":
+        case "customSearchWithExtension", "getExtensionHomeFeed", "getExtensionRelatedTracks":
             let (current, lease) = try acquireRequest(string("request_id"))
             defer { lease.release() }
             if method == "customSearchWithExtension" {
                 return try current.customSearchJson(extensionId: string("extension_id"), query: string("query"), optionsJson: string("options"), lease: lease)
+            }
+            if method == "getExtensionRelatedTracks" {
+                return try current.getExtensionRelatedTracksJson(extensionId: string("extension_id"), seedsJson: string("seeds"), optionsJson: string("options"), lease: lease)
             }
             return try current.getExtensionHomeFeedJson(extensionId: string("extension_id"), lease: lease)
         case "initExtensionSystem": try initializeOwner(args); return nil
@@ -691,11 +707,15 @@ final class RustCoreBackend: CoreBackend {
             scope?.close()
             return nil
         case "initExtensionRepo": try initializeRepository(string("cache_dir")); return nil
-        case "getRepoRegistryUrl": return try repositoryOwner().registryUrl()
-        case "setRepoRegistryUrl": try repositoryOwner().setRegistryUrl(url: string("registry_url")); return nil
-        case "clearRepoRegistryUrl": try repositoryOwner().clearRegistryUrl(); return nil
-        case "getRepoExtensions": return try repositoryOwner().extensions(forceRefresh: args["force_refresh"] as? Bool ?? false)
-        case "downloadRepoExtension": return try repositoryOwner().download(extensionId: string("extension_id"), destinationDirectory: string("dest_dir"))
+        case "setRepoRegistryUrls":
+            guard let urls = args["registry_urls"] as? [String] else {
+                throw failure("Expected registry_urls string list")
+            }
+            try repositoryOwner().setRegistryUrls(registryUrls: urls)
+            return nil
+        case "resolveRepoRegistryUrl": return try repositoryOwner().resolveRegistryUrl(registryUrl: string("registry_url"))
+        case "getRepoCatalog": return try repositoryOwner().catalog(forceRefresh: args["force_refresh"] as? Bool ?? false)
+        case "downloadRepoExtension": return try repositoryOwner().download(extensionId: string("extension_id"), destinationDirectory: string("dest_dir"), registryUrl: string("registry_url"))
         case "cleanupExtensions": shutdownOwner(); return nil
         case "buildFilename": return try buildFilename(template: string("template"), metadataJson: string("metadata", "{}"))
         case "sanitizeFilename": return sanitizeFilename(filename: string("filename"))
@@ -870,11 +890,11 @@ final class RustCoreBackend: CoreBackend {
     }
 
     func buildFilename(template: String, metadataJson: String) throws -> String {
-        try SpotiFLACBackend.buildFilename(template: template, metadataJson: metadataJson)
+        try MornyeBackend.buildFilename(template: template, metadataJson: metadataJson)
     }
 
     func sanitizeFilename(filename: String) -> String {
-        SpotiFLACBackend.sanitizeFilename(filename: filename)
+        MornyeBackend.sanitizeFilename(filename: filename)
     }
 }
 
@@ -883,7 +903,7 @@ func requireSuccessfulExtensionAction(extensionId: String, actionName: String, r
     guard let data = text.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw NSError(
-            domain: "SpotiFLAC",
+            domain: "Mornye",
             code: 1,
             userInfo: [NSLocalizedDescriptionKey: "Extension \(actionName) for \(extensionId) returned invalid JSON: \(String(text.prefix(240)))"]
         )
@@ -894,7 +914,7 @@ func requireSuccessfulExtensionAction(extensionId: String, actionName: String, r
         (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ??
         String(text.prefix(240))
     throw NSError(
-        domain: "SpotiFLAC",
+        domain: "Mornye",
         code: 2,
         userInfo: [NSLocalizedDescriptionKey: "Extension \(actionName) failed for \(extensionId): \(error)"]
     )

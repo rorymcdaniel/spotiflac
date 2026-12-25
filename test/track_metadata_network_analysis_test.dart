@@ -1,14 +1,17 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/screens/track_metadata_screen.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/audio_analysis_widget.dart';
-import 'package:spotiflac/widgets/hires_check_card.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/screens/track_metadata_screen.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/audio_analysis_widget.dart';
+import 'package:mornye/widgets/hires_check_card.dart';
+
+import 'support/pump_frames.dart';
+import 'support/tooltip_finder.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -36,71 +39,78 @@ void main() {
     }
     await storage.dispose();
   });
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final protocol in NetworkProtocol.values) {
-      testWidgets(
-        'network delete capability: $protocol (SpotiFLAC=$spotiflac)',
-        (tester) async {
-          final item = LocalLibraryItem(
-            id: 'network://delete-${protocol.name}/track.flac',
-            filePath: 'network://delete-${protocol.name}/track.flac',
-            trackName: 'Network track',
-            artistName: 'Artist',
-            albumName: 'Album',
-            scannedAt: DateTime(2026),
-          );
-          await tester.pumpWidget(
-            ProviderScope(
-              child: MaterialApp(
-                theme: spotiflac
-                    ? SpotiFLACTheme.build(Brightness.dark)
-                    : ThemeData.dark(useMaterial3: true),
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                home: TrackMetadataScreen(localItem: item),
-              ),
+      testWidgets('network delete capability: $protocol (Mornye=$mornye)', (
+        tester,
+      ) async {
+        final item = LocalLibraryItem(
+          id: 'network://delete-${protocol.name}/track.flac',
+          filePath: 'network://delete-${protocol.name}/track.flac',
+          trackName: 'Network track',
+          artistName: 'Artist',
+          albumName: 'Album',
+          scannedAt: DateTime(2026),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.dark)
+                  : ThemeData.dark(useMaterial3: true),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: TrackMetadataScreen(localItem: item),
             ),
-          );
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(findByTooltip('Show menu'));
+        await pumpFrames(tester);
+        if (protocol == NetworkProtocol.http ||
+            protocol == NetworkProtocol.subsonic) {
+          expect(find.text('Delete'), findsNothing);
+          expect(find.text('Edit Metadata'), findsNothing);
+          expect(find.text('Save Cover Art'), findsNothing);
+          expect(find.text('Save Lyrics (.lrc)'), findsNothing);
+          expect(find.text('Re-download'), findsNothing);
+        } else {
+          expect(find.text('Re-download'), findsWidgets);
+          expect(find.text('Delete'), findsWidgets);
+          expect(find.text('Edit Metadata'), findsWidgets);
+          // The sidecar saves write beside the song on the NAS.
+          expect(find.text('Save Cover Art'), findsWidgets);
+          expect(find.text('Save Lyrics (.lrc)'), findsWidgets);
+          await tester.ensureVisible(find.text('Delete').last);
           await tester.pump();
-          await tester.pump(const Duration(milliseconds: 300));
-          await tester.tap(find.byTooltip('Show menu'));
+          await tester.tap(find.text('Delete').last);
+          // The menu leaves, then the question comes.
+          await pumpFrames(tester, 40);
+          expect(
+            find.textContaining(
+              'permanently delete the file from your network storage',
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(find.text('Cancel'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
-          if (protocol == NetworkProtocol.http ||
-              protocol == NetworkProtocol.subsonic) {
-            expect(find.text('Delete'), findsNothing);
-          } else {
-            expect(find.text('Delete'), findsWidgets);
-            await tester.ensureVisible(find.text('Delete').last);
-            await tester.tap(find.text('Delete').last);
-            await tester.pump();
-            await tester.pump(const Duration(milliseconds: 500));
-            await tester.pump(const Duration(milliseconds: 500));
-            expect(
-              find.textContaining(
-                'permanently delete the file from your network storage',
-              ),
-              findsOneWidget,
-            );
-            await tester.tap(find.text('Cancel'));
-            await tester.pump();
-            await tester.pump(const Duration(milliseconds: 500));
-            expect(find.byType(TrackMetadataScreen), findsOneWidget);
-            expect(
-              find.textContaining(
-                'permanently delete the file from your network storage',
-              ),
-              findsNothing,
-            );
-          }
-          expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox());
-        },
-      );
+          expect(find.byType(TrackMetadataScreen), findsOneWidget);
+          expect(
+            find.textContaining(
+              'permanently delete the file from your network storage',
+            ),
+            findsNothing,
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
     }
     for (final format in ['flac', 'wav', 'mp3']) {
       testWidgets(
-        'network $format exposes supported analysers (SpotiFLAC=$spotiflac)',
+        'network $format exposes supported analysers (Mornye=$mornye)',
         (tester) async {
           final item = LocalLibraryItem(
             id: 'network://fixture/track.$format',
@@ -113,8 +123,8 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               child: MaterialApp(
-                theme: spotiflac
-                    ? SpotiFLACTheme.build(Brightness.dark)
+                theme: mornye
+                    ? MornyeTheme.build(Brightness.dark)
                     : ThemeData.dark(useMaterial3: true),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,

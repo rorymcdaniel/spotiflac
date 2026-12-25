@@ -15,8 +15,8 @@ use crate::call::{Args, CallError, CallResult, CallState, OrFail, Reply};
 use crate::ffmpeg::with_ffmpeg_commands;
 use crate::paths::{self, media_path};
 use crate::runtime::{self, Runtime};
+use mornye_mobile::{ExtensionManager, LyricsRequest, RequestLease};
 use serde_json::{Value, json};
-use spotiflac_mobile::{ExtensionManager, LyricsRequest, RequestLease};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -33,7 +33,7 @@ impl Ctx<'_> {
         self.rt.backend.owner()
     }
 
-    /// Best-effort `spotiflac_cancel` support for this call.
+    /// Best-effort `mornye_cancel` support for this call.
     fn on_cancel(&self, hook: impl FnOnce(&'static Runtime) + Send + 'static) {
         let rt = self.rt;
         self.state.on_cancel(move || hook(rt));
@@ -103,6 +103,7 @@ pub(crate) static METHODS: &[Entry] = &[
     }),
     pool("customSearchWithExtension", extension_request),
     pool("getExtensionHomeFeed", extension_request),
+    pool("getExtensionRelatedTracks", extension_request),
     pool("initExtensionSystem", |c, a| {
         null(c.rt.backend.initialize_owner(a))
     }),
@@ -125,49 +126,48 @@ pub(crate) static METHODS: &[Entry] = &[
                 .initialize_repository(&a.string("cache_dir", "")),
         )
     }),
-    pool("getRepoRegistryUrl", |c, _| {
-        text(c.rt.backend.repository()?.registry_url())
+    pool("setRepoRegistryUrls", |c, a| {
+        let Some(Ok(urls)) = a.string_list("registry_urls") else {
+            return Err(CallError::failure("Expected registry_urls string list"));
+        };
+        null(c.rt.backend.repository()?.set_registry_urls(urls).or_fail())
     }),
-    pool("setRepoRegistryUrl", |c, a| {
-        null(
-            c.rt.backend
-                .repository()?
-                .set_registry_url(a.string("registry_url", ""))
-                .or_fail(),
-        )
-    }),
-    pool("clearRepoRegistryUrl", |c, _| {
-        null(c.rt.backend.repository()?.clear_registry_url().or_fail())
-    }),
-    pool("getRepoExtensions", |c, a| {
+    pool("resolveRepoRegistryUrl", |c, a| {
         text(
             c.rt.backend
                 .repository()?
-                .extensions(a.bool("force_refresh", false)),
+                .resolve_registry_url(a.string("registry_url", "")),
+        )
+    }),
+    pool("getRepoCatalog", |c, a| {
+        text(
+            c.rt.backend
+                .repository()?
+                .catalog(a.bool("force_refresh", false)),
         )
     }),
     pool("downloadRepoExtension", |c, a| {
-        text(
-            c.rt.backend
-                .repository()?
-                .download(a.string("extension_id", ""), a.string("dest_dir", "")),
-        )
+        text(c.rt.backend.repository()?.download(
+            a.string("extension_id", ""),
+            a.string("dest_dir", ""),
+            a.string("registry_url", ""),
+        ))
     }),
     pool("cleanupExtensions", |c, _| {
         c.rt.backend.shutdown_owner();
         Ok(Reply::null())
     }),
     pool("buildFilename", |_, a| {
-        text(spotiflac_mobile::build_filename(
+        text(mornye_mobile::build_filename(
             a.string("template", ""),
             a.string("metadata", "{}"),
         ))
     }),
     pool("sanitizeFilename", |_, a| {
-        Ok(spotiflac_mobile::sanitize_filename(a.string("filename", "")).into())
+        Ok(mornye_mobile::sanitize_filename(a.string("filename", "")).into())
     }),
     pool("readFileMetadata", |_, a| {
-        text(spotiflac_mobile::read_file_metadata(
+        text(mornye_mobile::read_file_metadata(
             a.string("file_path", ""),
             a.string("display_name", ""),
             None,
@@ -567,7 +567,7 @@ pub(crate) static METHODS: &[Entry] = &[
     }),
     pool("reEnrichFile", re_enrich_file),
     pool("checkHiResAuthenticity", |_, a| {
-        text(spotiflac_mobile::check_hires_authenticity(
+        text(mornye_mobile::check_hires_authenticity(
             a.string("file_path", ""),
             a.string("options_json", ""),
             None,
@@ -633,7 +633,7 @@ pub(crate) static METHODS: &[Entry] = &[
         "processPendingExtensionCallbacks",
         process_pending_extension_callbacks,
     ),
-    // Desktop only: Dart forwards a `spotiflac://` URL it received from the OS.
+    // Desktop only: Dart forwards a `mornye://` URL it received from the OS.
     pool("queueExtensionCallbackUrl", |c, a| {
         let Some(route) = crate::callback_url::parse(&a.string("url", "")) else {
             return Ok(false.into());
@@ -688,6 +688,52 @@ pub(crate) static METHODS: &[Entry] = &[
         c.rt.watcher.stop();
         Ok(Reply::null())
     }),
+    pool("localPlayerStart", |c, a| {
+        null(
+            c.rt.local_player
+                .start(&a.string("digest", ""), &a.string("session", "")),
+        )
+    }),
+    pool("localPlayerStop", |c, _| {
+        c.rt.local_player.stop();
+        Ok(Reply::null())
+    }),
+    inline("localPlayerReply", |c, a| {
+        c.rt.local_player.reply(a.value());
+        Ok(Reply::null())
+    }),
+    // Desktop only: the Mornye Link server (link.rs, LINK_CONTRACT.md 6).
+    pool("linkStart", |c, a| c.rt.link.start(&c.rt.config, a)),
+    pool("linkStop", |c, _| {
+        c.rt.link.stop();
+        Ok(Reply::null())
+    }),
+    pool("linkStatus", |c, _| {
+        Ok(c.rt.link.status(&c.rt.config).into())
+    }),
+    pool("linkSetCatalog", |c, a| c.rt.link.set_catalog(a)),
+    pool("linkBeginPairing", |c, _| c.rt.link.begin_pairing()),
+    pool("linkEndPairing", |c, _| {
+        c.rt.link.end_pairing();
+        Ok(Reply::null())
+    }),
+    pool("linkDevices", |c, _| c.rt.link.devices(&c.rt.config)),
+    pool("linkRevoke", |c, a| c.rt.link.revoke(&c.rt.config, a)),
+    pool("linkSetPermissions", |c, a| {
+        c.rt.link.set_permissions(&c.rt.config, a)
+    }),
+    pool("linkCreateKey", |c, a| c.rt.link.create_key(a)),
+    pool("linkReply", |c, a| c.rt.link.reply(a)),
+    pool("linkSend", |c, a| c.rt.link.send(a)),
+    pool("linkSetTrustNetwork", |c, a| c.rt.link.set_trust_network(a)),
+    pool("linkAnswerPairRequest", |c, a| {
+        c.rt.link.answer_pair_request(a)
+    }),
+    pool("linkEmbeddedPictures", |c, a| {
+        c.rt.link.embedded_pictures(a)
+    }),
+    // Desktop only: Google Cast output (cast.rs).
+    pool("castCall", |c, a| c.rt.cast.call(a)),
 ];
 
 fn table() -> &'static HashMap<&'static str, &'static Entry> {
@@ -699,7 +745,7 @@ pub(crate) fn find(method: &str) -> Option<&'static Entry> {
     table().get(method).copied()
 }
 
-/// Work that must happen synchronously in `spotiflac_call`.
+/// Work that must happen synchronously in `mornye_call`.
 pub(crate) fn prepare(
     rt: &Runtime,
     method: &str,
@@ -792,6 +838,14 @@ fn extension_request(c: &Ctx<'_>, a: &Args) -> CallResult {
         return text(manager.custom_search_json(
             extension_id,
             a.string("query", ""),
+            a.string("options", ""),
+            Some(lease),
+        ));
+    }
+    if c.method == "getExtensionRelatedTracks" {
+        return text(manager.get_extension_related_tracks_json(
+            extension_id,
+            a.string("seeds", "[]"),
             a.string("options", ""),
             Some(lease),
         ));

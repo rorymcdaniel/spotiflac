@@ -2,48 +2,50 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/media_information.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/services/ffmpeg_desktop.dart';
-import 'package:spotiflac/services/ffmpeg_models.dart';
-import 'package:spotiflac/services/ffmpeg_probe.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/ffmpeg_desktop.dart';
+import 'package:mornye/services/ffmpeg_metadata_input.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_probe.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/logger.dart';
 
-export 'package:spotiflac/services/ffmpeg_desktop.dart'
+export 'package:mornye/services/ffmpeg_desktop.dart'
     show FFmpegUnavailableException;
 
 final _log = AppLogger('FFmpeg');
 
 /// Shared native execution boundary; feature modules supply their own commands.
 /// Mobile runs FFmpegKit in process; desktop runs the bundled `ffmpeg` and
-/// `ffprobe` executables through [DesktopFFmpegRunner].
+/// `ffprobe` executables through [DesktopFFmpegRunner]. Commands are argument
+/// lists only: names, keys and paths in them may come from an extension.
 abstract final class FFmpegExecution {
-  static Future<FFmpegResult> command(String command) async {
-    if (isDesktopPlatform) {
-      // FFmpegKit's own quoting rules, so commands behave as on mobile.
-      return DesktopFFmpegRunner.shared.run(
-        FFmpegKitConfig.parseArguments(command),
+  static Future<FFmpegResult> arguments(
+    List<String> arguments, {
+    Future<FFmpegResult> Function(List<String>)? execute,
+  }) async {
+    final FFmpegMetadataInput prepared;
+    try {
+      prepared = await FFmpegMetadataInput.prepare(arguments);
+    } catch (error) {
+      _log.e('Failed to prepare FFmpeg metadata input: $error');
+      return FFmpegResult(
+        success: false,
+        returnCode: -1,
+        output: error.toString(),
       );
     }
     try {
-      final session = await FFmpegKit.execute(command);
-      final code = await session.getReturnCode();
-      return FFmpegResult(
-        success: ReturnCode.isSuccess(code),
-        returnCode: code?.getValue() ?? -1,
-        output: await session.getOutput() ?? '',
-      );
-    } catch (e) {
-      _log.e('FFmpeg execute error: $e');
-      return FFmpegResult(success: false, returnCode: -1, output: e.toString());
+      return await (execute ?? _executeArguments)(prepared.arguments);
+    } finally {
+      await prepared.dispose();
     }
   }
 
-  static Future<FFmpegResult> arguments(List<String> arguments) async {
+  static Future<FFmpegResult> _executeArguments(List<String> arguments) async {
     if (isDesktopPlatform) return DesktopFFmpegRunner.shared.run(arguments);
     try {
       final session = await FFmpegKit.executeWithArguments(arguments);
@@ -175,9 +177,11 @@ abstract final class FFmpegOutput {
     final base = dot > 0 ? name.substring(0, dot) : name;
     final requested = '${file.parent.path}${Platform.pathSeparator}$base$ext';
     if (samePath(requested, inputPath) && deleteOriginal) {
+      // No leading dot: some file systems keep a dot name's hidden attribute
+      // through the rename onto the song. Library scans skip `.partial.<ext>`.
       return FFmpegOutputPlan(
         workingPath: await reserve(
-          '${file.parent.path}${Platform.pathSeparator}.$base.spotiflac-${DateTime.now().microsecondsSinceEpoch}$ext',
+          '${file.parent.path}${Platform.pathSeparator}$base.mornye-${DateTime.now().microsecondsSinceEpoch}.partial$ext',
         ),
         finalPath: inputPath,
       );
@@ -217,7 +221,7 @@ abstract final class FFmpegOutput {
     if (plan.workingPath != plan.finalPath) {
       final source = File(inputPath);
       final backupPath =
-          '$inputPath.spotiflac-backup-${DateTime.now().microsecondsSinceEpoch}';
+          '$inputPath.mornye-backup-${DateTime.now().microsecondsSinceEpoch}';
       final backup = File(backupPath);
       var backedUp = false;
       try {
@@ -269,7 +273,7 @@ abstract final class FFmpegOutput {
         return false;
       }
       staging = await reserve(
-        '$targetPath.spotiflac-staging-${DateTime.now().microsecondsSinceEpoch}',
+        '$targetPath.mornye-staging-${DateTime.now().microsecondsSinceEpoch}',
       );
       await temp.copy(staging);
       return await finalize(

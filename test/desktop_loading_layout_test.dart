@@ -2,20 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/screens/extension_collection_screens.dart';
-import 'package:spotiflac/services/backend/native_backend_transport.dart';
-import 'package:spotiflac/services/backend/rust_ffi_backend.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/animation_utils.dart';
-import 'package:spotiflac/widgets/desktop/track_table.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/screens/extension_collection_screens.dart';
+import 'package:mornye/services/backend/native_backend_transport.dart';
+import 'package:mornye/services/backend/rust_ffi_backend.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/error_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _PendingMetadata implements NativeBackendTransport {
@@ -58,7 +59,7 @@ void main() {
 
   Future<void> mount(
     WidgetTester tester, {
-    required bool spotiflac,
+    required bool mornye,
     required double width,
     required Widget child,
     double textScale = 1,
@@ -69,9 +70,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.dark)
-              : AppTheme.light(),
+          theme: mornye ? MornyeTheme.build(Brightness.dark) : AppTheme.light(),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Align(
@@ -95,17 +94,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
   }
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final width in [600.0, 1100.0, 1800.0]) {
-      for (final album in [false, true]) {
+      for (final view in ['songs', 'catalog album', 'library album']) {
         testWidgets(
-          'desktop loading matches table at $width, SpotiFLAC=$spotiflac, album=$album',
+          'desktop loading matches the $view row geometry at $width, Mornye=$mornye',
           (tester) async {
-            final albumLayout = album && spotiflac;
+            final album = view != 'songs';
+            final showArtistLine = view == 'library album';
+            final albumLayout = album && mornye;
             final textScale = width == 600 ? 2.0 : 1.0;
             await mount(
               tester,
-              spotiflac: spotiflac,
+              mornye: mornye,
               width: width,
               textScale: textScale,
               child: Builder(
@@ -117,7 +118,7 @@ void main() {
                       ),
                       sliver: SliverTrackTable(
                         albumLayout: albumLayout,
-                        albumArtist: 'Artist',
+                        albumArtist: showArtistLine ? null : 'Artist',
                         rows: [
                           for (var index = 0; index < 2; index++)
                             TrackTableRow(
@@ -166,13 +167,14 @@ void main() {
 
             await mount(
               tester,
-              spotiflac: spotiflac,
+              mornye: mornye,
               width: width,
               textScale: textScale,
               child: album
-                  ? const AlbumTrackListSkeleton(
+                  ? AlbumTrackListSkeleton(
                       itemCount: 2,
                       showCoverHeader: true,
+                      showArtistLine: showArtistLine,
                       showQuality: true,
                     )
                   : const TrackListSkeleton(
@@ -196,74 +198,119 @@ void main() {
             }
             // Cover placeholders belong to the real desktop header, so a
             // phone-sized duplicate must not push the rows down while loading.
-            expect(placeholder.top, lessThan(60));
+            // A Material group box adds its 4dp inset above the first row.
+            expect(placeholder.top, lessThan(64));
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());
           },
         );
       }
 
+      testWidgets('artist loading fits scaled text at $width, Mornye=$mornye', (
+        tester,
+      ) async {
+        await mount(
+          tester,
+          mornye: mornye,
+          width: width,
+          textScale: 2,
+          child: const ArtistScreenSkeleton(showCoverHeader: false),
+        );
+        final context = tester.element(find.byType(ArtistScreenSkeleton));
+        final side = artistAlbumTileSize(context);
+        final covers = find.byWidgetPredicate(
+          (widget) =>
+              widget is SkeletonBox &&
+              widget.width == side &&
+              widget.height == side,
+        );
+        expect(covers, findsWidgets);
+        expect(tester.getSize(covers.first), Size.square(side));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    for (final title in ['Album', '']) {
       testWidgets(
-        'artist loading fits scaled text at $width, SpotiFLAC=$spotiflac',
+        'collection loading keeps one desktop header, Mornye=$mornye, title="$title"',
         (tester) async {
+          final pending = _PendingMetadata();
+          RustFfiBackend.debugShared = RustFfiBackend(
+            openTransport: () => pending,
+            loadConfig: () async => const DesktopBackendConfig(
+              appSupportDir: '/support',
+              documentsDir: '/documents',
+              tempDir: '/tmp',
+            ),
+          );
+          await PlatformBridge.clearTrackCache();
           await mount(
             tester,
-            spotiflac: spotiflac,
-            width: width,
-            textScale: 2,
-            child: const ArtistScreenSkeleton(showCoverHeader: false),
+            mornye: mornye,
+            width: 900,
+            child: ExtensionAlbumScreen(
+              extensionId: 'example-metadata',
+              albumId: 'loading-$mornye-$title',
+              albumName: title,
+            ),
           );
-          final context = tester.element(find.byType(ArtistScreenSkeleton));
-          final side = artistAlbumTileSize(context);
-          final covers = find.byWidgetPredicate(
-            (widget) =>
-                widget is SkeletonBox &&
-                widget.width == side &&
-                widget.height == side,
+          expect(pending.metadataId, isNotNull);
+          expect(
+            find.text('Album'),
+            title.isEmpty ? findsNothing : findsWidgets,
           );
-          expect(covers, findsWidgets);
-          expect(tester.getSize(covers.first), Size.square(side));
+          expect(
+            find.byKey(const ValueKey('collection-title-skeleton')),
+            title.isEmpty ? findsOneWidget : findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('track-table-skeleton-row-0')),
+            findsOneWidget,
+          );
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
+          pending.complete();
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
         },
       );
     }
 
-    testWidgets(
-      'collection loading keeps one desktop header, SpotiFLAC=$spotiflac',
-      (tester) async {
-        final pending = _PendingMetadata();
-        RustFfiBackend.debugShared = RustFfiBackend(
-          openTransport: () => pending,
-          loadConfig: () async => const DesktopBackendConfig(
-            appSupportDir: '/support',
-            documentsDir: '/documents',
-            tempDir: '/tmp',
-          ),
-        );
-        await PlatformBridge.clearTrackCache();
-        await mount(
-          tester,
-          spotiflac: spotiflac,
-          width: 900,
-          child: ExtensionAlbumScreen(
-            extensionId: 'example-metadata',
-            albumId: 'loading-$spotiflac',
-            albumName: 'Album',
-          ),
-        );
-        expect(pending.metadataId, isNotNull);
-        expect(find.text('Album'), findsWidgets);
-        expect(
-          find.byKey(const ValueKey('track-table-skeleton-row-0')),
-          findsOneWidget,
-        );
-        expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-        pending.complete();
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 1));
-      },
-    );
+    testWidgets('a collection that fails says so, Mornye=$mornye', (
+      tester,
+    ) async {
+      final pending = _PendingMetadata();
+      RustFfiBackend.debugShared = RustFfiBackend(
+        openTransport: () => pending,
+        loadConfig: () async => const DesktopBackendConfig(
+          appSupportDir: '/support',
+          documentsDir: '/documents',
+          tempDir: '/tmp',
+        ),
+      );
+      await PlatformBridge.clearTrackCache();
+      await mount(
+        tester,
+        mornye: mornye,
+        width: 900,
+        child: ExtensionAlbumScreen(
+          extensionId: 'example-metadata',
+          albumId: 'failed-$mornye',
+          albumName: 'Album',
+        ),
+      );
+      // An album with no songs is the page's failure.
+      pending.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('No tracks found'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      // A Mornye computer says it in a gray line, not a red card.
+      expect(find.byType(ErrorCard), mornye ? findsNothing : findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+    });
   }
 }

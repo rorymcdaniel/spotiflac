@@ -15,7 +15,9 @@ const MAX_METADATA_BYTES: u64 = 8 << 20;
 const MAX_COVER_BYTES: u64 = 20 << 20;
 const MAX_ALL_COVERS_BYTES: u64 = 256 << 20;
 const MAX_PHOTO_BYTES: u64 = 2 << 20;
+const MAX_LEARNING_BYTES: u64 = 256 << 20;
 const PHOTO_ENTRY: &str = "profile/avatar.png";
+const LEARNING_ENTRY: &str = "learning.ndjson";
 const BUFFER_SIZE: usize = 64 << 10;
 
 fn regular_file(path: &str) -> Result<File, String> {
@@ -220,7 +222,7 @@ pub(super) fn read(request: &Value, check: Check<'_>) -> Result<Value, String> {
     let root: Value =
         serde_json::from_slice(&metadata).map_err(|e| err("backup metadata JSON", e))?;
     let version = root["format_version"].as_u64();
-    if (root["magic"] != "spotiflac-backup")
+    if (root["magic"] != "mornye-backup" && root["magic"] != "spotiflac-backup")
         || !matches!(version, Some(2 | 3))
         || !root["data"].is_object()
     {
@@ -232,7 +234,7 @@ pub(super) fn read(request: &Value, check: Check<'_>) -> Result<Value, String> {
     }
     let temporary = output_path(request, "temporary_directory")?;
     let staging = tempfile::Builder::new()
-        .prefix("spotiflac_restore_")
+        .prefix("mornye_restore_")
         .tempdir_in(temporary)
         .map_err(|e| err("create backup staging", e))?;
     let metadata_path = staging.path().join("metadata.json");
@@ -244,6 +246,20 @@ pub(super) fn read(request: &Value, check: Check<'_>) -> Result<Value, String> {
             "history.ndjson",
             &path,
             MAX_HISTORY_BYTES,
+            check,
+        )?;
+        Some(path)
+    } else {
+        None
+    };
+    // Listening statistics and what recommendations learned, when included.
+    let learning_path = if archive.index_for_name(LEARNING_ENTRY).is_some() {
+        let path = staging.path().join(LEARNING_ENTRY);
+        extract(
+            &mut archive,
+            LEARNING_ENTRY,
+            &path,
+            MAX_LEARNING_BYTES,
             check,
         )?;
         Some(path)
@@ -298,6 +314,7 @@ pub(super) fn read(request: &Value, check: Check<'_>) -> Result<Value, String> {
         "committed": true,
         "metadata_path": metadata_path,
         "history_path": history_path,
+        "learning_path": learning_path,
         "playlist_covers": covers,
         "profile_photo_path": profile_photo_path,
         "temporary_directory_path": staging.keep(),

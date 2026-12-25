@@ -1,16 +1,16 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/screens/artist_screen.dart';
-import 'package:spotiflac/screens/home_tab.dart';
-import 'package:spotiflac/screens/playlist_screen.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/widgets/track_collection_quick_actions.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/screens/artist_screen.dart';
+import 'package:mornye/screens/home_tab.dart';
+import 'package:mornye/screens/playlist_screen.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/widgets/track_collection_quick_actions.dart';
 
 void main() {
   final screens = <String, Widget>{
@@ -74,7 +74,7 @@ void main() {
         'audio_quality': '24-bit/96000Hz',
         'audio_modes': 'STEREO',
       };
-      const channel = MethodChannel('com.spotiflac.app/backend');
+      const channel = MethodChannel('com.zarz.mornye/backend');
       var requested = false;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {

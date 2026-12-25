@@ -1,4 +1,4 @@
-import 'package:spotiflac/models/metadata_separators.dart';
+import 'package:mornye/models/metadata_separators.dart';
 
 class DownloadRequestPayload {
   static const int nativeWorkerContractVersion = 1;
@@ -20,6 +20,7 @@ class DownloadRequestPayload {
   final String filenameFormat;
   final String quality;
   final bool embedMetadata;
+  final List<String> excludedDownloadTags;
   final String artistTagMode;
   final MetadataSeparators metadataSeparators;
   final bool embedLyrics;
@@ -28,6 +29,10 @@ class DownloadRequestPayload {
   final bool autoConvertDownloads;
   final String autoConvertFormat;
   final String autoConvertBitrate;
+  final int autoConvertMaxBitDepth;
+  final int autoConvertMaxSampleRate;
+  final bool autoConvertSmartDither;
+  final bool autoConvertSmartDitherHighPass;
   final int trackNumber;
   final int playlistPosition;
   final int discNumber;
@@ -51,6 +56,7 @@ class DownloadRequestPayload {
   final String lyricsMode;
   final bool useExtensions;
   final bool useFallback;
+  final List<String> durationRetryExclude;
   final String storageMode;
   final String safTreeUri;
   final String safRelativeDir;
@@ -84,6 +90,7 @@ class DownloadRequestPayload {
     required this.filenameFormat,
     this.quality = 'LOSSLESS',
     this.embedMetadata = true,
+    this.excludedDownloadTags = const [],
     this.artistTagMode = 'joined',
     this.metadataSeparators = const MetadataSeparators(),
     this.embedLyrics = true,
@@ -92,6 +99,10 @@ class DownloadRequestPayload {
     this.autoConvertDownloads = false,
     this.autoConvertFormat = 'mp3',
     this.autoConvertBitrate = '320k',
+    this.autoConvertMaxBitDepth = 16,
+    this.autoConvertMaxSampleRate = 48000,
+    this.autoConvertSmartDither = true,
+    this.autoConvertSmartDitherHighPass = false,
     this.trackNumber = 0,
     this.playlistPosition = 0,
     this.discNumber = 0,
@@ -115,6 +126,7 @@ class DownloadRequestPayload {
     this.lyricsMode = 'embed',
     this.useExtensions = false,
     this.useFallback = false,
+    this.durationRetryExclude = const [],
     this.storageMode = 'app',
     this.safTreeUri = '',
     this.safRelativeDir = '',
@@ -151,6 +163,8 @@ class DownloadRequestPayload {
       'filename_format': filenameFormat,
       'quality': quality,
       'embed_metadata': embedMetadata,
+      if (excludedDownloadTags.isNotEmpty)
+        'excluded_download_tags': excludedDownloadTags,
       'artist_tag_mode': artistTagMode,
       if (!metadataSeparators.isDefault)
         'metadata_separators': metadataSeparators.toJson(),
@@ -160,6 +174,10 @@ class DownloadRequestPayload {
       'auto_convert_downloads': autoConvertDownloads,
       'auto_convert_format': autoConvertFormat,
       'auto_convert_bitrate': autoConvertBitrate,
+      'auto_convert_max_bit_depth': autoConvertMaxBitDepth,
+      'auto_convert_max_sample_rate': autoConvertMaxSampleRate,
+      'auto_convert_smart_dither': autoConvertSmartDither,
+      'auto_convert_smart_dither_high_pass': autoConvertSmartDitherHighPass,
       'track_number': trackNumber,
       'playlist_position': playlistPosition,
       'disc_number': discNumber,
@@ -183,6 +201,8 @@ class DownloadRequestPayload {
       'lyrics_mode': lyricsMode,
       'use_extensions': useExtensions,
       'use_fallback': useFallback,
+      if (durationRetryExclude.isNotEmpty)
+        'duration_retry_exclude': durationRetryExclude,
       'storage_mode': storageMode,
       'saf_tree_uri': safTreeUri,
       'saf_relative_dir': safRelativeDir,
@@ -203,6 +223,7 @@ class DownloadRequestPayload {
   DownloadRequestPayload withStrategy({
     bool? useExtensions,
     bool? useFallback,
+    List<String>? durationRetryExclude,
   }) {
     return DownloadRequestPayload(
       contractVersion: contractVersion,
@@ -222,6 +243,7 @@ class DownloadRequestPayload {
       filenameFormat: filenameFormat,
       quality: quality,
       embedMetadata: embedMetadata,
+      excludedDownloadTags: excludedDownloadTags,
       artistTagMode: artistTagMode,
       metadataSeparators: metadataSeparators,
       embedLyrics: embedLyrics,
@@ -230,6 +252,10 @@ class DownloadRequestPayload {
       autoConvertDownloads: autoConvertDownloads,
       autoConvertFormat: autoConvertFormat,
       autoConvertBitrate: autoConvertBitrate,
+      autoConvertMaxBitDepth: autoConvertMaxBitDepth,
+      autoConvertMaxSampleRate: autoConvertMaxSampleRate,
+      autoConvertSmartDither: autoConvertSmartDither,
+      autoConvertSmartDitherHighPass: autoConvertSmartDitherHighPass,
       trackNumber: trackNumber,
       playlistPosition: playlistPosition,
       discNumber: discNumber,
@@ -253,6 +279,7 @@ class DownloadRequestPayload {
       lyricsMode: lyricsMode,
       useExtensions: useExtensions ?? this.useExtensions,
       useFallback: useFallback ?? this.useFallback,
+      durationRetryExclude: durationRetryExclude ?? this.durationRetryExclude,
       storageMode: storageMode,
       safTreeUri: safTreeUri,
       safRelativeDir: safRelativeDir,

@@ -2,9 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
 
 class _Queue extends DownloadQueueNotifier {
   _Queue(this._initial);
@@ -211,7 +211,6 @@ void main() {
         progress: 1,
         filePath: '/selected/64',
       );
-      queue.updateProgress('item-64', 0.5);
       expect(container.read(downloadQueueProvider), same(after));
       expect(publications, 1);
     } finally {

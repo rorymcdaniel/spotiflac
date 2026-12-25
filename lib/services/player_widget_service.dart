@@ -4,10 +4,20 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:spotiflac/services/cover_cache_manager.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/cover_cache_manager.dart';
+import 'package:mornye/services/lock_screen_lyrics.dart';
+import 'package:mornye/services/media_kind.dart';
+import 'package:mornye/services/playback_metadata.dart';
+import 'package:mornye/services/playback_notification.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/audio_quality_badge_policy.dart';
+import 'package:mornye/utils/cover_art_utils.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 class PlayerWidgetArtwork {
   const PlayerWidgetArtwork(this.png, this.background);
@@ -16,23 +26,58 @@ class PlayerWidgetArtwork {
   final int background;
 }
 
+/// The widget's quality badge: "FLAC 24-bit/96kHz" for a lossless file,
+/// "MP3 320kbps" for a lossy one, or the format alone when that is all the
+/// queue knows.
+String playerWidgetQuality(MediaItem item) {
+  final metadata = playbackAudioMetadataFromMediaItem(item);
+  final format = metadata['format']?.toString();
+  final bitrate = readPositiveInt(metadata['bitrate']);
+  final bitDepth = readPositiveInt(metadata['bit_depth']);
+  final sampleRate = readPositiveInt(metadata['sample_rate']);
+  final detail = isLossyAudioFormat(format)
+      ? (bitrate == null ? null : '${bitrate}kbps')
+      : (bitDepth == null || sampleRate == null
+            ? null
+            : '$bitDepth-bit/${formatSampleRateKHz(sampleRate)}');
+  return [?libraryTrackFileFormat(format, ''), ?detail].join(' ');
+}
+
 /// Shares only presentation data with the launcher. Playback stays owned by
 /// the existing audio handler, including when a widget sends a command.
 class PlayerWidgetService {
   PlayerWidgetService({
     MethodChannel channel = const MethodChannel(
-      'com.spotiflac.app/player_widget',
+      'com.zarz.mornye/player_widget',
     ),
     Future<PlayerWidgetArtwork?> Function(Uri?)? loadArtwork,
+    ValueListenable<PlacedLyricLine?>? lyricLine,
+    void Function(bool present)? onWidgetPresent,
   }) : _channel = channel,
-       _loadArtwork = loadArtwork ?? _readArtwork;
+       _loadArtwork = loadArtwork ?? readArtwork,
+       _lyricLine = lyricLine ?? widgetLyricLine,
+       _onWidgetPresent = onWidgetPresent ?? setLyricWidgetPresent;
 
   static final instance = PlayerWidgetService();
   static final _log = AppLogger('PlayerWidget');
   final MethodChannel _channel;
   final Future<PlayerWidgetArtwork?> Function(Uri?) _loadArtwork;
+
+  /// The line being sung, while the listener wants it in the widget.
+  final ValueListenable<PlacedLyricLine?> _lyricLine;
+
+  /// Hears whether a widget is there to show that line.
+  final void Function(bool present) _onWidgetPresent;
+  bool _readsLyricLine = false;
   final _subscriptions = <StreamSubscription<dynamic>>[];
   AudioHandler? _handler;
+  bool Function(MediaItem item)? _isLoved;
+
+  /// Where the song stood when the widget last heard: [position] ms at the
+  /// wall clock time [at], moving at [speed] (0 while it is not playing).
+  /// The widget carries it on alone, so ticks along that line are not sent.
+  ({int position, int at, double speed})? _timeline;
+  Object? _transport;
   Uri? _artUri;
   PlayerWidgetArtwork? _artwork;
   String? _lastPayload;
@@ -61,6 +106,9 @@ class PlayerWidgetService {
         'toggle',
         'next',
         'previous',
+        'shuffle',
+        'repeat',
+        'favorite',
         'open',
       }.contains(command)) {
         return false;
@@ -99,6 +147,7 @@ class PlayerWidgetService {
   Future<void> _setInstalledWidgetCount(int count) async {
     final wasAbsent = _installedWidgetCount == 0;
     _installedWidgetCount = count;
+    _onWidgetPresent(count != 0);
     if (count == 0) {
       _artworkGeneration++;
       _artwork = null;
@@ -111,13 +160,22 @@ class PlayerWidgetService {
     }
   }
 
-  void bind(AudioHandler handler) {
+  /// Follows [handler]. [isLoved] says whether a song is in Loved; the
+  /// handler's playback state changes whenever that answer does.
+  void bind(AudioHandler handler, {bool Function(MediaItem item)? isLoved}) {
+    _isLoved = isLoved ?? _isLoved;
     if (identical(_handler, handler)) return;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
     _handler = handler;
+    _timeline = null;
+    _transport = null;
+    if (!_readsLyricLine) {
+      _readsLyricLine = true;
+      _lyricLine.addListener(_lyricLineChanged);
+    }
     _subscriptions.add(
       handler.mediaItem.listen((item) {
         if (_artUri != item?.artUri) {
@@ -136,23 +194,47 @@ class PlayerWidgetService {
       }),
     );
     _subscriptions.add(
-      handler.playbackState
-          .map(
-            (state) => (
-              state.playing,
-              state.controls.any(
-                (control) => control.action == MediaAction.skipToPrevious,
-              ),
-              state.controls.any(
-                (control) => control.action == MediaAction.skipToNext,
-              ),
-            ),
-          )
-          .distinct(
-            (previous, next) => previous == next && _lastPayload != null,
-          )
-          .listen((_) => unawaited(publish())),
+      handler.playbackState.listen((state) {
+        final moved = _moveTimeline(state);
+        final item = handler.mediaItem.value;
+        final transport = (
+          state.playing,
+          state.controls.any(
+            (control) => control.action == MediaAction.skipToPrevious,
+          ),
+          state.controls.any(
+            (control) => control.action == MediaAction.skipToNext,
+          ),
+          state.shuffleMode,
+          state.repeatMode,
+          state.queueIndex,
+          item != null && (_isLoved?.call(item) ?? false),
+        );
+        if (!moved && transport == _transport && _lastPayload != null) return;
+        _transport = transport;
+        unawaited(publish());
+      }),
     );
+    // Only the next song's title and artist reach the widget.
+    _subscriptions.add(handler.queue.listen((_) => unawaited(publish())));
+  }
+
+  /// Takes [state]'s position when it leaves the line the widget follows:
+  /// a seek, a pause, a new tempo or a stall. True when it did.
+  bool _moveTimeline(PlaybackState state) {
+    final speed =
+        state.playing && state.processingState == AudioProcessingState.ready
+        ? state.speed
+        : 0.0;
+    final position = state.updatePosition.inMilliseconds;
+    final at = state.updateTime.millisecondsSinceEpoch;
+    final old = _timeline;
+    if (old != null && old.speed == speed) {
+      final expected = old.position + ((at - old.at) * speed).round();
+      if ((expected - position).abs() < 1500) return false;
+    }
+    _timeline = (position: position, at: at, speed: speed);
+    return true;
   }
 
   Future<void> _updateArtwork(Uri? uri, int generation) async {
@@ -168,15 +250,32 @@ class PlayerWidgetService {
     }
   }
 
+  void _lyricLineChanged() => unawaited(publish());
+
   Future<void> publish({bool force = false}) {
     final handler = _handler;
     if (handler == null) return Future.value();
     final item = handler.mediaItem.value;
     final state = handler.playbackState.value;
+    final lyric = item == null ? null : _lyricLine.value;
+    final queue = handler.queue.value;
+    final index = state.queueIndex;
+    final next = item != null && index != null && index + 1 < queue.length
+        ? queue[index + 1]
+        : null;
+    final timeline = item == null ? null : _timeline;
+    final song = item != null && mediaKindOf(item).isSong;
     final payload = <String, Object?>{
       'id': item?.id ?? '',
-      'title': item?.title ?? '',
-      'artist': item?.artist ?? '',
+      'title': lyric != null && !lyric.keepTitle
+          ? lyric.text
+          : item?.title ?? '',
+      'artist': lyric != null && lyric.keepTitle
+          ? lyric.text
+          : item?.artist ?? '',
+      // A lyric line changes every few seconds: the widget then sets only
+      // its text instead of drawing itself again.
+      'lyric': lyric != null,
       'album': item?.album ?? '',
       'playing': item != null && state.playing,
       'canPlay': item != null,
@@ -188,12 +287,27 @@ class PlayerWidgetService {
       ),
       'artworkKey': _artwork == null ? '' : _artUri.toString(),
       'background': _artwork?.background ?? 0xff292433,
+      'duration': item?.duration?.inMilliseconds ?? 0,
+      'position': timeline?.position ?? 0,
+      'positionAt': timeline?.at ?? 0,
+      'speed': timeline?.speed ?? 0.0,
+      'song': song,
+      // The song itself, for another device to go on with.
+      'songTitle': song ? item.title : '',
+      'songArtist': song ? item.artist ?? '' : '',
+      'loved': item != null && song && (_isLoved?.call(item) ?? false),
+      'shuffle': state.shuffleMode != AudioServiceShuffleMode.none,
+      'repeat': state.repeatMode.name,
+      'quality': item == null ? '' : playerWidgetQuality(item),
+      'nextTitle': next?.title ?? '',
+      'nextArtist': next?.artist ?? '',
     };
     final key = jsonEncode(payload);
     if (!force && key == _lastPayload) return _writes;
     _lastPayload = key;
-    // No position ticks cross the platform channel. Widgets refresh on a
-    // track/transport change, not twice a second alongside the player UI.
+    // No position ticks cross the platform channel: the widget moves its
+    // progress line from the last position, which changes on a seek, a
+    // pause or a new song, not twice a second alongside the player UI.
     final artwork = _artwork;
     _writes = _writes.then((_) async {
       try {
@@ -230,6 +344,24 @@ class PlayerWidgetService {
         await handler.skipToNext();
       case 'previous':
         await handler.skipToPrevious();
+      case 'shuffle':
+        final shuffled =
+            handler.playbackState.value.shuffleMode !=
+            AudioServiceShuffleMode.none;
+        await handler.setShuffleMode(
+          shuffled ? AudioServiceShuffleMode.none : AudioServiceShuffleMode.all,
+        );
+      case 'repeat':
+        // The player's own order: off, all, then one.
+        await handler.setRepeatMode(
+          switch (handler.playbackState.value.repeatMode) {
+            AudioServiceRepeatMode.none => AudioServiceRepeatMode.all,
+            AudioServiceRepeatMode.all => AudioServiceRepeatMode.one,
+            _ => AudioServiceRepeatMode.none,
+          },
+        );
+      case 'favorite':
+        await handler.customAction(PlaybackNotification.favoriteAction);
     }
   }
 
@@ -239,7 +371,14 @@ class PlayerWidgetService {
       await subscription.cancel();
     }
     _subscriptions.clear();
+    if (_readsLyricLine) {
+      _readsLyricLine = false;
+      _lyricLine.removeListener(_lyricLineChanged);
+    }
     _handler = null;
+    _isLoved = null;
+    _timeline = null;
+    _transport = null;
     await _writes;
     _consumerQuery = null;
     _installedWidgetCount = null;
@@ -249,11 +388,16 @@ class PlayerWidgetService {
     _channel.setMethodCallHandler(null);
   }
 
-  static Future<PlayerWidgetArtwork?> _readArtwork(Uri? uri) async {
+  /// The cover at [uri], small enough for a widget or a Live Activity.
+  static Future<PlayerWidgetArtwork?> readArtwork(Uri? uri) async {
     if (uri == null) return null;
     final File file;
     if (uri.scheme == 'http' || uri.scheme == 'https') {
-      file = await CoverCacheManager.instance.getSingleFile(uri.toString());
+      final url = uri.toString();
+      file = await CoverCacheManager.instance.getSingleFile(
+        url,
+        key: coverCacheKey(url, width: coverSides.last),
+      );
     } else if (uri.scheme == 'file' || !uri.hasScheme) {
       file = File(uri.scheme == 'file' ? uri.toFilePath() : uri.toString());
     } else {

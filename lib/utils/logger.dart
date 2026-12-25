@@ -1,12 +1,22 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
-
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/services/native_log_source.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/services/native_log_source.dart';
+import 'package:mornye/utils/user_facing_error.dart';
+
+/// The renderer line of a log export. Only Impeller supports shader image
+/// filters, so their support tells Impeller from Skia.
+String rendererDiagnosticLine({bool? shaderFilters}) {
+  final impeller = shaderFilters ?? ui.ImageFilter.isShaderFilterSupported;
+  return impeller
+      ? 'Renderer: Impeller (shader filters supported)'
+      : 'Renderer: Skia (no shader filters)';
+}
 
 const int _maxLogMessageLength = 500;
 const int _maxBufferedLogMessageLength = 4000;
@@ -78,6 +88,20 @@ String _redactSensitiveText(String value) {
 /// Crash reports use the same secret filtering as the ordinary log export.
 String redactDiagnosticText(String value) => _redactSensitiveText(value);
 
+/// The first [count] frames of [stack] on one line, to end an error's log
+/// line with where it happened. Empty when there is no stack.
+String firstStackFrames(StackTrace? stack, {int count = 4}) {
+  if (stack == null) return '';
+  final frames = stack
+      .toString()
+      .split('\n')
+      .map((line) => line.replaceFirst(RegExp(r'^#\d+\s+'), '').trim())
+      .where((line) => line.isNotEmpty)
+      .take(count)
+      .join(' < ');
+  return frames.isEmpty ? '' : ' at ${redactDiagnosticText(frames)}';
+}
+
 class LogEntry {
   final DateTime timestamp;
   final String level;
@@ -103,15 +127,25 @@ class LogEntry {
     return '$h:$m:$s.$ms';
   }
 
-  String get previewMessage => _truncateLogText(message);
+  /// The log page's text: the errors in plain words, without their codes.
+  late final String previewMessage = _truncateLogText(plainErrorText(message));
 
-  String? get previewError => error == null ? null : _truncateLogText(error!);
+  late final String? previewError = error == null
+      ? null
+      : _truncateLogText(plainErrorText(error!));
+
+  /// The copied, shared and saved text. It keeps the codes, which a bug
+  /// report needs.
+  String get reportText {
+    final text = plainErrorText(message, withDetails: true);
+    if (error == null) return text;
+    return '$text | ${plainErrorText(error!, withDetails: true)}';
+  }
 
   @override
   String toString() {
-    final errorPart = error != null ? ' | $error' : '';
     final nativePart = isFromNative ? ' [Native]' : '';
-    return '[$formattedTime] [$level]$nativePart [$tag] $message$errorPart';
+    return '[$formattedTime] [$level]$nativePart [$tag] $reportText';
   }
 }
 
@@ -298,20 +332,8 @@ class LogBuffer extends ChangeNotifier {
     notifyListeners();
   }
 
-  String export() {
-    final buffer = StringBuffer();
-    buffer.writeln('${AppInfo.appName} Log Export');
-    buffer.writeln('Generated: ${DateTime.now().toIso8601String()}');
-    buffer.writeln('Entries: ${_entries.length}');
-    buffer.writeln('=' * 60);
-    buffer.writeln();
-    for (final entry in _entries) {
-      buffer.writeln(entry.toString());
-    }
-    return buffer.toString();
-  }
-
-  Future<String> exportWithDeviceInfo() async {
+  /// [glassLevel] names the Mornye glass level the app renders.
+  Future<String> exportWithDeviceInfo({String? glassLevel}) async {
     final buffer = StringBuffer();
 
     buffer.writeln('=' * 60);
@@ -384,6 +406,12 @@ class LogBuffer extends ChangeNotifier {
     }
     buffer.writeln();
 
+    // Smoothness reports depend on the renderer and the glass level.
+    buffer.writeln('--- Rendering ---');
+    buffer.writeln(rendererDiagnosticLine());
+    if (glassLevel != null) buffer.writeln('Glass Level: $glassLevel');
+    buffer.writeln();
+
     buffer.writeln('--- Log Summary ---');
     buffer.writeln('Total Entries: ${_entries.length}');
 
@@ -395,19 +423,14 @@ class LogBuffer extends ChangeNotifier {
 
     for (final entry in _entries) {
       switch (entry.level) {
-        case 'ERROR':
-        case 'FATAL':
+        case 'ERROR' || 'FATAL':
           errorCount++;
-          break;
         case 'WARN':
           warnCount++;
-          break;
         case 'INFO':
           infoCount++;
-          break;
         case 'DEBUG':
           debugCount++;
-          break;
       }
       if (entry.isFromNative) nativeCount++;
     }
@@ -431,21 +454,22 @@ class LogBuffer extends ChangeNotifier {
     return buffer.toString();
   }
 
-  List<LogEntry> filter({String? level, String? tag, String? search}) {
-    final tagLower = tag?.toLowerCase();
+  List<LogEntry> filter({String? level, String? search}) {
     final searchLower = search?.toLowerCase();
 
     return _entries.where((entry) {
       if (level != null && level != 'ALL' && entry.level != level) {
         return false;
       }
-      if (tagLower != null && !entry.tag.toLowerCase().contains(tagLower)) {
-        return false;
-      }
       if (searchLower != null && searchLower.isNotEmpty) {
-        return entry.message.toLowerCase().contains(searchLower) ||
-            entry.tag.toLowerCase().contains(searchLower) ||
-            (entry.error?.toLowerCase().contains(searchLower) ?? false);
+        // The page shows the preview; a code is only in the stored text.
+        return [
+          entry.message,
+          entry.previewMessage,
+          entry.tag,
+          ?entry.error,
+          ?entry.previewError,
+        ].any((text) => text.toLowerCase().contains(searchLower));
       }
       return true;
     }).toList();
@@ -482,22 +506,14 @@ class BufferedOutput extends LogOutput {
     );
   }
 
-  String _levelToString(Level level) {
-    switch (level) {
-      case Level.debug:
-        return 'DEBUG';
-      case Level.info:
-        return 'INFO';
-      case Level.warning:
-        return 'WARN';
-      case Level.error:
-        return 'ERROR';
-      case Level.fatal:
-        return 'FATAL';
-      default:
-        return 'LOG';
-    }
-  }
+  String _levelToString(Level level) => switch (level) {
+    Level.debug => 'DEBUG',
+    Level.info => 'INFO',
+    Level.warning => 'WARN',
+    Level.error => 'ERROR',
+    Level.fatal => 'FATAL',
+    _ => 'LOG',
+  };
 }
 
 class AppLogger {

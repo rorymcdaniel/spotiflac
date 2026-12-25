@@ -3,33 +3,34 @@
 
 import PackageDescription
 
-// FFmpeg 8.1.2 audio prebuilt binaries.
+// FFmpeg 9.1 audio prebuilt binaries.
 // Each zip contains one combined XCFramework with ios-arm64 (arm64e dropped, #164),
-// ios-arm64_x86_64-simulator and macos-arm64_x86_64 slices.
-// URLs and checksums are regenerated on every native FFmpeg release
-// (see scripts/build_spm_artifacts.sh).
-let ffmpegTag = "8.1.2-audio"
+// ios-arm64_x86_64-simulator and macos-arm64_x86_64 slices, each with its dSYM.
+// URLs and checksums are regenerated on every native FFmpeg release.
+let ffmpegTag = "9.1-audio"
 let ffmpegBase = "https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/\(ffmpegTag)"
 let ffmpegLibs: [(name: String, checksum: String)] = [
-    ("ffmpegkit", "122f9165b9c4dafdf64d4167d754b803c90ada4b17a285d4e17493b9c5618780"),
-    ("libavcodec", "17af32fb8b4a476262c4d2174adbe75abce11e6a4a09cfc288de7e9ccde15d3c"),
-    ("libavdevice", "c1ef46493cc78b348e00ba334e6b57a66f0e5d09e5743611ce1baf4ae06a76bb"),
-    ("libavfilter", "91ac817bc2e411cc53199ca75e829aa674ccf1d61a38d6b9a44edac408b73f9d"),
-    ("libavformat", "3f538c4351584d511efa295e2ce697af1cdf9fafd44cf9bdba0fd818fdea09d4"),
-    ("libavutil", "e5dfcdbd0b718aa8ae392a07762bca6fe381de9c4c5cdf95c3d7bf6eff10e628"),
-    ("libswresample", "08518579265217dc93e7c369fe7542cc6f5b1ca9a709f1b86aa8f3ed1cfee288"),
-    ("libswscale", "8c5ca6c09efd2829aa3d6ad0d654ecdc2922f52ff4c51ef658f712d70022611d"),
+    ("ffmpegkit", "7f4c9e8775e3c968e9da768069aedb95a769219e263f912f7fa20511d5b77b80"),
+    ("libavcodec", "3db7ab44faf7c2134ce4421c3610daa534afb901a7815d2e4b0ded1209e9f89f"),
+    ("libavdevice", "8f8a101a2052726b309fe8d21e06843db91736f1f56ef298d592d5f070353920"),
+    ("libavfilter", "4f5cb38ad1f960c0e19bf4a7115852912b3ac791d6878d01c604578e0458100a"),
+    ("libavformat", "c9b4e7b1582686f57e5c69d5b818fc3182335bbd83efc671a1b6b0cd55b50cce"),
+    ("libavutil", "9e30ad1d96076478f4e0f9e8f2852e3359f653151b0dbe7ff042f63575fb4962"),
+    ("libswresample", "52cfaba321b94f381f57edb876b7ec525574ef60566f3b0508829ce0d3225e1c"),
+    ("libswscale", "d7197e29012e01e7f9d679d501da057703919707c768ea6c465beda32a20d667"),
 ]
 
 let package = Package(
     name: "ffmpeg_kit_flutter_new_audio",
     platforms: [
-        .macOS("10.15")
+        .macOS("11.0")
     ],
     products: [
         .library(name: "ffmpeg-kit-flutter-new-audio", targets: ["ffmpeg_kit_flutter_new_audio"])
     ],
-    dependencies: [],
+    dependencies: [
+        .package(name: "FlutterFramework", path: "../FlutterFramework")
+    ],
     targets: ffmpegLibs.map { lib in
         .binaryTarget(
             name: lib.name,
@@ -39,7 +40,9 @@ let package = Package(
     } + [
         .target(
             name: "ffmpeg_kit_flutter_new_audio",
-            dependencies: ffmpegLibs.map { .target(name: $0.name) },
+            dependencies: ffmpegLibs.map { .target(name: $0.name) } + [
+                .product(name: "FlutterFramework", package: "FlutterFramework")
+            ],
             cSettings: [
                 .headerSearchPath("include/ffmpeg_kit_flutter_new_audio")
             ]

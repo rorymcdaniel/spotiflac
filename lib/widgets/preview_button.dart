@@ -1,22 +1,59 @@
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/preview_player_provider.dart';
-import 'package:spotiflac/widgets/app_icon_button.dart';
-import 'package:spotiflac/widgets/app_loading_indicator.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/preview_player_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
 
 class PreviewButton extends ConsumerWidget {
   final Track track;
   final double size;
 
-  const PreviewButton({super.key, required this.track, this.size = 24});
+  /// A 32dp pointer target for desktop table rows.
+  final bool dense;
+
+  /// On a cover, where a bare outline gets lost in the artwork: Material
+  /// shows its filled icon button, in every state.
+  final bool overArtwork;
+
+  /// Called when a press starts this song's preview, not when it stops it.
+  final VoidCallback? onPreview;
+
+  const PreviewButton({
+    super.key,
+    required this.track,
+    this.size = 24,
+    this.dense = false,
+    this.overArtwork = false,
+    this.onPreview,
+  });
+
+  BoxConstraints get _constraints => dense
+      ? const BoxConstraints(minWidth: 32, minHeight: 32)
+      : const BoxConstraints(minWidth: 48, minHeight: 48);
+
+  ButtonStyle? get _style => dense
+      ? IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
+      : null;
 
   Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
+    if (!ref.read(previewPlayerProvider).isActiveUrl(track.previewUrl)) {
+      onPreview?.call();
+    }
     try {
-      await ref.read(previewPlayerProvider.notifier).toggle(track.previewUrl);
+      await ref
+          .read(previewPlayerProvider.notifier)
+          .toggle(
+            track.previewUrl,
+            refresh: () => ref.read(previewLinkRefreshProvider)(track),
+          );
     } catch (_) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(
@@ -38,6 +75,7 @@ class PreviewButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
+    final filled = overArtwork && !context.isMornye;
 
     // When the built-in player is currently on this track, mirror and control
     // it (consistent with the mini player) rather than the preview snippet.
@@ -48,15 +86,36 @@ class PreviewButton extends ConsumerWidget {
     );
     if (isCurrentMainTrack) {
       final isPlaying = ref.watch(playbackPlayingProvider);
+      if (filled) {
+        return AppIconButton.filled(
+          // Its own key: a song taking over from its preview is no swap.
+          icon: GlyphSwap(
+            key: const ValueKey('main-track'),
+            value: isPlaying,
+            child: Icon(isPlaying ? Icons.pause : Icons.play_arrow),
+          ),
+          tooltip: isPlaying
+              ? context.l10n.previewStop
+              : context.l10n.previewPlay,
+          onPressed: () => ref
+              .read(musicPlayerControllerProvider)
+              .togglePlayPause(isPlaying),
+        );
+      }
       return AppIconButton(
         iconSize: size,
         padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-        icon: Icon(
-          isPlaying
-              ? Icons.pause_circle_filled_rounded
-              : Icons.play_circle_fill_rounded,
-          color: colorScheme.primary,
+        constraints: _constraints,
+        style: _style,
+        icon: GlyphSwap(
+          key: const ValueKey('main-track'),
+          value: isPlaying,
+          child: Icon(
+            isPlaying
+                ? Icons.pause_circle_filled_rounded
+                : Icons.play_circle_fill_rounded,
+            color: colorScheme.primary,
+          ),
         ),
         tooltip: isPlaying
             ? context.l10n.previewStop
@@ -66,7 +125,18 @@ class PreviewButton extends ConsumerWidget {
       );
     }
 
-    if (!track.hasPreview) return const SizedBox.shrink();
+    // A preview would need the output that exclusive mode holds.
+    final exclusive =
+        isDesktopPlatform &&
+        ref.watch(settingsProvider.select((s) => s.exclusiveOutput));
+    if (!track.hasPreview || exclusive) return const SizedBox.shrink();
+    // A link that did not play is not offered a second time.
+    final unavailable = ref.watch(
+      previewUnavailableLinksProvider.select(
+        (links) => links.contains(track.previewUrl?.trim()),
+      ),
+    );
+    if (unavailable) return const SizedBox.shrink();
 
     final status = ref.watch(
       previewPlayerProvider.select(
@@ -75,6 +145,31 @@ class PreviewButton extends ConsumerWidget {
             : PreviewStatus.idle,
       ),
     );
+
+    if (filled) {
+      return AppIconButton.filled(
+        icon: GlyphSwap(
+          value: status,
+          child: switch (status) {
+            PreviewStatus.loading => AppLoadingIndicator(
+              size: 20,
+              strokeWidth: 2,
+              color: colorScheme.onPrimary,
+            ),
+            PreviewStatus.playing => const Icon(Icons.pause),
+            PreviewStatus.paused ||
+            PreviewStatus.idle => const Icon(Icons.play_arrow),
+          },
+        ),
+        tooltip: switch (status) {
+          PreviewStatus.loading ||
+          PreviewStatus.playing => context.l10n.previewStop,
+          PreviewStatus.paused ||
+          PreviewStatus.idle => context.l10n.previewPlay,
+        },
+        onPressed: () => _onPressed(context, ref),
+      );
+    }
 
     final Widget icon;
     final String tooltip;
@@ -110,8 +205,10 @@ class PreviewButton extends ConsumerWidget {
     return AppIconButton(
       iconSize: size,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-      icon: icon,
+      constraints: _constraints,
+      style: _style,
+      // Play, the spinner and pause trade places on a spring.
+      icon: GlyphSwap(value: status, child: icon),
       tooltip: tooltip,
       onPressed: () => _onPressed(context, ref),
     );

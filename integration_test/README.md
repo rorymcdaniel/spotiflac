@@ -16,7 +16,7 @@ Add `--dart-define=NAME=value` for the gated suites below. Android Gradle
 builds the Rust backend automatically; for iOS run
 `bash scripts/build_rust_backend.sh ios` and `(cd ios && pod install)` first.
 
-Avoid `flutter test integration_test` for the whole folder: the three
+Avoid `flutter test integration_test` for the whole folder: the
 aggregate files import other suites, so those suites run twice.
 
 ### Performance Driver
@@ -27,14 +27,14 @@ report on the host, run the suite through
 `integration_test/performance_driver.dart`:
 
 ```bash
-SPOTIFLAC_PERFORMANCE_REPORT=build/perf/spotiflac.json \
+MORNYE_PERFORMANCE_REPORT=build/perf/mornye.json \
   flutter drive --profile --keep-app-running -d emulator-5554 \
   --driver=integration_test/performance_driver.dart \
-  --target=integration_test/spotiflac_performance_test.dart
+  --target=integration_test/mornye_performance_test.dart
 ```
 
-- `SPOTIFLAC_PERFORMANCE_REPORT` (host environment variable) selects the
-  JSON output; the default is `/tmp/spotiflac-performance.json`.
+- `MORNYE_PERFORMANCE_REPORT` (host environment variable) selects the
+  JSON output; the default is `/tmp/mornye-performance.json`.
   Screenshots are written as PNG files beside it.
 - Use `--profile` on Android and `--debug` on iOS simulators.
 - Pass `--keep-app-running`; otherwise `flutter drive` uninstalls the app
@@ -45,9 +45,16 @@ SPOTIFLAC_PERFORMANCE_REPORT=build/perf/spotiflac.json \
   to each budget; they do not claim the display actually ran at all those rates.
 - Run `material_performance_test.dart` through the same driver for Material
   lyrics and artwork transitions with the same fixtures and gestures as the
-  SpotiFLAC suites, plus seek playback, dragging and paused idle in both styles.
+  Mornye suites, plus seek playback, dragging and paused idle in both styles.
 - Use `player_performance_test.dart` to compare lyrics, artwork and seek in
   both styles in a single build.
+- Use `pipeline_performance_test.dart` on an isolated macOS profile build
+  for Library, download, playback and both lyrics styles with synthetic files and
+  local HTTP fixtures. Its stage timelines include persistence and idle
+  work; each report states which setup and platform features are excluded.
+  Use a separate bundle identifier while another Mornye copy is running.
+  Keep the measured window visible and avoid accessibility inspection during
+  the run, which can change semantics work and invalidate the test teardown.
 
 ### Emulators and Fixtures
 
@@ -57,7 +64,7 @@ SPOTIFLAC_PERFORMANCE_REPORT=build/perf/spotiflac.json \
   `python3 scripts/smb3_fixture_server.py` (Samba 4, port 1445 by default) or
   `scripts/smb2_fixture_server.py` (impacket). See `NETWORK_STORAGE.md`.
 - `discord_sdk_test.dart` needs the staged Discord Social SDK
-  (`third_party/spotiflac_discord/README.md`).
+  (`third_party/mornye_discord/README.md`).
 - `download_queue_access_failure_test.dart` uses SAF storage on Android and
   app storage on iOS.
 
@@ -69,14 +76,16 @@ SPOTIFLAC_PERFORMANCE_REPORT=build/perf/spotiflac.json \
 | `SMB_TEST_URL` | `network_audio_analysis_test.dart` | Analyse a file on SMB; when empty, a local FFmpeg-made FLAC is used |
 | `TEST_SMB_ADDRESS` | `network_smb_file_actions_test.dart` | SMB address of `smb2_fixture_server.py --deletion`; skipped when empty |
 | `REPLAYGAIN_COMPLETION_BASELINE` | `album_replaygain_completion_test.dart` | Records a baseline run and skips the album-gain assertions |
-| `GLASS_PREVIEW` | `spotiflac_liquid_glass_test.dart` | Holds the Home screen for 25 s for manual viewing |
-| `SPOTIFLAC_GLASS_FOCUS` | `spotiflac_rendering_performance_test.dart` | Measures only clarity 0.6 and 1.0 |
-| `SPOTIFLAC_GLASS_FLAT_BACKDROP` | `spotiflac_glass_visual_test.dart` | Flat surfaces instead of the generated stripes and grid |
-| `DOWNLOAD_GLASS_LEVEL` | `spotiflac_download_picker_test.dart` | Forces `flat`, `frosted` or `liquid` |
-| `DOWNLOAD_BRIGHTNESS` | `spotiflac_download_picker_test.dart` | Runs only `light` or `dark` |
-| `DOWNLOAD_QUALITY_COUNT` | `spotiflac_download_picker_test.dart` | Number of fixture quality options (default 16) |
-| `DOWNLOAD_PRELOAD_GLASS`, `DOWNLOAD_WARMUP_GLASS` (default true), `DOWNLOAD_SHELL_GLASS` | `spotiflac_download_picker_test.dart` | Glass preload, warm-up and shell glass toggles |
-| `DOWNLOAD_TRACE_FIRST_OPEN`, `DOWNLOAD_FIRST_OPEN_ONLY` | `spotiflac_download_picker_test.dart` | Trace the first opening; stop after it |
+| `GLASS_PREVIEW` | `mornye_liquid_glass_test.dart` | Holds the Home screen for 25 s for manual viewing |
+| `MORNYE_GLASS_FOCUS` | `mornye_rendering_performance_test.dart` | Measures the default 75% and 100% clarity |
+| `MORNYE_GLASS_FLAT_BACKDROP` | `mornye_glass_visual_test.dart` | Flat surfaces instead of the generated stripes and grid |
+| `MORNYE_GLASS_FOLD_VISUAL_ONLY` | `mornye_glass_visual_test.dart` | Capture the adaptive blur default and full glass preference in both themes, including matching adaptive positions in motion and at rest |
+| `MORNYE_GLASS_ANDROID_TIER` | `mornye_glass_visual_test.dart` | Use `high`, `standard`, or `low` to check both materials across Android profiles |
+| `DOWNLOAD_GLASS_LEVEL` | `mornye_download_picker_test.dart` | Forces `flat`, `frosted` or `liquid` |
+| `DOWNLOAD_BRIGHTNESS` | `mornye_download_picker_test.dart` | Runs only `light` or `dark` |
+| `DOWNLOAD_QUALITY_COUNT` | `mornye_download_picker_test.dart` | Number of fixture quality options (default 16) |
+| `DOWNLOAD_PRELOAD_GLASS`, `DOWNLOAD_WARMUP_GLASS` (default true), `DOWNLOAD_SHELL_GLASS` | `mornye_download_picker_test.dart` | Glass preload, warm-up and shell glass toggles |
+| `DOWNLOAD_TRACE_FIRST_OPEN`, `DOWNLOAD_FIRST_OPEN_ONLY` | `mornye_download_picker_test.dart` | Trace the first opening; stop after it |
 
 ## Suite Index
 
@@ -85,9 +94,10 @@ Aggregates (each runs other suites as groups):
 | File | Runs |
 | --- | --- |
 | `collection_batch_write_test.dart` | `playlist_batch_write_test.dart`, `loved_batch_write_test.dart` |
-| `spotiflac_performance_test.dart` | The rendering, screens, artwork and lyrics SpotiFLAC performance suites; driver target |
+| `mornye_performance_test.dart` | The rendering, screens, artwork and lyrics Mornye performance suites; driver target |
 | `material_performance_test.dart` | Material lyrics/artwork and shared seek scenarios in both styles; driver target |
-| `player_performance_test.dart` | Shared lyrics, artwork and seek scenarios for Material and SpotiFLAC; driver target |
+| `player_performance_test.dart` | Shared lyrics, artwork and seek scenarios for Material and Mornye; driver target |
+| `pipeline_performance_test.dart` | Library, foreground download, native playback and both lyrics styles with isolated fixtures; macOS profile driver target |
 | `remaining_optimization_test.dart` | Collection restore, history staging, library staging, cache maintenance, collection workers, queue workers, backup archive |
 
 Support files (not tests): `performance_driver.dart` (host driver) and
@@ -99,6 +109,7 @@ Suites:
 | --- | --- |
 | `album_replaygain_completion_test.dart` | Full-queue album ReplayGain completion, with the native worker on Android |
 | `album_replaygain_readiness_test.dart` | Album readiness checks for large queues |
+| `android_cast_picker_test.dart` | Android with Google Play services: the real native bridge opens the Cast device picker; receiver playback needs a physical Cast device on the same network |
 | `automix_analysis_test.dart` | Native decoding for AutoMix beats; Auto and crossfade playback |
 | `automix_effects_test.dart` | Bundled FFmpeg supports every AutoMix transition effect |
 | `collection_remove_batch_test.dart` | Removing 2000 tracks from a collection; rollback and retry |
@@ -108,6 +119,7 @@ Suites:
 | `download_cancel_dispatch_test.dart` | Native cancel and clear of queued IDs; invalid batches |
 | `download_lossless_container_test.dart` | Foreground queue finalizes lossless M4A without provider hints |
 | `download_output_container_test.dart` | Foreground queue handles each returned container and extension |
+| `download_pipeline_performance_test.dart` | Native loopback downloads through conversion, metadata, durable history and notification; cancel/retry latency and FFmpeg process counts |
 | `download_queue_access_failure_test.dart` | A denied output folder fails only the queued requests |
 | `download_queue_selection_test.dart` | Enqueuing large track and playlist selections; persistence rollback |
 | `download_queue_workers_test.dart` | Queue restore with bounded real sqflite reads |
@@ -116,17 +128,20 @@ Suites:
 | `extension_storage_recovery_test.dart` | Unreadable extension settings; secure storage written with old defaults |
 | `library_collections_workers_test.dart` | Large playlist search pages and metadata-only playlist copies |
 | `library_paging_performance_test.dart` | Long-scroll Library paging on real SQLite (performance) |
+| `library_pipeline_performance_test.dart` | Native SQLite startup, retained Library pages, artwork scrolling, scan ingestion and large collections with isolated fixtures |
+| `logs_performance_test.dart` | Production logs scrolling, log bursts and idle in both styles with 500 synthetic entries (performance) |
+| `playback_pipeline_performance_test.dart` | Native local and HTTP playback, metadata, seek, rapid source replacement, cancellation and paused idle with private storage |
 | `loved_batch_write_test.dart` | Love All add and remove on real SQLite |
 | `lyrics_file_access_test.dart` | Embedding, sidecar and export of lyrics outside Downloads |
 | `lyrics_timing_test.dart` | Native lyrics parser timing cases |
-| `spotiflac_artwork_performance_test.dart` | SpotiFLAC player panel transitions and artwork cache (performance) |
-| `spotiflac_download_picker_test.dart` | SpotiFLAC download picker glass and queue feedback (performance) |
-| `spotiflac_glass_visual_test.dart` | Native SpotiFLAC glass poses and layers, with screenshots |
-| `spotiflac_liquid_glass_test.dart` | Liquid glass lens and drag behavior |
-| `spotiflac_lyrics_performance_test.dart` | Word-synced lyrics and manual scrolling (performance) |
-| `spotiflac_menu_presentation_test.dart` | Anchored glass menu presentation (performance) |
-| `spotiflac_rendering_performance_test.dart` | SpotiFLAC rendering at several glass clarities (performance) |
-| `spotiflac_screens_performance_test.dart` | SpotiFLAC screens with 2000-track data (performance) |
+| `mornye_artwork_performance_test.dart` | Mornye player panel transitions and artwork cache (performance) |
+| `mornye_download_picker_test.dart` | Mornye download picker glass and queue feedback (performance) |
+| `mornye_glass_visual_test.dart` | Native Mornye glass poses and layers, with screenshots |
+| `mornye_liquid_glass_test.dart` | Liquid glass lens and drag behavior |
+| `mornye_lyrics_performance_test.dart` | Word-synced lyrics and manual scrolling (performance) |
+| `mornye_menu_presentation_test.dart` | Anchored glass menu presentation (performance) |
+| `mornye_rendering_performance_test.dart` | Mornye rendering at several glass clarities (performance) |
+| `mornye_screens_performance_test.dart` | Mornye screens with 2000-track data (performance) |
 | `native_backup_archive_test.dart` | Native ZIP backup routes, old archive formats, compression parity |
 | `native_cache_maintenance_test.dart` | Native cover cache budget, pruning and sweep |
 | `native_collection_restore_test.dart` | Native collection restore, exact rows, atomic rejection |

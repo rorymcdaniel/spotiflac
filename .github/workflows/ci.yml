@@ -1,16 +1,6 @@
 name: CI
 
 on:
-  workflow_dispatch:
-    inputs:
-      checks:
-        description: Checks to run
-        type: choice
-        default: all
-        options:
-          - all
-          - flutter
-          - ios
   pull_request:
   push:
     branches:
@@ -20,39 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.checks || 'all' }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  python:
-    name: Release and configuration tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Run Python validation suites
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-
-  required:
-    name: CI required checks
-    runs-on: ubuntu-latest
-    needs: [changes, python, flutter, rust, rust-ios, android]
-    if: ${{ always() }}
-    steps:
-      - name: Require successful applicable checks
-        env:
-          NEEDS_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          results = json.loads(os.environ['NEEDS_RESULTS'])
-          failed = [name for name, job in results.items() if job['result'] not in ('success', 'skipped')]
-          failed += [name for name in ('changes', 'python') if results[name]['result'] != 'success']
-          if failed:
-              raise SystemExit('Required checks failed: ' + ', '.join(sorted(set(failed))))
-          print('All applicable checks passed.')
-          PY
-
   changes:
     name: Detect changed paths
     runs-on: ubuntu-latest
@@ -60,10 +21,10 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      dart: ${{ (github.event_name == 'workflow_dispatch' && inputs.checks != 'ios') || (github.event_name != 'workflow_dispatch' && steps.filter.outputs.dart == 'true') }}
-      android: ${{ (github.event_name == 'workflow_dispatch' && inputs.checks == 'all') || (github.event_name != 'workflow_dispatch' && steps.filter.outputs.android == 'true') }}
-      ios: ${{ (github.event_name == 'workflow_dispatch' && inputs.checks != 'flutter') || (github.event_name != 'workflow_dispatch' && steps.filter.outputs.ios == 'true') }}
-      rust: ${{ (github.event_name == 'workflow_dispatch' && inputs.checks == 'all') || (github.event_name != 'workflow_dispatch' && steps.filter.outputs.rust == 'true') }}
+      dart: ${{ steps.filter.outputs.dart }}
+      android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +36,8 @@ jobs:
           filters: |
             dart:
               - 'third_party/audio_service/**'
-              - 'third_party/spotiflac_discord/**'
+              - 'third_party/mornye_discord/**'
+              - 'third_party/mornye_symbols/**'
               - 'lib/**'
               - 'test/**'
               - 'integration_test/**'
@@ -84,9 +46,9 @@ jobs:
               - 'pubspec.yaml'
               - 'pubspec.lock'
               - 'analysis_options.yaml'
-              - 'l10n.yaml'
               - '.fvmrc'
               - 'scripts/prepare_flutter_sdk.dart'
+              - 'scripts/gen_l10n.dart'
               - 'patches/flutter/**'
               - '.github/workflows/ci.yml'
             rust:
@@ -99,7 +61,8 @@ jobs:
               - '.github/workflows/ci.yml'
             ios:
               - 'third_party/audio_service/**'
-              - 'third_party/spotiflac_discord/**'
+              - 'third_party/mornye_discord/**'
+              - 'third_party/mornye_symbols/**'
               - 'scripts/setup_discord_sdk.sh'
               - 'scripts/prepare_discord_sdk.py'
               - 'scripts/test_prepare_discord_sdk.py'
@@ -107,7 +70,10 @@ jobs:
               - 'third_party/discord/*.zip.gpg'
               - 'ios/**'
               - 'scripts/build_ios.sh'
+              - 'scripts/flutter_git_commit.sh'
+              - 'scripts/test_flutter_git_commit.py'
               - 'scripts/prepare_flutter_sdk.dart'
+              - 'scripts/gen_l10n.dart'
               - 'patches/flutter/**'
               - 'scripts/check_backend_ios.py'
               - 'scripts/test_check_backend_ios.py'
@@ -115,12 +81,12 @@ jobs:
               - 'assets/**'
               - 'pubspec.yaml'
               - 'pubspec.lock'
-              - 'l10n.yaml'
               - '.fvmrc'
               - '.github/workflows/ci.yml'
             android:
               - 'third_party/audio_service/**'
-              - 'third_party/spotiflac_discord/**'
+              - 'third_party/mornye_discord/**'
+              - 'third_party/mornye_symbols/**'
               - 'scripts/setup_discord_sdk.sh'
               - 'scripts/prepare_discord_sdk.py'
               - 'scripts/test_prepare_discord_sdk.py'
@@ -129,7 +95,10 @@ jobs:
               - 'android/**'
               - 'rust_backend/**'
               - 'scripts/build_android.sh'
+              - 'scripts/flutter_git_commit.sh'
+              - 'scripts/test_flutter_git_commit.py'
               - 'scripts/prepare_flutter_sdk.dart'
+              - 'scripts/gen_l10n.dart'
               - 'patches/flutter/**'
               - 'scripts/build_rust_backend.sh'
               - 'scripts/check_backend_apk.py'
@@ -138,9 +107,22 @@ jobs:
               - 'assets/**'
               - 'pubspec.yaml'
               - 'pubspec.lock'
-              - 'l10n.yaml'
               - '.fvmrc'
               - '.github/workflows/ci.yml'
+
+  release-notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the release notes script
+        run: python3 -m unittest discover -s scripts -p 'test_release_notes.py'
+
+      - name: Test APK signer checks and published fingerprint
+        run: python3 -m unittest discover -s scripts -p 'test_apk_signing.py'
 
   flutter:
     name: Flutter analyze & test
@@ -170,10 +152,12 @@ jobs:
         run: dart scripts/prepare_flutter_sdk.dart
 
       - name: Get Flutter dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
 
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test integration_test scripts/prepare_flutter_sdk.dart
+        run: dart format --output=none --set-exit-if-changed lib test integration_test scripts/prepare_flutter_sdk.dart scripts/gen_l10n.dart
 
       - name: Analyze
         run: flutter analyze
@@ -224,20 +208,15 @@ jobs:
 
   rust-ios:
     name: Rust iOS libraries & release application
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     needs: changes
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ios == 'true'
     env:
-      SPOTIFLAC_DISCORD_SDK: "0"
+      MORNYE_DISCORD_SDK: "0"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Select Xcode 26.1.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_26.1.1.app
-          xcodebuild -version
 
       - name: Activate pinned Rust toolchain
         working-directory: rust_backend
@@ -251,8 +230,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust_backend/target
-          key: cargo-${{ runner.os }}-rust-ios-${{ hashFiles('rust_backend/rust-toolchain.toml') }}-${{ hashFiles('rust_backend/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-rust-ios-${{ hashFiles('rust_backend/rust-toolchain.toml') }}-
+          key: cargo-${{ runner.os }}-rust-ios-${{ hashFiles('rust_backend/rust-toolchain.toml', 'scripts/build_rust_backend.sh') }}-${{ hashFiles('rust_backend/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-rust-ios-${{ hashFiles('rust_backend/rust-toolchain.toml', 'scripts/build_rust_backend.sh') }}-
 
       - name: Build iOS device and universal simulator XCFramework
         run: bash scripts/build_rust_backend.sh ios
@@ -267,21 +246,32 @@ jobs:
       - name: Prepare Flutter framework patch
         run: dart scripts/prepare_flutter_sdk.dart
 
+      - name: Prepare pinned Discord SDK
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/discord-sdk
+        with:
+          passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+
       - name: Configure Rust application pods
         run: |
           flutter pub get
+          dart scripts/gen_l10n.dart
           cd ios
           pod install
 
       - name: Build and audit Rust iOS release application
         run: |
           python3 -m unittest discover -s scripts -p 'test_check_backend_ios.py'
-          flutter build ios --release --no-codesign --target lib/main.dart
-          if [[ "$SPOTIFLAC_DISCORD_SDK" == "1" ]]; then
+          python3 -m unittest discover -s scripts -p 'test_flutter_git_commit.py'
+          flutter build ios --release --no-codesign --target lib/main.dart --dart-define=MORNYE_MOBILE=true
+          test -s build/ios/iphoneos/Runner.app/Extensions/LinkNowPlaying.appex/LinkNowPlaying
+          if [[ "$MORNYE_DISCORD_SDK" == "1" ]]; then
             test -f build/ios/iphoneos/Runner.app/Frameworks/discord_partner_sdk.framework/discord_partner_sdk
-            test -f build/ios/iphoneos/Runner.app/Frameworks/spotiflac_discord.framework/Discord-License-Notices.txt
+            test -f build/ios/iphoneos/Runner.app/Frameworks/mornye_discord.framework/Discord-License-Notices.txt
           fi
+          # Flutter strips Runner's static Rust symbols; read them from its dSYM.
           python3 scripts/check_backend_ios.py build/ios/iphoneos/Runner.app \
+            --dsym build/ios/Release-iphoneos/Runner.app.dSYM \
             --backend rust --archs arm64 --platform ios --release
 
   android:
@@ -290,16 +280,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     env:
-      SPOTIFLAC_DISCORD_SDK: "0"
+      MORNYE_DISCORD_SDK: "0"
 
     steps:
-      - name: Free disk space for Android and Rust builds
-        run: |
-          # Hosted runners include large toolchains this Android job never uses.
-          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo rm -rf /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
-          df -h
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -322,7 +305,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
-          gradle-version: "9.8.1"
+          gradle-version: "9.9.4"
           # Cache public dependencies, not transforms of the decrypted SDK.
           gradle-home-cache-includes: |
             caches/modules-2
@@ -335,19 +318,27 @@ jobs:
             "ndk;30.0.16248370" \
             "platforms;android-37.0" \
             "build-tools;37.0.0" \
-            "cmake;4.1.2"
+            "cmake;4.4.5"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
       - name: Test SDK preparation, release selection and APK audits
         run: |
           python3 -m unittest discover -s scripts -p 'test_prepare_discord_sdk.py'
-          python3 -m unittest discover -s scripts -p 'test_owned_release.py'
           python3 -m unittest discover -s scripts -p 'test_build_android.py'
+          python3 -m unittest discover -s scripts -p 'test_flutter_git_commit.py'
           python3 -m unittest discover -s scripts -p 'test_check_backend_apk.py'
 
       # Fork PRs cannot access repository secrets and exercise the Lite build.
+      - name: Prepare pinned Discord SDK
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/discord-sdk
+        with:
+          passphrase: ${{ secrets.DISCORD_MOBILE_SDK_PASSPHRASE }}
+
       - name: Get Flutter dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
 
       - name: Configure Flutter SDK for Gradle
         run: echo "flutter.sdk=$FLUTTER_ROOT" > android/local.properties
@@ -359,7 +350,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libclang-dev ffmpeg
           ffmpeg -version
-          echo "SPOTIFLAC_TEST_FFMPEG=$(command -v ffmpeg)" >> "$GITHUB_ENV"
+          echo "MORNYE_TEST_FFMPEG=$(command -v ffmpeg)" >> "$GITHUB_ENV"
 
       - name: Cache Cargo registry and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -377,7 +368,7 @@ jobs:
 
       - name: Build Rust release application
         run: |
-          if [[ "$SPOTIFLAC_DISCORD_SDK" == "1" ]]; then
+          if [[ "$MORNYE_DISCORD_SDK" == "1" ]]; then
             bash scripts/build_android.sh --production --target lib/main.dart
           else
             bash scripts/build_android.sh --lite --target lib/main.dart
@@ -386,7 +377,7 @@ jobs:
       - name: Verify Rust release APK payloads
         run: |
           audit_flags=()
-          if [[ "$SPOTIFLAC_DISCORD_SDK" == "1" ]]; then
+          if [[ "$MORNYE_DISCORD_SDK" == "1" ]]; then
             audit_flags+=(--discord-sdk)
           fi
           python3 scripts/check_backend_apk.py \

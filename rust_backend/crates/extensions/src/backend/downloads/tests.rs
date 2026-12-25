@@ -4,7 +4,7 @@ use crate::{
     RuntimeLimits,
     backend::{LyricsRequest, MetadataOptions},
 };
-use spotiflac_network::{NetworkOptions, NetworkService};
+use mornye_network::{NetworkOptions, NetworkService};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +12,464 @@ use std::thread;
 
 const RECORDING: &str = r#"{"recordings":[{"tags":[{"name":"rock","count":1}],"releases":[{"title":"Album","artist-credit":[{"name":"Album Artist"}]}]}]}"#;
 const CATALOG: &str = r#"{"id":7,"album":{"id":9},"genres":{"data":[{"name":"Jazz"}]},"label":"Label","copyright":"Copyright"}"#;
+
+#[test]
+fn rate_limit_detection_ignores_digits_in_ids() {
+    for message in ["HTTP 429", "status 429: slow down", "429 for request"] {
+        assert_eq!(native_error_response(message)["error_type"], "rate_limit");
+    }
+    for message in [
+        "Track 1429: not found",
+        "File a429; not found",
+        "status 4290: not found",
+    ] {
+        assert_eq!(native_error_response(message)["error_type"], "not_found");
+    }
+}
+
+#[test]
+fn ticketed_transport_errors_stop_replanning_but_catalog_misses_allow_fallback() {
+    let mut manifest = ExtensionManifest::default();
+    assert!(!stop_resolution(&manifest, "network"));
+    let mut session = crate::manifest::SignedSession::default();
+    session.endpoints.tickets = "/tickets".into();
+    manifest.signed_session = Some(session);
+    for kind in [
+        "network",
+        "timeout",
+        "server_busy",
+        "clock_skew",
+        "rate_limited",
+    ] {
+        assert!(stop_resolution(&manifest, kind));
+    }
+    for kind in ["not_found", "quality_unavailable"] {
+        assert!(!stop_resolution(&manifest, kind));
+    }
+}
+
+#[test]
+fn excluded_download_tags_override_provider_and_request_fields() {
+    let request = DownloadRequest::parse(r#"{"track_name":"Song","genre":"Rock","comment":"old","excluded_download_tags":["genre","comment","title"]}"#).unwrap();
+    let tags = download_metadata_fields(
+        &request,
+        &json!({"genre":"Jazz","comment":"new","composer":"Writer"}),
+    );
+    assert_eq!(tags["GENRE"], "");
+    assert_eq!(tags["COMMENT"], "");
+    assert_eq!(tags["TITLE"], "Song");
+    assert_eq!(tags["COMPOSER"], "Writer");
+}
+
+#[test]
+fn contributor_annotations_allow_verified_cross_catalog_durations() {
+    let request = DownloadRequest {
+        track_name: "Signal (with Guest Artist)".into(),
+        artist_name: "Lead Artist".into(),
+        isrc: "USAAA2600001".into(),
+        duration_ms: 200_000,
+        ..Default::default()
+    };
+    let mut result = json!({"title":"Signal","artist":"Lead Artist", "isrc":"USAAA2600001", "duration_ms":220_000});
+    assert!(matches_track(&request, &result, false));
+    result["duration_ms"] = 30_000.into();
+    assert!(!matches_track(&request, &result, false));
+    result["duration_ms"] = 220_000.into();
+    result["title"] = "Signal (Live)".into();
+    assert!(!matches_track(&request, &result, false));
+}
+
+#[test]
+fn availability_metadata_preserves_the_catalog_owner() {
+    let request = DownloadRequest {
+        source: "example.catalog".into(),
+        spotify_id: "12345678901".into(),
+        track_name: "Signal".into(),
+        ..Default::default()
+    };
+    assert_eq!(host_track(&request)["provider_id"], "example.catalog");
+}
+
+#[test]
+fn unavailable_catalog_match_reports_the_provider_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let sources = directory.path().join("sources");
+    let provider = sources.join("example.audio");
+    std::fs::create_dir_all(&provider).unwrap();
+    std::fs::write(
+        provider.join("manifest.json"),
+        json!({
+            "name":"example.audio", "version":"1", "description":"Generic catalog fixture",
+            "type":["download_provider"], "permissions":{"storage":true,"file":true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        provider.join("index.js"),
+        r#"registerExtension({
+        checkAvailability(){return {available:false,reason:'No verified track match found'};},
+        download(){throw new Error('unverified track must not download');}
+    });"#,
+    )
+    .unwrap();
+    let backend = Backend::new(
+        &sources,
+        &directory.path().join("data"),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "1",
+        RuntimeLimits::default(),
+    )
+    .unwrap();
+    backend.load_all().unwrap();
+    backend.set_enabled("example.audio", true).unwrap();
+    backend
+        .set_provider_priority("download", vec!["example.audio".into()])
+        .unwrap();
+    let response = backend.download_by_strategy(&json!({
+        "service":"example.audio", "use_extensions":true, "use_fallback":true,
+        "output_dir":directory.path().join("output"), "track_name":"Signal", "quality":"best"
+    }).to_string(), &|| Ok(())).unwrap();
+    let result: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(result["service"], "example.audio");
+    assert_eq!(result["error_type"], "not_found");
+    assert!(text(&result, "error").contains("No verified track match found"));
+    assert!(!text(&result, "error").contains("No extension download providers"));
+    // One provider was asked, so the app must not blame every service.
+    assert_eq!(result["providers_tried"], 1);
+    backend.shutdown();
+}
+
+#[test]
+fn source_catalog_can_download_as_a_fallback_and_failures_count_distinct_providers() {
+    let directory = tempfile::tempdir().unwrap();
+    let sources = directory.path().join("sources");
+    for name in ["example.first", "example.second"] {
+        let provider = sources.join(name);
+        std::fs::create_dir_all(&provider).unwrap();
+        std::fs::write(
+            provider.join("manifest.json"),
+            json!({
+                "name":name, "version":"1", "description":"Generic catalog fixture",
+                "type":["download_provider"], "permissions":{"storage":true,"file":true},
+                "skipMetadataEnrichment":true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            provider.join("index.js"),
+            r#"registerExtension({
+            enableMatch(){storage.set('available',true);},
+            checkAvailability(isrc,title,artist,options){
+                if (storage.get('available') && options.track.id === 'source-track') {
+                    return {available:true};
+                }
+                return {available:false,reason:'No verified track match found'};
+            },
+            download(id,quality,path){
+                if (!storage.get('available') || id !== 'source-track') {
+                    return {success:false,error_message:'Track not found'};
+                }
+                path = path.replace(/\\/g, '/');
+                file.writeBytes(path,'SUQzZXhhbXBsZSBhdWRpbw==');
+                return {success:true,file_path:path,actual_extension:'.mp3'};
+            }
+        });"#,
+        )
+        .unwrap();
+    }
+    let backend = Backend::new(
+        &sources,
+        &directory.path().join("data"),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "1",
+        RuntimeLimits::default(),
+    )
+    .unwrap();
+    backend.load_all().unwrap();
+    backend.set_enabled("example.first", true).unwrap();
+    backend.set_enabled("example.second", true).unwrap();
+    let output = directory.path().join("output");
+    std::fs::create_dir_all(&output).unwrap();
+    backend
+        .environment()
+        .set_allowed_download_directories(std::slice::from_ref(&output))
+        .unwrap();
+    backend
+        .set_provider_priority(
+            "download",
+            vec!["example.first".into(), "example.second".into()],
+        )
+        .unwrap();
+    let download = |source: &str, fallback: bool| -> Value {
+        let response = backend
+            .download_by_strategy(
+                &json!({
+                    "service":"example.first", "source":source, "use_extensions":true, "use_fallback":fallback,
+                    "output_dir":output, "track_name":"Signal", "spotify_id":"source-track",
+                    "quality":"best"
+                })
+                .to_string(),
+                &|| Ok(()),
+            )
+            .unwrap();
+        serde_json::from_str(&response).unwrap()
+    };
+    let both = download("example.second", true);
+    assert_eq!(both["error_type"], "not_found");
+    assert_eq!(both["providers_tried"], 2);
+    assert_eq!(both["service"], "example.second");
+    backend
+        .call("example.second", "enableMatch", "[]", None, 1000)
+        .unwrap();
+    // With fallback off only the chosen provider is asked.
+    let one = download("example.second", false);
+    assert_eq!(one["error_type"], "not_found");
+    assert_eq!(one["service"], "example.first");
+    assert_eq!(one["providers_tried"], 1);
+    backend.set_fallback_providers(Some(Vec::new())).unwrap();
+    assert_eq!(download("example.second", true)["providers_tried"], 1);
+    // A direct attempt followed by a catalog lookup still uses just one provider.
+    let retried = download("example.first", false);
+    assert_eq!(retried["providers_tried"], 1, "{retried}");
+    assert!(!text(&retried, "error").contains("All providers failed"));
+    backend
+        .set_fallback_providers(Some(vec!["example.second".into()]))
+        .unwrap();
+    let recovered = download("example.second", true);
+    assert_eq!(recovered["success"], true, "{recovered}");
+    assert_eq!(recovered["service"], "example.second");
+    assert_eq!(
+        std::fs::read(text(&recovered, "file_path")).unwrap(),
+        b"ID3example audio"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn fallback_uses_all_allowed_download_providers_even_with_incomplete_priority() {
+    let directory = tempfile::tempdir().unwrap();
+    let sources = directory.path().join("sources");
+    let ids = ["example.a", "example.b", "example.c", "example.d"];
+    for id in ids {
+        let root = sources.join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            json!({
+                "name":id, "version":"1", "description":"Generic download fixture",
+                "type":["download_provider"], "permissions":{"storage":true,"file":true},
+                "skipMetadataEnrichment":true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("index.js"),
+            r#"registerExtension({
+                setMode(mode){ storage.set('mode',mode); },
+                checkAvailability(){
+                    const mode = storage.get('mode');
+                    if (mode === 'verify') throw new Error('verification_required');
+                    if (mode === 'match' || mode === 'verifyDownload' || mode === 'limited' || mode === 'busy') {
+                        return {available:true,track_id:'track'};
+                    }
+                    return {available:false,reason:'Track not found',skip_fallback:mode === 'stop'};
+                },
+                download(id,quality,path){
+                    if (storage.get('mode') === 'busy') {
+                        return {success:false,error_type:'server_busy',error_message:'Server busy',retry_after_seconds:8};
+                    }
+                    if (storage.get('mode') === 'limited') {
+                        return {success:false,error_type:'rate_limit',error_message:'Rate limit',retry_after_seconds:45};
+                    }
+                    if (storage.get('mode') === 'verifyDownload') {
+                        return {success:false,error_type:'verification_required',error_message:'Verify'};
+                    }
+                    file.writeBytes(path,'SUQzZXhhbXBsZSBhdWRpbw==');
+                    return {success:true,file_path:path,actual_extension:'.mp3'};
+                }
+            });"#,
+        )
+        .unwrap();
+    }
+    let backend = Backend::new(
+        &sources,
+        &directory.path().join("data"),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "1",
+        RuntimeLimits::default(),
+    )
+    .unwrap();
+    backend.load_all().unwrap();
+    for id in ids {
+        backend.set_enabled(id, true).unwrap();
+    }
+    let output = directory.path().join("output");
+    std::fs::create_dir_all(&output).unwrap();
+    backend
+        .environment()
+        .set_allowed_download_directories(std::slice::from_ref(&output))
+        .unwrap();
+    let mode = |id: &str, value: &str| {
+        backend
+            .call(id, "setMode", &json!([value]).to_string(), None, 1000)
+            .unwrap();
+    };
+    let download = |fallback: bool| -> Value {
+        let request = json!({
+            "service":ids[0], "use_extensions":true, "use_fallback":fallback,
+            "track_name":"Signal", "quality":"best", "output_dir":output
+        });
+        let raw = backend
+            .download_by_strategy(&request.to_string(), &|| Ok(()))
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+
+    assert_eq!(download(true)["providers_tried"], 4);
+    backend
+        .set_provider_priority("download", vec![ids[2].into(), ids[0].into()])
+        .unwrap();
+    let missing = download(true);
+    assert_eq!(missing["providers_tried"], 4);
+    assert_eq!(missing["service"], ids[3]);
+    assert_eq!(download(false)["providers_tried"], 1);
+    // An empty fallback catalog must not hide a failed stream resolution.
+    mode(ids[0], "limited");
+    let limited = download(true);
+    assert_eq!(limited["providers_tried"], 4);
+    assert_eq!(limited["service"], ids[0]);
+    assert_eq!(limited["error_type"], "rate_limit");
+    assert_eq!(limited["retry_after_seconds"], 45);
+    mode(ids[0], "busy");
+    let busy = download(true);
+    assert_eq!(busy["providers_tried"], 1);
+    assert_eq!(busy["error_type"], "server_busy");
+    assert_eq!(busy["retry_after_seconds"], 8);
+    mode(ids[0], "miss");
+    backend.set_enabled(ids[3], false).unwrap();
+    assert_eq!(download(true)["providers_tried"], 3);
+    backend.set_enabled(ids[3], true).unwrap();
+    backend
+        .set_fallback_providers(Some(vec![ids[1].into()]))
+        .unwrap();
+    let limited = download(true);
+    assert_eq!(limited["providers_tried"], 2);
+    assert_eq!(limited["service"], ids[1]);
+    backend.set_fallback_providers(None).unwrap();
+
+    mode(ids[2], "stop");
+    assert_eq!(download(true)["providers_tried"], 2);
+    // Preserve the first challenge when every other provider is unavailable.
+    mode(ids[2], "verify");
+    mode(ids[1], "verifyDownload");
+    let pending = download(true);
+    assert_eq!(pending["error_type"], "verification_required", "{pending}");
+    assert_eq!(pending["service"], ids[2]);
+    assert_eq!(pending["providers_tried"], 4);
+    mode(ids[3], "match");
+    mode(ids[0], "verify");
+    assert_eq!(download(true)["service"], ids[0]);
+    mode(ids[0], "miss");
+    let recovered = download(true);
+    assert_eq!(recovered["success"], true, "{recovered}");
+    assert_eq!(recovered["service"], ids[3]);
+    backend.shutdown();
+}
+
+#[test]
+fn download_caller_heartbeat_slows_down_while_the_planner_works() {
+    let directory = tempfile::tempdir().unwrap();
+    let sources = directory.path().join("sources");
+    let provider = sources.join("example.slow");
+    std::fs::create_dir_all(&provider).unwrap();
+    std::fs::write(
+        provider.join("manifest.json"),
+        json!({
+            "name":"example.slow", "version":"1", "description":"Generic slow fixture",
+            "type":["download_provider"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        provider.join("index.js"),
+        r#"registerExtension({
+        checkAvailability(){const end=Date.now()+300;while(Date.now()<end){}
+            return {available:false,reason:'No verified track match found'};}
+    });"#,
+    )
+    .unwrap();
+    let backend = Backend::new(
+        &sources,
+        &directory.path().join("data"),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "1",
+        RuntimeLimits::default(),
+    )
+    .unwrap();
+    backend.load_all().unwrap();
+    backend.set_enabled("example.slow", true).unwrap();
+    backend
+        .set_provider_priority("download", vec!["example.slow".into()])
+        .unwrap();
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    let response = backend
+        .download_by_strategy(
+            &json!({
+                "service":"example.slow", "use_extensions":true, "use_fallback":true,
+                "output_dir":directory.path().join("output"), "track_name":"Signal",
+                "quality":"best"
+            })
+            .to_string(),
+            &|| {
+                checks.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .unwrap();
+    let result: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(result["error_type"], "not_found");
+    // A 5 ms heartbeat would check about 60 times during the 300 ms call.
+    let checks = checks.into_inner();
+    assert!(checks <= 20, "{checks} caller checks");
+    backend.shutdown();
+}
+
+#[test]
+fn same_recording_on_another_release_keeps_selected_artwork_and_numbering() {
+    let mut request = DownloadRequest {
+        album_name: "Album".into(),
+        cover_url: "https://example.test/standard.jpg".into(),
+        total_tracks: 12,
+        ..Default::default()
+    };
+    let other = json!({"album_name":"Album (Deluxe)", "album":"Album (Deluxe)",
+        "isrc":"TEST123", "cover_url":"https://example.test/deluxe.jpg",
+        "total_tracks":24, "disc_number":2, "upc":"different-release"});
+    for source in [true, false] {
+        apply_metadata(&mut request, &other, source);
+        assert_eq!(request.isrc, "TEST123");
+        assert_eq!(request.cover_url, "https://example.test/standard.jpg");
+        assert_eq!(request.disc_number, 0);
+    }
+    let response = success(
+        &request,
+        &other,
+        "track.flac",
+        false,
+        &ExtensionManifest::default(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(response["album"], "Album");
+    assert_eq!(response["cover_url"], request.cover_url);
+    assert_eq!(response["total_tracks"], 12);
+    assert_eq!(response["disc_number"], 0);
+    assert_eq!(response["upc"], "");
+}
 
 #[test]
 fn source_enrichment_upgrades_artwork_without_supplemental_artwork_overrides() {
@@ -97,6 +555,7 @@ fn download_preserves_source_artist_credits_in_response_and_embedded_tags() {
 
 fn network() -> (Arc<NetworkService>, Arc<rustls::ServerConfig>) {
     let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    #[allow(deprecated)]
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

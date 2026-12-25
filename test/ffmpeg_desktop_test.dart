@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/ffmpeg_desktop.dart';
-import 'package:spotiflac/services/ffmpeg_probe.dart';
-import 'package:spotiflac/services/ffmpeg_support.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
+import 'package:mornye/services/ffmpeg_desktop.dart';
+import 'package:mornye/services/ffmpeg_probe.dart';
+import 'package:mornye/services/ffmpeg_support.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 class _DiscardingConsumer implements StreamConsumer<List<int>> {
   @override
@@ -122,19 +123,20 @@ Future<void> _writeWav(File file) async {
 }
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+
   group('DesktopFFmpegTools', () {
     test('searches the override, the bundle, then PATH', () {
       expect(
         DesktopFFmpegTools.searchDirectories(
           operatingSystem: 'macos',
-          executablePath:
-              '/Applications/SpotiFLAC.app/Contents/MacOS/SpotiFLAC',
-          environment: {'SPOTIFLAC_FFMPEG_DIR': '/opt/ff', 'PATH': '/a:/b'},
+          executablePath: '/Applications/Mornye.app/Contents/MacOS/Mornye',
+          environment: {'MORNYE_FFMPEG_DIR': '/opt/ff', 'PATH': '/a:/b'},
         ),
         [
           '/opt/ff',
-          '/Applications/SpotiFLAC.app/Contents/Resources/ffmpeg',
-          '/Applications/SpotiFLAC.app/Contents/MacOS',
+          '/Applications/Mornye.app/Contents/Resources/ffmpeg',
+          '/Applications/Mornye.app/Contents/MacOS',
           '/a',
           '/b',
         ],
@@ -142,48 +144,48 @@ void main() {
       expect(
         DesktopFFmpegTools.searchDirectories(
           operatingSystem: 'linux',
-          executablePath: '/opt/spotiflac/spotiflac',
+          executablePath: '/opt/mornye/mornye',
           environment: {'PATH': '/usr/bin'},
         ),
-        ['/opt/spotiflac/lib/ffmpeg', '/usr/bin'],
+        ['/opt/mornye/lib/ffmpeg', '/usr/bin'],
       );
       expect(
         DesktopFFmpegTools.searchDirectories(
           operatingSystem: 'windows',
-          executablePath: r'C:\Program Files\SpotiFLAC\spotiflac.exe',
+          executablePath: r'C:\Program Files\Mornye\mornye.exe',
           environment: {'PATH': r'C:\tools;;C:\bin'},
         ),
-        [r'C:\Program Files\SpotiFLAC\ffmpeg', r'C:\tools', r'C:\bin'],
+        [r'C:\Program Files\Mornye\ffmpeg', r'C:\tools', r'C:\bin'],
       );
     });
 
     test('takes each tool from the first folder that has it', () async {
       final existing = {
         '/usr/local/bin/ffmpeg',
-        '/opt/spotiflac/lib/ffmpeg/ffmpeg',
-        '/opt/spotiflac/lib/ffmpeg/ffprobe',
+        '/opt/mornye/lib/ffmpeg/ffmpeg',
+        '/opt/mornye/lib/ffmpeg/ffprobe',
       };
       final tools = await DesktopFFmpegTools.locate(
         operatingSystem: 'linux',
-        executablePath: '/opt/spotiflac/spotiflac',
+        executablePath: '/opt/mornye/mornye',
         environment: {
-          'SPOTIFLAC_FFMPEG_DIR': '/usr/local/bin',
+          'MORNYE_FFMPEG_DIR': '/usr/local/bin',
           'PATH': '/usr/bin',
         },
         isFile: (path) async => existing.contains(path),
       );
       expect(tools.ffmpegPath, '/usr/local/bin/ffmpeg');
-      expect(tools.ffprobePath, '/opt/spotiflac/lib/ffmpeg/ffprobe');
+      expect(tools.ffprobePath, '/opt/mornye/lib/ffmpeg/ffprobe');
     });
 
     test('appends .exe on Windows and leaves missing tools null', () async {
       final tools = await DesktopFFmpegTools.locate(
         operatingSystem: 'windows',
-        executablePath: r'C:\SpotiFLAC\spotiflac.exe',
+        executablePath: r'C:\Mornye\mornye.exe',
         environment: const {},
-        isFile: (path) async => path == r'C:\SpotiFLAC\ffmpeg\ffmpeg.exe',
+        isFile: (path) async => path == r'C:\Mornye\ffmpeg\ffmpeg.exe',
       );
-      expect(tools.ffmpegPath, r'C:\SpotiFLAC\ffmpeg\ffmpeg.exe');
+      expect(tools.ffmpegPath, r'C:\Mornye\ffmpeg\ffmpeg.exe');
       expect(tools.ffprobePath, isNull);
     });
   });
@@ -253,7 +255,7 @@ void main() {
           isA<FFmpegUnavailableException>().having(
             (e) => e.message,
             'message',
-            contains('SPOTIFLAC_FFMPEG_DIR'),
+            contains('MORNYE_FFMPEG_DIR'),
           ),
         ),
       );
@@ -313,8 +315,17 @@ void main() {
 
   group('FFmpegExecution on desktop', () {
     late _Starts starts;
+    final nativeCalls = <String>[];
+    const nativeChannel = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
 
     setUp(() {
+      nativeCalls.clear();
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(nativeChannel, (
+        call,
+      ) async {
+        nativeCalls.add(call.method);
+        throw MissingPluginException('No FFmpegKit native plugin on Windows');
+      });
       debugDesktopPlatformOverride = true;
       starts = _Starts()..next = () => _FakeProcess()..finish(0);
       DesktopFFmpegRunner.debugShared = DesktopFFmpegRunner(
@@ -326,23 +337,11 @@ void main() {
     tearDown(() {
       debugDesktopPlatformOverride = null;
       DesktopFFmpegRunner.debugShared = null;
-    });
-
-    test('splits command strings with FFmpegKit quoting', () async {
-      final result = await FFmpegExecution.command(
-        '-v error -i "/music/My Song.flac" -metadata title=\'A B\' out.mp3',
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        nativeChannel,
+        null,
       );
-      expect(result.success, isTrue);
-      expect(starts.calls.single.$2, [
-        '-nostdin',
-        '-v',
-        'error',
-        '-i',
-        '/music/My Song.flac',
-        '-metadata',
-        'title=A B',
-        'out.mp3',
-      ]);
+      expect(nativeCalls, isEmpty);
     });
 
     test('routes sessions and cancellation to the process runner', () async {
@@ -352,6 +351,26 @@ void main() {
       expect((await session.completed).success, isFalse);
       expect(starts.processes.single.kills, isNotEmpty);
     });
+
+    test(
+      'routes argument execution and metadata to standalone tools',
+      () async {
+        final result = await FFmpegExecution.arguments([
+          '-i',
+          'input.wav',
+          '-c:a',
+          'flac',
+          'output.flac',
+        ]);
+        expect(result.success, isTrue);
+        expect(starts.calls.single.$1, _tools.ffmpegPath);
+
+        starts.next = () => _FakeProcess(stdoutText: _probeJson)..finish(0);
+        final info = await FFmpegExecution.mediaInformation('output.flac');
+        expect(info?.getFormat(), 'flac');
+        expect(starts.calls.last.$1, _tools.ffprobePath);
+      },
+    );
   });
 
   final hostTools = DesktopFFmpegTools.locate(
@@ -370,7 +389,7 @@ void main() {
       DesktopFFmpegRunner.debugShared = DesktopFFmpegRunner(
         tools: () async => tools,
       );
-      final directory = await Directory.systemTemp.createTemp('spotiflac-ff-');
+      final directory = await Directory.systemTemp.createTemp('mornye-ff-');
       addTearDown(() async {
         debugDesktopPlatformOverride = null;
         DesktopFFmpegRunner.debugShared = null;

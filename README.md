@@ -1,51 +1,57 @@
 <div align="center">
 
-<p><b>SpotiFLAC 5.2.7 is available for Android, iOS, Windows, macOS and Linux.</b></p>
-<p><a href="https://github.com/spotiflac-app/spotiflac-releases/releases/tag/v5.2.7">Download v5.2.7 and verify its SHA-256 checksums</a></p>
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/svg/spotiflac-lockup-horizontal-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/brand/logo/svg/spotiflac-lockup-horizontal-light.svg">
-  <img alt="SpotiFLAC" src="assets/brand/logo/svg/spotiflac-lockup-horizontal-light.svg" width="650" height="auto">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/svg/mornye-lockup-horizontal-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/logo/svg/mornye-lockup-horizontal-light.svg">
+  <img alt="Mornye" src="assets/brand/logo/svg/mornye-lockup-horizontal-light.svg" width="400" height="auto">
 </picture>
 
 <p align="center">
-  <a href="https://spotiflac.com"><b>Official website: spotiflac.com</b></a>
-  · <a href="https://github.com/spotiflac-app/spotiflac">Source code</a>
+  <a href="https://trendshift.io/repositories/25971" target="_blank">
+    <img src="https://trendshift.io/api/badge/repositories/25971" alt="Mornye | Trendshift" width="250" height="55">
+  </a>
+  <a href="https://fmhy.net/mobile#android-audio" target="_blank">
+    <img src="assets/readme/featured-on-fmhy.svg" alt="Featured on FMHY" height="55">
+  </a>
 </p>
 
 </div>
 
 <p align="center">
-  <a href="https://github.com/spotiflac-app/spotiflac-releases/releases/latest">
+  <a href="https://github.com/mornyeapp/Mornye/releases/latest">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-release-dark.svg">
       <img alt="Download the latest release" src="assets/readme/badges/badge-release-light.svg" height="56">
     </picture>
   </a>
-  
+  <a href="https://crowdin.com/project/mornye">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-crowdin-dark.svg">
+      <img alt="Help translate on Crowdin" src="assets/readme/badges/badge-crowdin-light.svg" height="56">
+    </picture>
+  </a>
 </p>
 
-Project setup: [release and signing instructions](docs/RELEASE_SETUP.md) · [ownership status](docs/OWNERSHIP_HANDOVER.md).
-
-## Burning audio CDs in this fork
-
-On Windows x64, download the **SpotiFLAC-CD-…-windows-x64-setup.exe** artifact from a manual **Desktop** workflow run. Close any running copy of SpotiFLAC, run Setup and open **SpotiFLAC CD** from the Start menu or desktop. Setup installs the app and its dependencies together for the current user. Remove it through **Settings → Apps → Installed apps**. The CD edition has its own installation folder but shares the app profile and link handling with regular SpotiFLAC.
-
-To build a new installer, run **Desktop** on the branch containing this workflow and leave `windows_run` blank. To package a previous build, enter the run ID of a manual **Desktop** build on `main` that still has its Windows x64 CD bundle. The installer job checks startup, DLL loading, recorder discovery, shortcuts and uninstallation on Windows. Physical recording requires a separate test.
-
-On Windows or macOS, connect a CD recorder and insert a blank CD-R or CD-RW.
-
-- **Album** — Open an album and choose **Burn this album to CD**. On a library album, the action is in the **More** menu. Review the track list and choose the disc number for a multi-disc release.
-- **Mixtape** — Choose **Create a mixtape CD** in Library, or right-click selected library tracks to start with those songs. Add audio files, move songs up or down, and remove any you want to leave out.
-
-Select the recorder and choose **Burn CD**. SpotiFLAC reads the local audio files, prepares CD-quality stereo audio, and finalizes the disc for playback in a CD player. Each disc can hold up to 99 tracks and 80 minutes of audio, subject to the blank disc’s capacity. Tracks under four seconds are padded with silence to meet the audio CD minimum. Allow about 810 MiB of temporary space for a full 80-minute disc.
+<p align="center">
+  <a href="https://t.me/mornyeupdates">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-telegram-channel-dark.svg">
+      <img alt="Telegram channel" src="assets/readme/badges/badge-telegram-channel-light.svg" height="56">
+    </picture>
+  </a>
+  <a href="https://t.me/mornyecommunity">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-telegram-community-dark.svg">
+      <img alt="Telegram community" src="assets/readme/badges/badge-telegram-community-light.svg" height="56">
+    </picture>
+  </a>
+</p>
 
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-screenshots-dark.svg"><img src="assets/readme/sections/section-screenshots-light.svg" height="32" align="top" alt=""></picture> Screenshots
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/showcase-dark.png">
-  <img src="assets/readme/showcase-light.png" width="100%" alt="SpotiFLAC screens: Home, Library, Now Playing and Equalizer">
+  <img src="assets/readme/showcase-light.png" width="100%" alt="Mornye 5.4 screens: Library, Now Playing, Lyrics and Equalizer">
 </picture>
 
 ---
@@ -175,7 +181,7 @@ Select the recorder and choose **Burn CD**. SpotiFLAC reads the local audio file
         <br><b>Your look</b>
       </p>
       <p>
-        Material 3 Expressive or the SpotiFLAC theme, Dynamic Color, an AMOLED
+        Material 3 Expressive or the Mornye theme, Dynamic Color, an AMOLED
         mode, Material Symbols and layouts for tablets and large screens.
       </p>
       <p></p>
@@ -193,7 +199,7 @@ Select the recorder and choose **Burn CD**. SpotiFLAC reads the local audio file
       <p>
         Add metadata and lyrics sources from community extension
         repositories, then choose their priority. Building one? See the
-        <a href="https://github.com/spotiflac-app/spotiflac/blob/main/CONTRIBUTING.md#an-extension-facing-api">extension documentation</a>.
+        <a href="https://mornye.com/docs">extension documentation</a>.
       </p>
       <p></p>
     </td>
@@ -219,7 +225,7 @@ Select the recorder and choose **Burn CD**. SpotiFLAC reads the local audio file
 
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-development-dark.svg"><img src="assets/readme/sections/section-development-light.svg" height="32" align="top" alt=""></picture> Development
 
-SpotiFLAC combines a Flutter/Dart UI, a Rust backend from
+Mornye combines a Flutter/Dart UI, a Rust backend from
 [`rust_backend/`](rust_backend/), and thin Android/iOS platform bridges.
 
 See the [Contributing Guide](CONTRIBUTING.md) for setup, Android and iOS builds,
@@ -233,7 +239,7 @@ Full/Lite variants, crash symbols, validation, and pull request guidelines.
 <summary><b>Why does the Repo tab ask me to enter a URL?</b></summary>
 <br>
 
-SpotiFLAC uses a decentralized extension repository system.
+Mornye uses a decentralized extension repository system.
 Extensions are hosted independently rather than on a built-in server, so
 anyone can create and host a compatible repository. In the **Repo** tab, tap
 **Add Repository** and enter a GitHub repository URL that contains a
@@ -287,6 +293,54 @@ in the built-in player. It can also point out duplicates.
 </details>
 
 <details>
+<summary><b>Can I copy music to a portable player or an SD card?</b></summary>
+<br>
+
+On desktop, mount the player or card. On Android, connect it over USB OTG
+or insert the card. Select local songs in Library or open an album or
+playlist, choose **Transfer to device**, then pick a writable folder on the
+player. You can pick its existing `Music` folder directly.
+
+Mornye groups songs by artist and album under `Music`. Keep the original
+format or convert the copies to MP3, AAC or FLAC. The **Player** preset
+controls how Mornye saves playlists and any available artwork.
+
+| Player | Playlist location | Album artwork |
+| --- | --- | --- |
+| Rockbox | M3U8 in `Music` with shorter file and folder names | `cover.jpg` |
+| Sony Walkman NW-A306 | M3U in `Music` | A JPEG named after the album folder |
+| FiiO X5 II | M3U8 in the folder you pick. Choose the card root when available. | `cover.jpg` |
+| Other player | M3U8 in `Music` | No separate image |
+
+For a complete album or playlist, enable the playlist switch to keep the
+playing order. The playlist uses relative paths. Transferring again skips
+identical files at the destination, keeps both copies when contents differ
+and updates the playlist Mornye created for that collection. Songs removed
+from the playlist stay on the player.
+
+</details>
+
+<details>
+<summary><b>Can a DLNA TV browse the music on my phone?</b></summary>
+<br>
+
+Yes. On Android, open **Settings > Mornye on other devices** and turn on
+**DLNA / UPnP media server**. Connect your TV to the same Wi-Fi network,
+open **Local network** in VLC and select **Mornye**. Browse by song, album
+or artist. Mornye sends the original downloads, so the TV needs to support
+their audio format.
+
+Only use this on trusted Wi-Fi. Anyone on the same subnet can browse and
+copy the shared songs without a password. Sharing is off by default and
+stops when you change networks. You can also stop it from the notification
+or the same switch in Settings.
+
+To choose songs from the phone instead, open **Audio output** in the
+player and select **Other TVs and speakers**.
+
+</details>
+
+<details>
 <summary><b>Can I play music from my NAS or home server?</b></summary>
 <br>
 
@@ -318,9 +372,10 @@ equalizer lives in **Settings > Playback** and in the Now Playing menu.
 
 Turn on **Hi-res and bit-perfect audio** under **Settings > Playback**, then
 choose the direct USB driver or AAudio exclusive mode. Without either, Android
-USB output needs Android 14 or later. Direct USB can be much louder than
-normal playback and the phone's volume buttons may not control it, so lower
-your DAC or amplifier volume before you press play.
+USB output needs Android 14 or later. On Direct USB, the phone's volume
+buttons adjust the DAC when it supports hardware volume and Android sends
+the keys to Mornye. For fixed-volume output, use the DAC or amplifier's own
+control. Lower the volume before you press play.
 
 </details>
 
@@ -347,10 +402,28 @@ play counts after 30 seconds.
 </details>
 
 <details>
+<summary><b>Can I use Mornye on Android TV or Google TV?</b></summary>
+<br>
+
+Install the Android APK on an ARM TV device. Mornye appears in the TV launcher
+and opens in landscape with a persistent sidebar and larger controls. Both
+Material and Mornye styles support the remote: use the D-pad to move focus,
+OK to open or activate an item, and Back to close the current page. Playback
+keys control play, pause, previous and next. On a focused seek or volume
+slider, Left and Right adjust its value; Up and Down leave the slider.
+
+Keep the default app folder during TV setup if there is no system folder picker.
+It is stored in the app's own storage, so setup needs no shared-storage permission.
+Network storage can provide music from a NAS. Provider sign-in that opens a
+browser needs a compatible browser on the TV, just as on a phone.
+
+</details>
+
+<details>
 <summary><b>Which download folder should I choose?</b></summary>
 <br>
 
-On Android, **App Folder** saves to `Music/SpotiFLAC` by default. You can
+On Android, **App Folder** saves to `Music/Mornye` by default. You can
 instead pick any folder with the system folder picker. If Android later
 revokes access to that folder, select it again under
 **Settings > Files & Folders**.
@@ -361,7 +434,7 @@ revokes access to that folder, select it again under
 <summary><b>Is this app safe?</b></summary>
 <br>
 
-SpotiFLAC is open source, so its code and build workflows can be
+Mornye is open source, so its code and build workflows can be
 inspected directly in this repository.
 
 </details>
@@ -378,28 +451,35 @@ another country's recommendations without a VPN.
 </details>
 
 <details>
-<summary><b>Can I add SpotiFLAC to AltStore or SideStore?</b></summary>
+<summary><b>Can I add Mornye to AltStore or SideStore?</b></summary>
 <br>
 
 Yes! Add the official source to receive updates directly within the app. Copy this link:
 
 ```
-https://github.com/spotiflac-app/spotiflac-releases/releases/latest/download/apps.json
+https://raw.githubusercontent.com/mornyeapp/Mornye/refs/heads/main/apps.json
 ```
 
 In AltStore/SideStore, go to **Browse > Sources**, tap **+**, and paste the link.
 
 </details>
 
+> [!NOTE]
+> If Mornye is useful to you, consider supporting development:
+>
+> [![Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zarzet)
+
 ---
 
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-contributors-dark.svg"><img src="assets/readme/sections/section-contributors-light.svg" height="32" align="top" alt=""></picture> Contributors
 
-Thanks to everyone who has contributed to SpotiFLAC!
+Thanks to everyone who has contributed to Mornye!
 
-[View contributors](https://github.com/spotiflac-app/spotiflac/graphs/contributors).
+<a href="https://github.com/mornyeapp/Mornye/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=mornyeapp/Mornye" />
+</a>
 
-We also appreciate everyone who helped with translations, reported bugs, suggested features, and spread the word.
+We also appreciate everyone who helped with [translations on Crowdin](https://crowdin.com/project/mornye), reported bugs, suggested features, and spread the word.
 
 Interested in contributing? Check out the [Contributing Guide](CONTRIBUTING.md) to get started!
 
@@ -415,6 +495,7 @@ Interested in contributing? Check out the [Contributing Guide](CONTRIBUTING.md) 
   <a href="https://betterlyrics.org"><b>BetterLyrics</b></a> &nbsp;·&nbsp;
   <a href="https://developers.deezer.com"><b>Deezer</b></a> &nbsp;·&nbsp;
   <a href="https://musicbrainz.org"><b>MusicBrainz</b></a> &nbsp;·&nbsp;
+  <a href="https://www.radio-browser.info/"><b>Radio Browser</b></a> &nbsp;·&nbsp;
   <a href="https://song.link"><b>Song.link</b></a> &nbsp;·&nbsp;
   <a href="https://github.com/FlazeIGuess/unitune-api"><b>UniTune</b></a> &nbsp;·&nbsp;
   <a href="https://squigly.link"><b>Squigly</b></a>
@@ -422,16 +503,48 @@ Interested in contributing? Check out the [Contributing Guide](CONTRIBUTING.md) 
 
 ---
 
+## Code signing policy
+
+See the [Windows code signing policy and release setup](.github/signpath/README.md#code-signing-policy).
+
+### APK signature verification
+
+The ARM64 and ARM32 APKs from [Mornye releases](https://github.com/mornyeapp/Mornye/releases)
+share the same package name and signing certificate SHA-256 fingerprint.
+To check a build installed through Obtainium or another source, share both
+lines below with [AppVerifier](https://github.com/soupslurpr/AppVerifier).
+
+```text
+com.zarz.mornye
+B2:3D:FB:B1:15:EF:3A:8E:10:02:8F:72:A1:F8:91:EF:00:38:D6:EE:93:E8:F4:D9:05:DA:04:CC:A9:9D:73:16
+```
+
+On a computer, run these commands with the [Android SDK Build Tools](https://developer.android.com/tools/apksigner).
+Replace `Mornye.apk` with the path to your download.
+
+```sh
+aapt2 dump packagename Mornye.apk
+apksigner verify --print-certs Mornye.apk
+```
+
+Compare the package name and **certificate SHA-256 digest** with the two lines
+above. Ignore differences in capitalization and colons. If verification fails
+or either value differs, do not install the APK.
+
+The hashes in `SHA256SUMS.txt` verify individual files and change with each build.
+
+---
+
 ## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-disclaimer-dark.svg"><img src="assets/readme/sections/section-disclaimer-light.svg" height="32" align="top" alt=""></picture> Disclaimer
 
-SpotiFLAC is licensed under the [GNU Lesser General Public License v3.0 only (LGPL-3.0-only)](LICENSE), together with the incorporated [GNU GPL v3.0 terms](COPYING). Copyright 2026 zarzet. Third-party components retain their own license notices.
+Mornye is licensed under the [GNU Lesser General Public License v3.0 only (LGPL-3.0-only)](LICENSE), together with the incorporated [GNU GPL v3.0 terms](COPYING). Copyright 2026 zarzet. Third-party components retain their own license notices.
 
 This repository and its contents are provided for educational and research purposes. The software is provided "as-is" without warranty of any kind, express or implied, as stated in the license.
 
 - No copyrighted content is hosted, stored, mirrored, or distributed by this repository.
 - Users must ensure that their use of this software is properly authorized and complies with all applicable laws, regulations, and third-party terms of service.
 - This software is provided free of charge by the maintainer. If you paid a third party for access to this software in its original form from this repository, you may have been misled or scammed. Any redistribution or commercial use by third parties must comply with the terms of the repository license. No affiliation, endorsement, or support by the maintainer is implied unless explicitly stated in writing.
-- SpotiFLAC is an independent project. It is not affiliated with, endorsed by, or connected to any other project or version on other platforms that may share a similar name. The maintainer of this repository has no control over or responsibility for third-party projects.
+- Mornye is an independent project. It is not affiliated with, endorsed by, or connected to any other project or version on other platforms that may share a similar name. The maintainer of this repository has no control over or responsibility for third-party projects.
 - The author(s) disclaim all liability for any direct, indirect, incidental, or consequential damages arising from the use or misuse of this software. Users assume all risk associated with its use.
 - If you are a copyright holder or authorized representative and believe this repository infringes upon your rights, please contact the maintainer with sufficient detail (including relevant URLs and proof of ownership). The matter will be promptly investigated and appropriate action will be taken, which may include removal of the referenced material.
 

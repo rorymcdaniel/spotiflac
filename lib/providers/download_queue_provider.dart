@@ -2,72 +2,96 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:convert';
 import 'dart:io';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/services/network_download_staging.dart';
+import 'package:mornye/services/network_download_staging.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/download_result.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/player_motion_artwork_provider.dart';
-import 'package:spotiflac/providers/download_verification_retry_guard.dart';
-import 'package:spotiflac/providers/download_queue_state.dart';
-import 'package:spotiflac/providers/download_queue_policy.dart';
-import 'package:spotiflac/services/download_queue_persistence.dart';
-import 'package:spotiflac/providers/download_progress.dart';
-import 'package:spotiflac/services/download_file_finalizer.dart';
-import 'package:spotiflac/services/download_container_finalizer.dart';
-import 'package:spotiflac/services/download_completion_audio.dart';
-import 'package:spotiflac/services/download_metadata_resolver.dart';
-import 'package:spotiflac/services/download_metadata_embedding.dart';
-import 'package:spotiflac/services/download_saf_file_replacer.dart';
-import 'package:spotiflac/services/download_connectivity_policy.dart';
-import 'package:spotiflac/services/download_keep_awake.dart';
-import 'package:spotiflac/services/download_scheduler.dart';
-import 'package:spotiflac/services/source_deletion_events.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/download_request_payload.dart';
-import 'package:spotiflac/services/folder_path_template.dart';
-import 'package:spotiflac/services/download_motion_artwork_source.dart';
-import 'package:spotiflac/services/ffmpeg_service.dart';
-import 'package:spotiflac/services/hires_check_service.dart';
-import 'package:spotiflac/services/replaygain_service.dart';
-import 'package:spotiflac/services/album_replaygain_readiness.dart';
-import 'package:spotiflac/services/notification_service.dart';
-import 'package:spotiflac/services/verification_notification.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/desktop_folders.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/utils/string_utils.dart';
-import 'package:spotiflac/utils/audio_format_utils.dart';
-import 'package:spotiflac/utils/int_utils.dart';
-import 'package:spotiflac/utils/path_match_keys.dart';
-import 'package:spotiflac/utils/extension_auth_launcher.dart';
-import 'package:spotiflac/utils/download_error_type.dart';
-import 'package:spotiflac/utils/lyrics_metadata_helper.dart';
-import 'package:spotiflac/utils/progress_stream_poller.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/download_result.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart'
+    show localLibraryProvider;
+import 'package:mornye/providers/download_lyrics_translation_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/player_motion_artwork_provider.dart';
+import 'package:mornye/providers/download_verification_retry_guard.dart';
+import 'package:mornye/providers/download_queue_state.dart';
+import 'package:mornye/providers/download_queue_policy.dart';
+import 'package:mornye/services/app_actions.dart';
+import 'package:mornye/services/download_queue_persistence.dart';
+import 'package:mornye/providers/download_progress.dart';
+import 'package:mornye/services/download_file_finalizer.dart';
+import 'package:mornye/services/download_container_finalizer.dart';
+import 'package:mornye/services/download_completion_audio.dart';
+import 'package:mornye/services/download_metadata_resolver.dart';
+import 'package:mornye/services/download_metadata_embedding.dart';
+import 'package:mornye/services/download_saf_file_replacer.dart';
+import 'package:mornye/services/download_connectivity_policy.dart';
+import 'package:mornye/services/connectivity_monitor.dart';
+import 'package:mornye/services/download_keep_awake.dart';
+import 'package:mornye/services/download_scheduler.dart';
+import 'package:mornye/services/download_retry_backoff.dart';
+import 'package:mornye/services/source_deletion_events.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/download_request_payload.dart';
+import 'package:mornye/services/folder_cover_file.dart';
+import 'package:mornye/services/folder_path_template.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_reorganizer.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/download_motion_artwork_source.dart';
+import 'package:mornye/services/ffmpeg_conversion.dart';
+import 'package:mornye/services/ffmpeg_decryption.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_probe.dart';
+import 'package:mornye/services/hires_check_service.dart';
+import 'package:mornye/services/replaygain_service.dart';
+import 'package:mornye/services/album_replaygain_readiness.dart';
+import 'package:mornye/services/notification_service.dart';
+import 'package:mornye/services/verification_notification.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/desktop_folders.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/saf_display_path.dart';
+import 'package:mornye/utils/service_track_link.dart';
+import 'package:mornye/utils/string_utils.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/audio_conversion_utils.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/path_match_keys.dart';
+import 'package:mornye/controllers/extension_auth_launcher.dart';
+import 'package:mornye/utils/download_error_type.dart';
+import 'package:mornye/utils/lyrics_metadata_helper.dart';
+import 'package:mornye/utils/progress_stream_poller.dart';
+import 'package:mornye/utils/user_facing_error.dart' show isRateLimitMessage;
 
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/services/native_download_history.dart';
-import 'package:spotiflac/services/native_download_worker_monitor.dart';
+import 'package:mornye/providers/deleted_library_files.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/services/native_download_history.dart';
+import 'package:mornye/services/native_download_worker_monitor.dart';
 
-export 'package:spotiflac/providers/download_history_provider.dart';
-export 'package:spotiflac/providers/download_queue_policy.dart';
-export 'package:spotiflac/providers/download_queue_state.dart';
-export 'package:spotiflac/services/download_metadata_resolver.dart'
+export 'package:mornye/providers/download_history_provider.dart';
+export 'package:mornye/providers/download_queue_policy.dart';
+export 'package:mornye/providers/download_queue_state.dart';
+export 'package:mornye/services/download_metadata_resolver.dart'
     show copyTrackWithResolvedMetadata;
-export 'package:spotiflac/services/download_queue_persistence.dart'
+export 'package:mornye/services/download_queue_persistence.dart'
     show encodeDownloadQueueItemForPersistence, downloadQueuePersistenceStatus;
 
-export 'package:spotiflac/services/history_database.dart'
+export 'package:mornye/services/history_database.dart'
     show HistoryLookupRequest, HistoryBatchLookupRequest;
+export 'package:mornye/services/library_reorganizer.dart'
+    show
+        LibraryReorganizationMove,
+        LibraryReorganizationPlan,
+        LibraryReorganizationResult;
 
 part 'download_queue_provider_paths.dart';
 part 'download_queue_provider_progress.dart';
@@ -79,18 +103,19 @@ part 'download_queue_provider_replaygain.dart';
 part 'download_queue_provider_embedding.dart';
 part 'download_queue_provider_single_item.dart';
 part 'download_queue_provider_hires_check.dart';
+part 'download_queue_provider_reorganize.dart';
 
 final _log = AppLogger('DownloadQueue');
 
 final _invalidFolderChars = RegExp(r'[<>:"/\\|?*]');
-final _trimDotsAndSpacesRegex = RegExp(r'^[. ]+|[. ]+$');
-final _trimUnderscoresAndSpacesRegex = RegExp(r'^[_ ]+|[_ ]+$');
+// One set, so trimming one character cannot leave "." or ".." behind.
+final _trimNameEdgesRegex = RegExp(r'^[._ ]+|[._ ]+$');
 final _multiWhitespaceRegex = RegExp(r'\s+');
 final _multiUnderscoreRegex = RegExp(r'_+');
 
 double _log10(num x) => log(x) / ln10;
 final _yearRegex = RegExp(r'^(\d{4})');
-const _defaultOutputFolderName = 'SpotiFLAC';
+const _defaultOutputFolderName = 'Mornye';
 const _defaultAndroidDownloadSubpath = 'Download/$_defaultOutputFolderName';
 const _maxSafFilenameUtf8Bytes = 180;
 const _maxSafDirSegmentUtf8Bytes = 120;
@@ -106,6 +131,16 @@ final _explicitQualityFilenameTokenPattern = RegExp(
   r'\{(?:quality|quality_variant)\}',
   caseSensitive: false,
 );
+
+extension on DownloadItem {
+  DownloadItem resetToQueued() => copyWith(
+    status: DownloadStatus.queued,
+    progress: 0,
+    speedMBps: 0,
+    bytesReceived: 0,
+    bytesTotal: 0,
+  );
+}
 
 class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
   late final _queuePersistence = DownloadQueuePersistence(
@@ -151,6 +186,10 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
   int _totalQueuedAtStart = 0;
   int _completedInSession = 0;
   int _failedInSession = 0;
+
+  /// What the run has finished so far, kept until the next one starts.
+  ({int completed, int failed}) runResults() =>
+      (completed: _completedInSession, failed: _failedInSession);
   int _queueItemSequence = 0;
   bool _isLoaded = false;
   Completer<void> _queueRestored = Completer<void>();
@@ -188,10 +227,14 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
   bool _networkPausedByWifiOnly = false;
   final Set<String> _locallyCancelledItemIds = {};
   final Set<String> _pausePendingItemIds = {};
+  final Map<String, Future<void>> _nativeCancelRequests = {};
+  final Map<String, Future<void>> _activeDownloadAttempts = {};
+  final Set<String> _retryingItemIds = {};
   final DownloadVerificationRetryGuard _verificationRetryGuard =
       DownloadVerificationRetryGuard();
   final DownloadVerificationWaitCoordinator _verificationWaitCoordinator =
       DownloadVerificationWaitCoordinator();
+  final DownloadRetryBackoff _rateLimitBackoff = DownloadRetryBackoff();
   final Set<String> _rateLimitRetriedItemIds = {};
   String? _activeNativeWorkerRunId;
   bool get _hasActiveAndroidNativeWorker =>
@@ -226,9 +269,14 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       }
     });
 
+    AppActionService.instance.onDownloads = _controlFromSystem;
     ref.onDispose(() {
+      if (AppActionService.instance.onDownloads == _controlFromSystem) {
+        AppActionService.instance.onDownloads = null;
+      }
       if (!_queueRestored.isCompleted) _queueRestored.complete();
       _verificationWaitCoordinator.cancelAll();
+      _rateLimitBackoff.cancelAll();
       _progressPoller.stop();
       _connectivitySub?.cancel();
       _connectivitySub = null;
@@ -370,13 +418,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
             if (!requeueItemIds.contains(item.id)) {
               return item;
             }
-            return item.copyWith(
-              status: DownloadStatus.queued,
-              progress: 0,
-              speedMBps: 0,
-              bytesReceived: 0,
-              bytesTotal: 0,
-            );
+            return item.resetToQueued();
           })
           .toList(growable: false);
       if (state.isProcessing) {
@@ -476,29 +518,26 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       return normalized;
     }
 
-    final replacement = ref
-        .read(extensionProvider.notifier)
-        .replacedBuiltInDownloadProviderFor(normalized);
-    if (replacement != null && replacement.isNotEmpty) {
-      return replacement;
-    }
-
-    return normalized;
+    // Keep unavailable selections until execution, when extensions are ready
+    // and we know the current Auto Fallback settings.
+    return ref
+            .read(extensionProvider)
+            .queuedDownloadService(
+              normalized,
+              autoFallback: false,
+              fallbackIds: null,
+            ) ??
+        normalized;
   }
 
-  bool _hasActiveDownloadProvider(String service) {
-    final normalized = service.trim();
-    if (normalized.isEmpty) {
-      return false;
-    }
-
-    final extensionState = ref.read(extensionProvider);
-    return extensionState.extensions.any(
-      (ext) =>
-          ext.enabled &&
-          ext.hasDownloadProvider &&
-          ext.id.toLowerCase() == normalized.toLowerCase(),
-    );
+  String? _availableQueuedService(String service) {
+    return ref
+        .read(extensionProvider)
+        .queuedDownloadService(
+          service,
+          autoFallback: state.autoFallback,
+          fallbackIds: ref.read(settingsProvider).downloadFallbackExtensionIds,
+        );
   }
 
   /// Builds the backend [DownloadRequestPayload] shared by the native-worker
@@ -576,14 +615,15 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       coverUrl: settings.embedMetadata ? (track.coverUrl ?? '') : '',
       coverMaxDimension: settings.embeddedCoverMaxDimension,
       outputDir: outputDir,
-      albumFolderTemplate: _unresolvedAlbumFolderTemplate(
-        track,
-        item,
-        settings,
-      ),
+      // A network download stages in a directory named for the queue item.
+      // Its album folder belongs on the share, outside this local request.
+      albumFolderTemplate: item.networkDownloadFolder.isNotEmpty
+          ? ''
+          : _unresolvedAlbumFolderTemplate(track, item, settings),
       filenameFormat: filenameFormat,
       quality: quality,
       embedMetadata: settings.embedMetadata,
+      excludedDownloadTags: settings.excludedDownloadTags,
       artistTagMode: settings.artistTagMode,
       metadataSeparators: settings.metadataSeparators,
       embedLyrics:
@@ -601,6 +641,14 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       autoConvertBitrate: normalizeAutoConvertBitrate(
         settings.autoConvertBitrate,
       ),
+      autoConvertMaxBitDepth: normalizeAutoConvertBitDepth(
+        settings.autoConvertMaxBitDepth,
+      ),
+      autoConvertMaxSampleRate: normalizeAutoConvertSampleRate(
+        settings.autoConvertMaxSampleRate,
+      ),
+      autoConvertSmartDither: settings.autoConvertSmartDither,
+      autoConvertSmartDitherHighPass: settings.autoConvertSmartDitherHighPass,
       trackNumber: normalizedTrackNumber,
       playlistPosition: _validPlaylistPosition(item),
       discNumber: normalizedDiscNumber,
@@ -721,6 +769,9 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     String? qualityOverride,
     String? playlistName,
     int? playlistPosition,
+
+    /// Saves beside an existing file of the same name instead of skipping.
+    bool keepBoth = false,
   }) {
     final settings = ref.read(settingsProvider);
     updateSettings(settings);
@@ -729,13 +780,13 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     final id = _newQueueItemId(track, takenIds: takenIds);
     final item = DownloadItem(
       id: id,
-      track: track,
+      track: queuedDownloadTrack(track),
       service: _normalizeQueuedService(service),
       createdAt: DateTime.now(),
       qualityOverride: qualityOverride,
       playlistName: playlistName,
       playlistPosition: playlistPosition,
-      preserveQualityVariant: settings.allowQualityVariants,
+      preserveQualityVariant: keepBoth || settings.allowQualityVariants,
       networkDownloadFolder: settings.networkDownloadFolder,
     );
 
@@ -751,23 +802,34 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
   /// Enqueues a selection without album-batch normalization or naming rules.
   /// Equivalent to separate [addToQueue] calls, with one queue publication.
-  void addIndividualTracksToQueue(List<Track> tracks, String service) {
+  /// [replacesMissingFiles] holds the gone file of each track, in order.
+  void addIndividualTracksToQueue(
+    List<Track> tracks,
+    String service, {
+    String? qualityOverride,
+    List<String> replacesMissingFiles = const [],
+  }) {
     if (tracks.isEmpty) return;
     final settings = ref.read(settingsProvider);
     final normalizedService = _normalizeQueuedService(service);
     final takenIds = state.items.map((item) => item.id).toSet();
     final newItems = <DownloadItem>[];
-    for (final track in tracks) {
+    for (final (index, track) in tracks.indexed) {
       final id = _newQueueItemId(track, takenIds: takenIds);
       takenIds.add(id);
+      final replaced = replacesMissingFiles.elementAtOrNull(index) ?? '';
       newItems.add(
         DownloadItem(
           id: id,
-          track: track,
+          track: queuedDownloadTrack(track),
           service: normalizedService,
           createdAt: DateTime.now(),
-          preserveQualityVariant: settings.allowQualityVariants,
+          qualityOverride: qualityOverride,
+          // A song that lost its file has nothing to stand beside.
+          preserveQualityVariant:
+              replaced.isEmpty && settings.allowQualityVariants,
           networkDownloadFolder: settings.networkDownloadFolder,
+          replacesMissingFile: replaced,
         ),
       );
     }
@@ -830,7 +892,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
         newItems.add(
           DownloadItem(
             id: id,
-            track: track,
+            track: queuedDownloadTrack(track),
             service: normalizedService ??= _normalizeQueuedService(service),
             createdAt: DateTime.now(),
             qualityOverride: qualityOverride,
@@ -897,6 +959,23 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
     state = state.withItemReplacements({index: next});
 
+    if (status == DownloadStatus.completed &&
+        current.status != DownloadStatus.completed) {
+      _translateLyricsOf(next);
+      unawaited(_dropReplacedEntries(next.replacesMissingFile));
+      final settings = ref.read(settingsProvider);
+      final path = next.filePath;
+      if (Platform.isAndroid &&
+          settings.localLibraryEnabled &&
+          !settings.saveDownloadHistory &&
+          path != null &&
+          isContentUri(path)) {
+        unawaited(
+          ref.read(localLibraryProvider.notifier).indexDownloadedDocument(path),
+        );
+      }
+    }
+
     if (Platform.isAndroid && status == DownloadStatus.finalizing) {
       PlatformBridge.clearItemProgress(id).catchError((_) {});
       final queueCount = state.lookup.queuedCount;
@@ -917,11 +996,56 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     }
   }
 
+  /// The new file has its own entry, so the one of the gone [path] would be a
+  /// dead second. It stays when the file is back or cannot be asked about.
+  Future<void> _dropReplacedEntries(String path) async {
+    if (path.isEmpty) return;
+    try {
+      if ((await fileExistenceByPath([path]))[path] != false) return;
+      if (!ref.mounted) return;
+      await removeDeletedLibraryFileEntries(ref.container, [path]);
+    } catch (error) {
+      _log.w('Could not remove the entry of a replaced file: $error');
+    }
+  }
+
+  /// Hands a finished download to Translate Downloads while it is on.
+  void _translateLyricsOf(DownloadItem item) {
+    final source = item.filePath;
+    if (source == null ||
+        source.isEmpty ||
+        !ref.read(settingsProvider).lyricsTranslateDownloads) {
+      return;
+    }
+    ref.read(downloadLyricsTranslatorProvider).enqueue((
+      source: source,
+      title: item.track.name,
+      artist: item.track.artistName,
+    ));
+  }
+
   void _recordFailedDownload(
     String id, {
     required String error,
     required DownloadErrorType errorType,
+    int? providersTried,
+    String? service,
   }) {
+    final providerId = service?.trim() ?? '';
+    if (errorType == DownloadErrorType.notFound &&
+        providersTried == 1 &&
+        providerId.isNotEmpty) {
+      final name = ref
+          .read(extensionProvider)
+          .extensions
+          .where((extension) => extension.id == providerId)
+          .firstOrNull
+          ?.displayName
+          .trim();
+      error = notFoundOnProvider(
+        name == null || name.isEmpty ? providerId : name,
+      );
+    }
     updateItemStatus(
       id,
       DownloadStatus.failed,
@@ -955,21 +1079,34 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     _saveQueueToStorage();
   }
 
-  void updateProgress(String id, double progress, {double? speedMBps}) {
-    final item = state.lookup.byItemId[id];
-    if (item == null) return;
-    if (item.status == DownloadStatus.skipped ||
-        item.status == DownloadStatus.completed ||
-        item.status == DownloadStatus.failed) {
-      return;
-    }
-    updateItemStatus(
-      id,
-      DownloadStatus.downloading,
-      progress: progress,
-      speedMBps: speedMBps,
-    );
-  }
+  @visibleForTesting
+  String relativeOutputDirFor(
+    Track track,
+    AppSettings settings, {
+    String? customFolderPath,
+    String? playlistName,
+  }) => _buildRelativeOutputDir(
+    track,
+    settings,
+    customFolderPath: customFolderPath,
+    playlistName: playlistName,
+  );
+
+  @visibleForTesting
+  Future<bool> holdsAlbumFilesFor(
+    DownloadItem item,
+    AppSettings settings, {
+    required String filePath,
+    String? relativeDir,
+    String quality = 'LOSSLESS',
+  }) => _holdsAlbumFiles(
+    item.track,
+    item,
+    settings,
+    quality,
+    filePath: filePath,
+    relativeDir: relativeDir,
+  );
 
   DownloadItem? _findItemById(String id) {
     return state.lookup.byItemId[id];
@@ -992,13 +1129,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
               item.status == DownloadStatus.skipped) {
             return item;
           }
-          return item.copyWith(
-            status: DownloadStatus.queued,
-            progress: 0,
-            speedMBps: 0,
-            bytesReceived: 0,
-            bytesTotal: 0,
-          );
+          return item.resetToQueued();
         })
         .toList(growable: false);
 
@@ -1013,8 +1144,37 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
   void _requestNativeCancel(String id) {
     _verificationWaitCoordinator.cancelItem(id);
-    PlatformBridge.cancelDownload(id).catchError((_) {});
+    _rateLimitBackoff.cancelItem(id);
+    final previous = _nativeCancelRequests[id] ?? Future<void>.value();
+    final request = previous
+        .then((_) => PlatformBridge.cancelDownload(id))
+        .catchError((Object error) => _log.w('Could not cancel $id: $error'));
+    _nativeCancelRequests[id] = request;
+    unawaited(
+      request.whenComplete(() {
+        if (identical(_nativeCancelRequests[id], request)) {
+          _nativeCancelRequests.remove(id);
+        }
+      }),
+    );
     PlatformBridge.clearItemProgress(id).catchError((_) {});
+  }
+
+  Future<void> _finishPausedDownload(String id) async {
+    try {
+      final cancellation = _nativeCancelRequests[id];
+      if (cancellation != null) await cancellation;
+      // Pausing before the backend acquires a lease, or after it releases
+      // one, leaves an idle cancel flag. Reset it only after this attempt and
+      // its cancellation have finished, before the scheduler can restart it.
+      if (_findItemById(id) != null && !_isLocallyCancelled(id)) {
+        await PlatformBridge.resetDownloadCancel(id);
+      }
+    } catch (error) {
+      _log.w('Could not reset paused download $id: $error');
+    } finally {
+      _pausePendingItemIds.remove(id);
+    }
   }
 
   void cancelItem(String id) {
@@ -1100,6 +1260,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       _locallyCancelledItemIds.addAll(activeIds);
       for (final id in activeIds) {
         _verificationWaitCoordinator.cancelItem(id);
+        _rateLimitBackoff.cancelItem(id);
       }
       unawaited(PlatformBridge.cancelDownloads(activeIds));
     }
@@ -1152,6 +1313,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
             // A second cancel can arrive after it unwinds and leave a flag
             // that aborts the resumed download before it starts.
             _verificationWaitCoordinator.cancelItem(id);
+            _rateLimitBackoff.cancelItem(id);
           } else {
             _requestNativeCancel(id);
           }
@@ -1179,12 +1341,61 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
         PlatformBridge.resumeNativeDownloadWorker().catchError((_) {});
       }
       state = state.copyWith(isPaused: false);
+      _pausedFromSystem = false;
       _persistUserPausedQueue(false);
       _log.i('Queue resumed');
       if (state.queuedCount > 0 && !state.isProcessing) {
         Future.microtask(() => _processQueue());
       }
     }
+  }
+
+  /// Set while the queue waits because of a Pause outside the app, where
+  /// Resume has to stay within reach.
+  bool _pausedFromSystem = false;
+
+  bool _controlFromSystem(DownloadControl control) {
+    switch (control) {
+      case DownloadControl.pause:
+        if (!state.isProcessing || state.isPaused) return state.isPaused;
+        _pausedFromSystem = true;
+        pauseQueue();
+        return true;
+      case DownloadControl.resume:
+        if (state.queuedCount == 0) return false;
+        resumeQueue();
+        return true;
+      case DownloadControl.cancel:
+        return cancelQueue();
+    }
+  }
+
+  /// Stops every running and queued download. The songs stay in the list,
+  /// where each can be tried again. Returns false when there was none.
+  bool cancelQueue() {
+    final ids = [
+      for (final item in state.items)
+        if (item.status == DownloadStatus.queued ||
+            item.status == DownloadStatus.downloading ||
+            item.status == DownloadStatus.finalizing)
+          item.id,
+    ];
+    if (ids.isEmpty) return false;
+    for (final id in ids) {
+      _verificationWaitCoordinator.cancelItem(id);
+      _rateLimitBackoff.cancelItem(id);
+      cancelItem(id);
+    }
+    if (_hasActiveAndroidNativeWorker) {
+      PlatformBridge.cancelNativeDownloadWorker().catchError((_) {});
+    }
+    if (state.isPaused) {
+      state = state.copyWith(isPaused: false);
+      _pausedFromSystem = false;
+      _persistUserPausedQueue(false);
+    }
+    _notificationService.cancelDownloadNotification();
+    return true;
   }
 
   void togglePause() {
@@ -1208,7 +1419,25 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       return;
     }
 
+    if (!_retryingItemIds.add(id)) return;
+    try {
+      await _retryItem(item);
+    } finally {
+      _retryingItemIds.remove(id);
+    }
+  }
+
+  Future<void> _retryItem(DownloadItem item) async {
+    final id = item.id;
     _log.i('Retrying item: ${item.track.name} (id: $id)');
+    await _waitForCancelledDownloadAttempts([id]);
+    if (!ref.mounted) return;
+    final pending = _findItemById(id);
+    if (pending == null ||
+        (pending.status != DownloadStatus.failed &&
+            pending.status != DownloadStatus.skipped)) {
+      return;
+    }
     // A cancel issued while the item never started leaves a pre-registered
     // flag in the backend that the next attempt would consume and abort
     // instantly; the user asked for a retry, so drop it first.
@@ -1218,6 +1447,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       _log.w('Failed to reset cancel flag for $id: $e');
       return;
     }
+    if (!ref.mounted) return;
     final current = state.items.where((i) => i.id == id).firstOrNull;
     if (current == null ||
         (current.status != DownloadStatus.failed &&
@@ -1234,9 +1464,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
     final items = state.items.map((i) {
       if (i.id == id) {
-        return i.copyWith(
-          status: DownloadStatus.queued,
-          progress: 0,
+        return i.resetToQueued().copyWith(
           error: null,
           errorType: null,
           filePath: null,
@@ -1261,6 +1489,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
           (item) =>
               (item.status == DownloadStatus.failed ||
                   item.status == DownloadStatus.skipped) &&
+              !_retryingItemIds.contains(item.id) &&
               (!networkOnly || item.errorType == DownloadErrorType.network),
         )
         .map((item) => item.id)
@@ -1270,8 +1499,26 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       return;
     }
 
+    _retryingItemIds.addAll(failedIds);
+    try {
+      await _retryFailedItems(failedIds);
+    } finally {
+      _retryingItemIds.removeAll(failedIds);
+    }
+  }
+
+  Future<void> _retryFailedItems(Set<String> failedIds) async {
     _log.i('Retrying ${failedIds.length} failed download(s)');
-    final retryableIds = await PlatformBridge.resetDownloadCancels(failedIds);
+    await _waitForCancelledDownloadAttempts(failedIds);
+    if (!ref.mounted) return;
+    final pendingIds = failedIds.where((id) {
+      final item = _findItemById(id);
+      return item != null &&
+          (item.status == DownloadStatus.failed ||
+              item.status == DownloadStatus.skipped);
+    }).toSet();
+    if (pendingIds.isEmpty) return;
+    final retryableIds = await PlatformBridge.resetDownloadCancels(pendingIds);
     if (!ref.mounted || retryableIds.isEmpty) return;
     _locallyCancelledItemIds.removeAll(retryableIds);
     _pausePendingItemIds.removeAll(retryableIds);
@@ -1290,12 +1537,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
           }
           _verificationRetryGuard.clearItem(item.id);
           _rateLimitRetriedItemIds.remove(item.id);
-          return item.copyWith(
-            status: DownloadStatus.queued,
-            progress: 0,
-            speedMBps: 0,
-            bytesReceived: 0,
-            bytesTotal: 0,
+          return item.resetToQueued().copyWith(
             error: null,
             errorType: null,
             filePath: null,
@@ -1309,6 +1551,23 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
     if (!state.isProcessing) {
       Future.microtask(() => _processQueue());
+    }
+  }
+
+  Future<void> _waitForCancelledDownloadAttempts(Iterable<String> ids) async {
+    // A cancelled row becomes retryable before its writer and native cancel
+    // finish. Both must settle before resetting the flag or publishing a new
+    // attempt, otherwise the old result can overwrite the retried row.
+    while (true) {
+      final pending = <Future<void>>{
+        for (final id in ids) ...[
+          ?_nativeCancelRequests[id],
+          ?_activeDownloadAttempts[id],
+        ],
+      };
+      if (pending.isEmpty) return;
+      await Future.wait(pending);
+      if (!ref.mounted) return;
     }
   }
 
@@ -1358,13 +1617,12 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
   }
 
   void removeItem(String id) {
-    final removedItem = state.items.where((item) => item.id == id).firstOrNull;
+    final removedItem = state.lookup.byItemId[id];
     _locallyCancelledItemIds.remove(id);
     state = state.withoutItem(id);
     _saveQueueToStorage();
 
-    // Clean stale album RG entries when a track is removed from the queue.
-    // Only purge for items that were NOT completed — completed items' RG data
+    // Only purge for items that were NOT completed: completed items' RG data
     // must survive removal because album gain is computed after the last track
     // finishes, by which time earlier completed tracks have been removed.
     if (removedItem != null && removedItem.status != DownloadStatus.completed) {
@@ -1432,7 +1690,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       final buffer = StringBuffer();
 
       if (!fileExists) {
-        buffer.writeln('# SpotiFLAC Failed Downloads');
+        buffer.writeln('# Mornye Failed Downloads');
         buffer.writeln('# Date: $dateStr');
         buffer.writeln('#');
         buffer.writeln('# Format: [Time] Track - Artist | URL | Error');
@@ -1444,12 +1702,10 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
       for (final item in failedItems) {
         final track = item.track;
-        final spotifyUrl = track.id.startsWith('deezer:')
-            ? 'https://www.deezer.com/track/${track.id.substring(7)}'
-            : 'https://open.spotify.com/track/${track.id}';
+        final url = serviceTrackLinkFor(track)?.webUrl ?? '';
         final error = item.error ?? 'Unknown error';
         buffer.writeln(
-          '[$timeStr] ${track.name} - ${track.artistName} | $spotifyUrl | $error',
+          '[$timeStr] ${track.name} - ${track.artistName} | $url | $error',
         );
       }
 
@@ -1473,9 +1729,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     if (isExtensionVerificationRequired(errorMsg)) {
       return DownloadErrorType.verificationRequired;
     }
-    if (errorMsg.contains('429') ||
-        lowerMsg.contains('rate limit') ||
-        lowerMsg.contains('too many requests')) {
+    if (isRateLimitMessage(errorMsg)) {
       return DownloadErrorType.rateLimit;
     }
     if (lowerMsg.contains('not found') ||
@@ -1525,7 +1779,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
         if (Platform.isAndroid) {
           await PlatformBridge.stopDownloadService();
         } else if (Platform.isIOS) {
-          await PlatformBridge.endBackgroundDownloadTask();
+          await _notificationService.endIosDownloadWork(success: false);
         }
         await downloadKeepAwake.end();
       } catch (cleanupError, cleanupStack) {
@@ -1619,9 +1873,11 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     }
     if (settings.downloadNetworkMode == 'wifi_only') {
       final connectivityResult = await Connectivity().checkConnectivity();
-      final hasWifi = connectivityResult.contains(ConnectivityResult.wifi);
-      if (!hasWifi) {
-        _log.w('WiFi-only mode enabled but no WiFi connection. Queue paused.');
+      if (!DownloadConnectivityPolicy.allowsWifiOnly(
+        connectivityResult,
+        desktop: isDesktopPlatform,
+      )) {
+        _log.w('No eligible connection for WiFi-only downloads. Queue paused.');
         _networkPausedByWifiOnly = true;
         _startConnectivityMonitoring();
         state = state.copyWith(isProcessing: false, isPaused: true);
@@ -1685,9 +1941,14 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
       }
     }
 
-    // iOS: request a background execution window (no foreground service).
     if (Platform.isIOS && _totalQueuedAtStart > 0) {
-      await PlatformBridge.beginBackgroundDownloadTask();
+      await _notificationService.beginIosDownloadWork(
+        count: _totalQueuedAtStart,
+        trackName: state.items
+            .firstWhere((item) => item.status == DownloadStatus.queued)
+            .track
+            .name,
+      );
     }
 
     // Desktop: keep the computer from idle sleeping until the queue stops.
@@ -1761,7 +2022,7 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
         );
         failQueuedDownloads(error: downloadFolderAccessLostErrorMessage);
         state = state.copyWith(isProcessing: false);
-        await PlatformBridge.endBackgroundDownloadTask();
+        await _notificationService.endIosDownloadWork(success: false);
         return;
       }
     }
@@ -1788,7 +2049,11 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
 
     if (Platform.isAndroid) {
       try {
-        await PlatformBridge.stopDownloadService();
+        await PlatformBridge.stopDownloadService(
+          pausedSongs: stoppedWhilePaused && _pausedFromSystem
+              ? state.queuedCount
+              : 0,
+        );
         _log.d('Foreground service stopped');
       } catch (e) {
         _log.e('Failed to stop foreground service: $e');
@@ -1796,7 +2061,13 @@ class DownloadQueueNotifier extends Notifier<DownloadQueueState> {
     }
 
     if (Platform.isIOS) {
-      await PlatformBridge.endBackgroundDownloadTask();
+      final waitsOutside =
+          stoppedWhilePaused &&
+          (_pausedFromSystem || _iosBackgroundExecutionExpired);
+      await _notificationService.endIosDownloadWork(
+        success: !stoppedWhilePaused,
+        pausedSongs: waitsOutside ? state.queuedCount : 0,
+      );
     }
 
     await downloadKeepAwake.end();

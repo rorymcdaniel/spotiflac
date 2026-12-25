@@ -1,88 +1,148 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
-
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:flutter/cupertino.dart' show CupertinoButton, CupertinoIcons;
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/app_icon_button.dart';
-import 'package:spotiflac/widgets/app_loading_indicator.dart';
-import 'package:spotiflac/widgets/app_snack_bar.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
-import 'package:spotiflac/widgets/re_enrich_review_sheet.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/services/batch_metadata_re_enrich.dart';
+import 'package:mornye/widgets/re_enrich_candidate_sheet.dart';
+import 'package:mornye/widgets/re_enrich_review_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/services/deleted_library_files.dart';
-import 'package:spotiflac/services/file_access_check.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/utils/re_enrich_result.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:mornye/services/file_access_check.dart';
+import 'package:mornye/services/network_file_editor.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/network_library_scanner.dart';
+import 'package:mornye/services/metadata_cover_resources.dart';
+import 'package:mornye/services/metadata_persistence_service.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/lyrics_sidecar.dart';
+import 'package:mornye/services/cue_split_library_service.dart';
+import 'package:mornye/services/link/features/link_save_offline.dart';
+import 'package:mornye/widgets/network_offline_actions.dart';
+import 'package:mornye/widgets/network_upload_actions.dart';
+import 'package:mornye/widgets/device_transfer_sheet.dart';
+import 'package:mornye/providers/network_upload_provider.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/re_enrich_result.dart';
+import 'package:mornye/utils/service_track_link.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/playback_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/music_player_service.dart'
+import 'package:mornye/providers/deleted_library_files.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/playback_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/player_motion_artwork_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/song_leftovers_provider.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/music_player_service.dart'
     show readPlaybackFileMetadataWithRetry;
-import 'package:spotiflac/services/downloaded_embedded_cover_resolver.dart';
-import 'package:spotiflac/services/ffmpeg_service.dart';
-import 'package:spotiflac/services/replaygain_service.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/audio_conversion_utils.dart';
-import 'package:spotiflac/utils/audio_format_utils.dart';
-import 'package:spotiflac/utils/artist_utils.dart';
-import 'package:spotiflac/utils/cover_art_utils.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/lyrics_metadata_helper.dart';
-import 'package:spotiflac/utils/mime_utils.dart';
-import 'package:spotiflac/utils/image_cache_utils.dart';
+import 'package:mornye/services/downloaded_embedded_cover_resolver.dart';
+import 'package:mornye/services/ffmpeg_conversion.dart';
+import 'package:mornye/services/ffmpeg_metadata.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_probe.dart';
+import 'package:mornye/services/replaygain_service.dart';
+import 'package:mornye/services/source_deletion_events.dart';
+import 'package:mornye/services/source_metadata_events.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/audio_conversion_utils.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/desktop_folders.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/lyrics_metadata_helper.dart';
+import 'package:mornye/utils/mime_utils.dart';
+import 'package:mornye/utils/image_cache_utils.dart';
 
-import 'package:spotiflac/utils/string_utils.dart';
-import 'package:spotiflac/utils/user_facing_error.dart';
-import 'package:spotiflac/utils/int_utils.dart';
-import 'package:spotiflac/utils/isrc_utils.dart';
-import 'package:spotiflac/utils/nav_bar_inset.dart';
-import 'package:spotiflac/utils/re_enrich_release_policy.dart';
-import 'package:spotiflac/utils/saf_display_path.dart';
-import 'package:spotiflac/theme/cover_palette.dart' show HeaderPalette;
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
-import 'package:spotiflac/widgets/album_detail_header.dart'
-    show HeaderMetaRow, HeaderMetaItem, HeaderCircleButton, HeaderFilledButton;
-import 'package:spotiflac/widgets/desktop/context_menu.dart';
-import 'package:spotiflac/widgets/spotiflac_context_menu.dart';
-import 'package:spotiflac/widgets/spotiflac_metadata_row.dart';
-import 'package:spotiflac/widgets/player_artwork.dart';
-import 'package:spotiflac/widgets/audio_analysis_widget.dart';
-import 'package:spotiflac/widgets/hires_check_card.dart';
-import 'package:spotiflac/widgets/audio_quality_badges.dart';
-import 'package:spotiflac/widgets/batch_convert_sheet.dart';
-import 'package:spotiflac/widgets/cached_cover_image.dart';
-import 'package:spotiflac/widgets/open_on_platform_sheet.dart';
-import 'package:spotiflac/widgets/metadata_barcode.dart';
-import 'package:spotiflac/widgets/scroll_edge_fade.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
-import 'package:spotiflac/constants/music_services.dart';
-import 'package:spotiflac/controllers/batch_track_actions.dart'
+import 'package:mornye/utils/string_utils.dart';
+import 'package:mornye/utils/user_facing_error.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/isrc_utils.dart';
+import 'package:mornye/utils/nav_bar_inset.dart';
+import 'package:mornye/utils/re_enrich_release_policy.dart';
+import 'package:mornye/utils/saf_display_path.dart';
+import 'package:mornye/theme/cover_palette.dart' show HeaderPalette;
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/page_transitions.dart';
+import 'package:mornye/theme/mornye_icons.dart';
+import 'package:mornye/widgets/album_detail_header.dart'
+    show
+        AlbumDetailHeader,
+        HeaderMetaRow,
+        HeaderMetaItem,
+        HeaderCircleButton,
+        HeaderFilledButton,
+        mornyeCenteredTitleOffset;
+import 'package:mornye/widgets/desktop/context_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_info_section.dart';
+import 'package:mornye/widgets/desktop/desktop_link_transfer_actions.dart';
+import 'package:mornye/widgets/desktop/desktop_page_controls.dart'
+    show DesktopHairline;
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart'
+    show DesktopSheetButtons;
+import 'package:mornye/widgets/desktop/track_table.dart' show TrackTableLayout;
+import 'package:mornye/widgets/settings_form.dart' show SettingsFormPushButton;
+import 'package:mornye/utils/reveal_in_file_manager.dart';
+import 'package:mornye/widgets/desktop/reveal_action.dart';
+import 'package:mornye/widgets/desktop/detail_header.dart'
+    show desktopDetailBottomInset, desktopDetailSubtitleStyle;
+import 'package:mornye/widgets/error_card.dart';
+import 'package:mornye/widgets/expressive_button_group.dart';
+import 'package:mornye/widgets/link/link_actions.dart';
+import 'package:mornye/widgets/link/link_library_actions.dart';
+import 'package:mornye/services/link/features/link_track_refs.dart';
+import 'package:mornye/services/link/link_library_jobs.dart';
+import 'package:mornye/services/link/link_protocol.dart';
+import 'package:mornye/widgets/mornye_context_menu.dart';
+import 'package:mornye/widgets/mornye_metadata_row.dart';
+import 'package:mornye/widgets/audio_analysis_widget.dart';
+import 'package:mornye/widgets/audio_quality_badges.dart' show ExplicitBadge;
+import 'package:mornye/widgets/hires_check_card.dart';
+import 'package:mornye/widgets/batch_convert_sheet.dart';
+import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/cover_viewer.dart';
+import 'package:mornye/widgets/open_on_platform_sheet.dart';
+import 'package:mornye/widgets/metadata_barcode.dart';
+import 'package:mornye/widgets/scroll_edge_fade.dart';
+import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/track_card.dart' show connectedRunTitleInset;
+import 'package:mornye/constants/music_services.dart';
+import 'package:mornye/controllers/batch_track_actions.dart'
     show convertLibraryTrack;
-import 'package:spotiflac/screens/collapsing_header_scroll_mixin.dart';
-import 'package:spotiflac/screens/track_metadata_edit_sheet.dart';
-import 'package:spotiflac/utils/clickable_metadata.dart';
+import 'package:mornye/controllers/clickable_metadata.dart';
+import 'package:mornye/controllers/local_track_batch_actions.dart'
+    show BatchReEnrichRunner;
+import 'package:mornye/controllers/track_redownload.dart';
+import 'package:mornye/services/local_track_redownload_service.dart';
+import 'package:mornye/services/re_enrich_undo.dart'
+    show ReEnrichUndo, ReEnrichUndoOutcome;
+import 'package:mornye/controllers/collapsing_header_scroll_mixin.dart';
+import 'package:mornye/screens/track_metadata_edit_sheet.dart';
 
 part 'track_metadata_screen_cover.dart';
 part 'track_metadata_screen_display.dart';
 part 'track_metadata_screen_menu.dart';
-part 'track_metadata_spotiflac.dart';
+part 'track_metadata_header.dart';
 
 part 'track_metadata_cards.dart';
 part 'track_metadata_lyrics.dart';
@@ -96,8 +156,15 @@ class _MetadataItem {
   final String value;
   final String rawValue;
 
-  _MetadataItem(this.label, this.value, {String? rawValue})
-    : rawValue = rawValue ?? value;
+  /// Whether a tap copies the value, for identifiers people paste elsewhere.
+  final bool copyable;
+
+  _MetadataItem(
+    this.label,
+    this.value, {
+    String? rawValue,
+    this.copyable = false,
+  }) : rawValue = rawValue ?? value;
 }
 
 class _EmbeddedCoverPreviewCacheEntry {
@@ -169,6 +236,12 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
   bool get _isNetworkItem => cleanFilePath.startsWith('network://');
   bool _networkFileDeletable = false;
   bool get _canDeleteFile => !_isNetworkItem || _networkFileDeletable;
+  bool get _canEditMetadataFile =>
+      _fileExists && (!_isNetworkItem || _networkFileDeletable);
+
+  /// Save Cover Art and Save Lyrics write beside the song, so a NAS song
+  /// needs a connection that accepts writes (SMB or WebDAV).
+  bool get _canSaveSidecarFiles => !_isNetworkItem || _networkFileDeletable;
   bool _isDeleting = false;
   int? get _fileSize => switch (_fileAccess) {
     FileAccessFound(:final stat) => stat.size,
@@ -191,10 +264,15 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
   bool _embeddedLyricsChecked = false;
   bool _isConverting = false;
   bool _hasMetadataChanges = false;
+
+  /// The song has a state saved before its last re-enrich.
+  bool _reEnrichUndoAvailable = false;
   bool _hasLoadedResolvedAudioMetadata = false;
   bool _isTrackSwipeNavigationInFlight = false;
   int _metadataLoadGeneration = 0;
   int _metadataTransitionDirection = 0;
+  late final void Function() _unsubscribeMetadata;
+  late final void Function() _unsubscribeDeletion;
   late DownloadHistoryItem? _currentDownloadItem;
   late LocalLibraryItem? _currentLocalLibraryItem;
   late int? _currentNavigationIndex;
@@ -207,8 +285,29 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
   static final RegExp _leadingOrTrailingDots = RegExp(r'^\.+|\.+$');
   String get _coverCacheKey => _itemId;
 
+  /// The picture of the list row the cover flew in from, and its song.
+  Widget? _flownCover;
+  String? _flownCoverItem;
+
+  /// What the header's cover shows until its own picture is decoded.
+  Widget? get _landedCover => _flownCoverItem == _itemId ? _flownCover : null;
+
+  /// The header's backdrop, kept while its picture stays the same: a new
+  /// widget would make the header blur it again, mid-flight on opening.
+  Widget? _backdrop;
+  Object? _backdropKey;
+
+  /// File checks and lyrics can change independently of the song's facts.
+  Object? _phoneFactsKey;
+  Widget? _phoneFacts;
+
   /// Shared by the lyrics box and its scrollbar.
   final _lyricsScrollController = ScrollController();
+
+  /// The page's way in. What the file check finds waits for it to end: it
+  /// rebuilds the whole page, frames the flying cover would miss.
+  Animation<double>? _entrance;
+  final _entered = Completer<void>();
 
   @override
   void initState() {
@@ -216,11 +315,68 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
     _currentDownloadItem = widget.item;
     _currentLocalLibraryItem = widget.localItem;
     _currentNavigationIndex = widget.navigationIndex;
+    _unsubscribeMetadata = SourceMetadataEvents.instance.subscribe((
+      source,
+    ) async {
+      if (!mounted || source != cleanFilePath) return;
+      setState(() {
+        _metadataLoadGeneration++;
+        _hasLoadedResolvedAudioMetadata = false;
+        _editedMetadata = null;
+        _embeddedLyricsChecked = false;
+        _lyrics = null;
+        _rawLyrics = null;
+        _lyricsError = null;
+        _lyricsLoading = false;
+      });
+      await _checkFile();
+      if (mounted && source == cleanFilePath && !_isNetworkItem) {
+        unawaited(_refreshEmbeddedCoverPreview(force: true));
+      }
+    });
+    _unsubscribeDeletion = SourceDeletionEvents.instance.subscribe((
+      source,
+    ) async {
+      if (!mounted || source != cleanFilePath) return;
+      setState(() {
+        _metadataLoadGeneration++;
+        _fileAccess = const FileAccessMissing();
+      });
+    });
+    // Read after the first frame: Hero lays the page out offstage in it,
+    // where the route reports its entrance as already done.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _watchEntrance());
     unawaited(_checkFile());
+  }
+
+  void _watchEntrance() {
+    if (!mounted) return;
+    final entrance = ModalRoute.of(context)?.animation;
+    if (entrance == null || !entrance.isAnimating) {
+      _endEntrance();
+      return;
+    }
+    _entrance = entrance..addStatusListener(_entranceChanged);
+  }
+
+  void _entranceChanged(AnimationStatus status) {
+    if (status.isAnimating) return;
+    // A status listener runs before layout. Let the cover land before the
+    // file result adds the analysis cards and starts the remaining reads.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _endEntrance());
+  }
+
+  void _endEntrance() {
+    _entrance?.removeStatusListener(_entranceChanged);
+    _entrance = null;
+    if (!_entered.isCompleted) _entered.complete();
   }
 
   @override
   void dispose() {
+    _endEntrance();
+    _unsubscribeMetadata();
+    _unsubscribeDeletion();
     unawaited(_cleanupTempFileAndParentIfNotCached(_embeddedCoverPreviewPath));
     _lyricsScrollController.dispose();
     super.dispose();
@@ -228,17 +384,22 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
 
   /// setState is @protected, so the extension part files route rebuilds
   /// through this forwarder.
-  void _setState(VoidCallback fn) => setState(fn);
+  void _setState(VoidCallback fn) {
+    if (mounted) setState(fn);
+  }
+
+  /// Whether the header shows the centered cover of a Mornye phone.
+  bool _centeredCover = false;
+
+  @override
+  double get titleRevealOffset => _centeredCover
+      ? mornyeCenteredTitleOffset(context)
+      : super.titleRevealOffset;
 
   @override
   double calculateExpandedHeight(BuildContext context) {
-    final mediaSize = MediaQuery.sizeOf(context);
-    // Desktop windows are wide and short, so the header takes more of the
-    // height to leave the cover room (see _buildHeaderBackground).
-    if (isDesktopPlatform) {
-      return (mediaSize.height * 0.62).clamp(440.0, 640.0);
-    }
-    return (mediaSize.height * 0.55).clamp(360.0, 520.0);
+    // The header of an album, plus the line that names the song's album.
+    return collectionHeaderExpandedHeight(context) + 20;
   }
 
   Future<void> _checkFile() async {
@@ -249,6 +410,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
     final networkFileDeletable =
         filePath.startsWith('network://') &&
         await NetworkStorageService.instance.canDeleteFile(filePath);
+    if (!_entered.isCompleted) await _entered.future;
     if (!mounted ||
         generation != _metadataLoadGeneration ||
         filePath != cleanFilePath) {
@@ -261,6 +423,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
       _fileAccess = check;
       _networkFileDeletable = networkFileDeletable;
     });
+    unawaited(_refreshReEnrichUndo());
     if (!_fileExists) return;
 
     if (_lyrics == null && !_lyricsLoading) {
@@ -321,7 +484,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
           sourcePath != cleanFilePath) {
         return;
       }
-      if (metadata['error'] != null) {
+      if (metadata['error'] != null || metadata['isVideo'] == true) {
         return;
       }
 
@@ -342,13 +505,12 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
       final formatChanged =
           resolvedFormat != null &&
           resolvedFormat != normalizeAudioFormatValue(storedFormat);
-      // Lossless files carry an average bitrate too (computed by the backend
-      // from file size / duration) — useful for spotting fake 24-bit rips.
-      final resolvedBitrate = _readPlausibleBitrateKbps(
-        metadata['bitrate'] ?? metadata['bit_rate'],
-      );
+      final resolvedBitrate = audioMetadataBitrateKbps(metadata);
       final resolvedDuration = readPositiveInt(metadata['duration']);
       final resolvedAlbum = metadata['album']?.toString();
+      final resolvedCover = normalizeOptionalString(
+        metadata['cover_path']?.toString(),
+      );
       final resolvedTitle = metadata['title']?.toString();
       final resolvedArtist = metadata['artist']?.toString();
       final resolvedAlbumArtist = metadata['album_artist']?.toString();
@@ -369,7 +531,8 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
       final needsDuration =
           resolvedDuration != null &&
           resolvedDuration > 0 &&
-          (duration == null || duration == 0);
+          resolvedDuration != duration &&
+          (metadata['duration_estimated'] != true || (duration ?? 0) == 0);
 
       // Resolve label/copyright from file when the model doesn't carry them
       // (e.g. local library items, or download history items without these fields).
@@ -517,6 +680,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
           _editedMetadata = {
             ...?_editedMetadata,
             ...replayGainMetadata,
+            'cover_path': ?resolvedCover,
             'bpm': ?resolvedBpm,
             'mood': ?resolvedMood,
             // ignore: use_null_aware_elements
@@ -630,7 +794,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
             );
           });
         }
-        await ref.read(localLibraryProvider.notifier).reloadFromStorage();
+        ref.read(localLibraryProvider.notifier).notifyTrackMetadataChanged();
       }
     } catch (e) {
       _log.w('Failed to resolve audio metadata from file: $e');
@@ -684,7 +848,7 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
         _lyricsLoading = false;
         _lyricsError = null;
         _lyricsSource = null;
-        showTitleInAppBar = false;
+        showTitleNotifier.value = false;
         _lyricsEmbedded = false;
         _isInstrumental = false;
         _embeddedLyricsChecked = false;
@@ -712,11 +876,13 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (context.isSpotiFLAC) return _buildSpotiFLACPage(context);
     final colorScheme = Theme.of(context).colorScheme;
-    final expandedHeight = calculateExpandedHeight(context);
-    final bottomInset = context.navBarBottomInset;
-    final edgeInset = detailHeaderEdgeInset(context);
+    // Only the header's cover flies. Skip the walk through all the facts,
+    // lyrics and analysis controls at the start of a push or pop.
+    final content = HeroMode(
+      enabled: false,
+      child: _buildAnimatedTrackContent(context, ref, colorScheme),
+    );
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -725,90 +891,31 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
         body: CustomScrollView(
           controller: scrollController,
           slivers: [
-            SliverAppBar(
-              expandedHeight: expandedHeight,
-              pinned: true,
-              stretch: true,
-              backgroundColor: colorScheme.surface,
-              surfaceTintColor: Colors.transparent,
-              title: AnimatedOpacity(
-                duration: const Duration(milliseconds: 200),
-                opacity: showTitleInAppBar ? 1.0 : 0.0,
-                child: ExplicitTrackTitle(
-                  title: trackName,
-                  explicit: isExplicit,
-                  style: TextStyle(
-                    color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 16,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              flexibleSpace: LayoutBuilder(
-                builder: (context, constraints) {
-                  final collapseRatio =
-                      (constraints.maxHeight - kToolbarHeight) /
-                      (expandedHeight - kToolbarHeight);
-                  final showContent = collapseRatio > 0.3;
-
-                  return FlexibleSpaceBar(
-                    collapseMode: CollapseMode.pin,
-                    background: _buildHeaderBackground(
-                      context,
-                      colorScheme,
-                      expandedHeight,
-                      showContent,
-                    ),
-                    stretchModes: const [StretchMode.zoomBackground],
-                  );
-                },
-              ),
-              leadingWidth: kToolbarHeight + edgeInset,
-              leading: Padding(
-                padding: EdgeInsetsDirectional.only(start: edgeInset),
-                // Centered so the tight leading slot cannot stretch it.
-                child: Center(
-                  child: HeaderCircleButton(
-                    icon: Icons.arrow_back,
-                    tooltip: MaterialLocalizations.of(
-                      context,
-                    ).backButtonTooltip,
-                    onPressed: _popWithMetadataResult,
-                  ),
-                ),
-              ),
-              actionsPadding: EdgeInsetsDirectional.only(end: edgeInset),
-              actions: [
-                Builder(
-                  builder: (buttonContext) => HeaderCircleButton(
-                    icon: Icons.more_vert,
-                    tooltip: MaterialLocalizations.of(context).showMenuTooltip,
-                    onPressed: () => _showOptionsMenu(
-                      context,
-                      ref,
-                      colorScheme,
-                      anchor: spotiflacMenuAnchor(buttonContext),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
+            ..._buildHeader(context, colorScheme),
             SliverToBoxAdapter(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: _trackMetadataContentMaxWidth(
-                      MediaQuery.sizeOf(context).width,
+              child: desktopInfoLayout(context)
+                  // Lined up with the header's cover, as the album pages'
+                  // song lists are.
+                  ? Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal:
+                            wideListInset(context) +
+                            TrackTableLayout.albumListInset,
+                      ),
+                      child: content,
+                    )
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: _trackMetadataContentMaxWidth(
+                            MediaQuery.sizeOf(context).width,
+                          ),
+                        ),
+                        child: content,
+                      ),
                     ),
-                  ),
-                  child: _buildAnimatedTrackContent(context, ref, colorScheme),
-                ),
-              ),
             ),
-            SliverToBoxAdapter(child: SizedBox(height: bottomInset)),
+            const NavBarSliverSpacer(),
           ],
         ),
       ),
@@ -817,8 +924,9 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
 
   Future<void> _enqueueThis(WidgetRef ref, {required bool playNext}) async {
     final controller = ref.read(musicPlayerControllerProvider);
-    final item = widget.item;
-    final localItem = widget.localItem;
+    // The song on screen, which a swipe may have changed.
+    final item = _downloadItem;
+    final localItem = _localLibraryItem;
     if (item != null) {
       if (playNext) {
         await controller.playNextHistory(item);
@@ -833,93 +941,19 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
       }
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          playNext
-              ? context.l10n.snackbarPlayingNext
-              : context.l10n.snackbarAddedToQueueGeneric,
-        ),
+    showAppSnackBar(
+      context,
+      content: Text(
+        playNext
+            ? context.l10n.snackbarPlayingNext
+            : context.l10n.snackbarAddedToQueueGeneric,
       ),
     );
   }
-
-  Widget _buildActionButtons(
-    BuildContext context,
-    WidgetRef ref,
-    ColorScheme colorScheme,
-    bool fileExists,
-  ) {
-    if (context.isSpotiFLAC) {
-      return Row(
-        children: [
-          Expanded(
-            child: HeaderFilledButton(
-              icon: CupertinoIcons.play_fill,
-              label: context.l10n.trackMetadataPlay,
-              onPressed: fileExists
-                  ? () => _openFile(context, rawFilePath)
-                  : null,
-            ),
-          ),
-          if (_canDeleteFile) ...[
-            const SizedBox(width: 12),
-            Expanded(
-              child: HeaderFilledButton(
-                icon: CupertinoIcons.trash,
-                label: context.l10n.trackMetadataDelete,
-                onPressed: () => _confirmDelete(context, ref, colorScheme),
-              ),
-            ),
-          ],
-        ],
-      );
-    }
-    return Row(
-      children: [
-        Expanded(
-          flex: 2,
-          child: ExpressiveButton(
-            onPressed: fileExists
-                ? () => _openFile(context, rawFilePath)
-                : null,
-            icon: const Icon(Icons.play_arrow),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: Text(context.l10n.trackMetadataPlay),
-          ),
-        ),
-        if (_canDeleteFile) ...[
-          const SizedBox(width: 12),
-          Expanded(
-            child: ExpressiveButton(
-              outlined: true,
-              onPressed: () => _confirmDelete(context, ref, colorScheme),
-              icon: Icon(Icons.delete_outline, color: colorScheme.error),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                side: BorderSide(
-                  color: colorScheme.error.withValues(alpha: 0.5),
-                ),
-              ),
-              child: Text(
-                context.l10n.trackMetadataDelete,
-                style: TextStyle(color: colorScheme.error),
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
 }
+
+/// The kinds of More items, in the order a Material phone's menu groups them.
+enum _MenuGroup { play, send, go, copy, tags, files, share, remove }
 
 class _MetadataOption {
   final IconData icon;
@@ -928,75 +962,15 @@ class _MetadataOption {
   final bool destructive;
   final bool dividerAbove;
 
+  /// The connected group of a Material phone's menu that holds this item.
+  final _MenuGroup group;
+
   const _MetadataOption({
     required this.icon,
     required this.label,
     required this.onTap,
+    required this.group,
     this.destructive = false,
     this.dividerAbove = false,
   });
-}
-
-class _MetadataOptionTile extends StatelessWidget {
-  final _MetadataOption option;
-  final ColorScheme colorScheme;
-  final VoidCallback onTap;
-
-  const _MetadataOptionTile({
-    required this.option,
-    required this.colorScheme,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final iconColor = option.destructive
-        ? colorScheme.error
-        : colorScheme.onSurfaceVariant;
-    final titleColor = option.destructive ? colorScheme.error : null;
-
-    if (context.isSpotiFLAC) {
-      return CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        onPressed: onTap,
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                option.label,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: titleColor ?? colorScheme.onSurface,
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Icon(spotiflacIconFor(option.icon), color: iconColor, size: 22),
-          ],
-        ),
-      );
-    }
-
-    return InkWell(
-      onTap: onTap,
-      splashColor: colorScheme.primary.withValues(alpha: 0.12),
-      highlightColor: Colors.transparent,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        child: Row(
-          children: [
-            Icon(option.icon, color: iconColor, size: 24),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Text(
-                option.label,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyLarge?.copyWith(color: titleColor),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

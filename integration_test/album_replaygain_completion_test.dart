@@ -11,16 +11,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/app_state_database.dart';
-import 'package:spotiflac/services/history_database.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/app_state_database.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/logger.dart';
 
 class _Paths extends PathProviderPlatform {
   _Paths(this._path);
@@ -59,9 +59,16 @@ class _SimultaneousHistory extends DownloadHistoryNotifier {
   @override
   Future<void> addToHistory(
     DownloadHistoryItem item, {
+    Track? requestedTrack,
     bool preserveTrackVariant = false,
+    bool existingFile = false,
   }) async {
-    await super.addToHistory(item, preserveTrackVariant: preserveTrackVariant);
+    await super.addToHistory(
+      item,
+      requestedTrack: requestedTrack,
+      preserveTrackVariant: preserveTrackVariant,
+      existingFile: existingFile,
+    );
     if (++_saved == 2) _bothSaved.complete();
     // Both real SQLite writes finish before either caller publishes completion.
     // This deliberately exposes concurrent finalization, independently of I/O speed.
@@ -75,13 +82,20 @@ class _FailOnceHistory extends DownloadHistoryNotifier {
   @override
   Future<void> addToHistory(
     DownloadHistoryItem item, {
+    Track? requestedTrack,
     bool preserveTrackVariant = false,
+    bool existingFile = false,
   }) async {
     if (!_failed && item.trackName.endsWith('-1')) {
       _failed = true;
       throw StateError('Fixture: history temporarily unavailable');
     }
-    await super.addToHistory(item, preserveTrackVariant: preserveTrackVariant);
+    await super.addToHistory(
+      item,
+      requestedTrack: requestedTrack,
+      preserveTrackVariant: preserveTrackVariant,
+      existingFile: existingFile,
+    );
   }
 }
 

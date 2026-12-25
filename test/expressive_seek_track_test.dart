@@ -1,24 +1,27 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/expressive_seek_track.dart';
-import 'package:spotiflac/widgets/playback_seek_slider.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/expressive_seek_track.dart';
+import 'package:mornye/widgets/playback_seek_slider.dart';
 
 Widget _host({
   bool playing = true,
   bool reduceMotion = false,
   bool visible = true,
-  bool spotiflac = false,
+  bool mornye = false,
   TextDirection direction = TextDirection.ltr,
   Duration position = const Duration(seconds: 30),
   Duration duration = const Duration(seconds: 100),
   Future<void> Function(Duration)? onSeek,
 }) => MaterialApp(
-  theme: spotiflac ? SpotiFLACTheme.build(Brightness.dark) : null,
+  theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
   home: MediaQuery(
     data: MediaQueryData(disableAnimations: reduceMotion),
     child: Directionality(
@@ -205,10 +208,10 @@ void main() {
     }
   });
 
-  testWidgets('SpotiFLAC keeps its continuous track without a wave or handle', (
+  testWidgets('Mornye keeps its continuous track without a wave or handle', (
     tester,
   ) async {
-    await tester.pumpWidget(_host(spotiflac: true));
+    await tester.pumpWidget(_host(mornye: true));
     await tester.pumpAndSettle();
     expect(find.byType(ExpressiveSeekTrack), findsNothing);
     final theme = SliderTheme.of(tester.element(find.byType(Slider)));

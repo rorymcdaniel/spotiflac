@@ -3,9 +3,11 @@
 
 use crate::backend::Backend;
 use crate::call::{Args, CallError, CallResult, CallState, Reply};
+use crate::cast::Cast;
 use crate::discord::Discord;
 use crate::events::Events;
 use crate::keep_awake::KeepAwake;
+use crate::link::Link;
 use crate::pool::Pool;
 use crate::watcher::LibraryWatcher;
 use crate::{crash_log, dispatch, kind};
@@ -14,11 +16,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-/// `spotiflac_callback`: `(id, kind, data, len)`. Every non-null `data` buffer
-/// must be released with `spotiflac_free`.
-pub type SpotiFLACCallback = extern "C" fn(id: u64, kind: i32, data: *const u8, len: usize);
+/// `mornye_callback`: `(id, kind, data, len)`. Every non-null `data` buffer
+/// must be released with `mornye_free`.
+pub type MornyeCallback = extern "C" fn(id: u64, kind: i32, data: *const u8, len: usize);
 
-/// Paths Dart passes to `spotiflac_init`.
+/// Paths Dart passes to `mornye_init`.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub app_support_dir: PathBuf,
@@ -69,16 +71,19 @@ pub(crate) struct Runtime {
     pub(crate) keep_awake: KeepAwake,
     pub(crate) discord: Discord,
     pub(crate) watcher: LibraryWatcher,
+    pub(crate) link: Link,
+    pub(crate) local_player: crate::local_player::LocalPlayer,
+    pub(crate) cast: Cast,
     pool: Pool,
     calls: Mutex<HashMap<u64, Arc<CallState>>>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-static CALLBACK: RwLock<Option<SpotiFLACCallback>> = RwLock::new(None);
+static CALLBACK: RwLock<Option<MornyeCallback>> = RwLock::new(None);
 
 /// Idempotent. A later call replaces the callback (a Dart hot restart creates
 /// a new one) and keeps the first configuration and backend state.
-pub(crate) fn init(callback: Option<SpotiFLACCallback>, config: &[u8]) {
+pub(crate) fn init(callback: Option<MornyeCallback>, config: &[u8]) {
     *CALLBACK.write().expect("callback lock") = callback;
     if RUNTIME.get().is_some() {
         return;
@@ -95,6 +100,9 @@ pub(crate) fn init(callback: Option<SpotiFLACCallback>, config: &[u8]) {
         keep_awake: KeepAwake::default(),
         discord: Discord::default(),
         watcher: LibraryWatcher::default(),
+        link: Link::default(),
+        local_player: crate::local_player::LocalPlayer::default(),
+        cast: Cast::default(),
         pool: Pool::default(),
         calls: Mutex::new(HashMap::new()),
     });
@@ -105,7 +113,7 @@ pub(crate) fn get() -> Option<&'static Runtime> {
 }
 
 /// Hands `data` to the callback. The buffer is leaked here and reclaimed by
-/// `spotiflac_free`; without a callback it is dropped.
+/// `mornye_free`; without a callback it is dropped.
 pub(crate) fn emit(id: u64, kind: i32, data: Vec<u8>) {
     let Some(callback) = *CALLBACK.read().expect("callback lock") else {
         return;
@@ -124,7 +132,7 @@ pub(crate) fn log(level: &str, message: &str) {
     if let Some(runtime) = get()
         && runtime.events.logs_enabled()
     {
-        let record = serde_json::json!({"level": level, "tag": "SpotiFLAC", "message": message});
+        let record = serde_json::json!({"level": level, "tag": "Mornye", "message": message});
         emit(0, kind::LOG, record.to_string().into_bytes());
     }
 }

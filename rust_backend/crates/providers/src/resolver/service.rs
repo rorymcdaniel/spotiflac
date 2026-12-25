@@ -67,7 +67,7 @@ impl PlatformResolverService {
     }
 
     pub fn set_region(&self, region: &str) -> Result<(), ResolverError> {
-        let region = spotiflac_core::matching::uppercase(region.trim());
+        let region = mornye_core::matching::uppercase(region.trim());
         let mut state = self.inner.state.lock().unwrap();
         self.inner.check(&|| Ok(()))?;
         state.region = if region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -133,7 +133,7 @@ impl PlatformResolverService {
                 artist: hint.artist.clone(),
                 cached,
             };
-            let existing = state.flights.existing(&key);
+            let existing = state.flights.try_join(&key);
             let (flight, start) = if let Some(flight) = existing {
                 (flight, false)
             } else {
@@ -141,10 +141,10 @@ impl PlatformResolverService {
                     return Err(ResolverError::Busy);
                 }
                 let flight = Flight::new(());
+                flight.join();
                 state.flights.insert(key.clone(), Arc::clone(&flight));
                 (flight, true)
             };
-            flight.join();
             (key, flight, start)
         };
         let _waiter = Waiter::new(Arc::clone(&flight));

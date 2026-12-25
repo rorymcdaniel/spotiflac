@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/services/library_collections_database.dart';
-import 'package:spotiflac/services/library_collections_hydration.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/services/library_collections_database.dart';
+import 'package:mornye/services/library_collections_hydration.dart';
 
 Map<String, dynamic> trackRow(int index) => {
   'track_key': 'example:$index',
@@ -356,12 +356,10 @@ void main() {
         const Duration(milliseconds: 1),
         (_) => ticks++,
       );
-      final pending = exportLibraryCollectionsState(state);
+      final pending = exportLibraryCollectionsJson(state);
       final newer = state.copyWith(wishlist: const [], playlists: const []);
-      final actual = await pending;
+      final json = await pending;
       timer.cancel();
-      expect(jsonEncode(actual), expected);
-      final json = await exportLibraryCollectionsJson(state);
       expect(json, expected);
       expect(jsonDecode(json), jsonDecode(expected));
       expect(newer.wishlistCount, 0);

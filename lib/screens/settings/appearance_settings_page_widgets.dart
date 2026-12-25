@@ -1,12 +1,18 @@
 part of 'appearance_settings_page.dart';
 
 class _ThemePreviewCard extends StatelessWidget {
+  const _ThemePreviewCard({this.inGroup = false});
+
+  /// On a phone the card is the first row of the Color group: the group's
+  /// surface is its fill, and it is as tall as the page's other drawings.
+  final bool inGroup;
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       return ExcludeSemantics(
         child: IgnorePointer(
           child: Container(
@@ -20,13 +26,18 @@ class _ThemePreviewCard extends StatelessWidget {
               children: [
                 Text(
                   context.l10n.navLibrary,
-                  style: Theme.of(context).textTheme.headlineLarge,
+                  // The large title of a real page (AppSliverHeader).
+                  style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                    fontSize: context.tokens.headerExpandedTitleSize,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -0.7,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Row(
                   children: [
                     AppIcon(
-                      Icons.library_music_outlined,
+                      CupertinoIcons.music_note,
                       color: colorScheme.primary,
                     ),
                     const SizedBox(width: 16),
@@ -37,19 +48,20 @@ class _ThemePreviewCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 20),
-                SpotiFLACTabBar(
+                MornyeTabBar(
                   destinations: [
                     NavigationDestination(
-                      icon: const AppIcon(Icons.home_outlined),
+                      icon: const AppIcon(CupertinoIcons.house_fill),
                       label: context.l10n.navHome,
                     ),
                     NavigationDestination(
-                      icon: const AppIcon(Icons.library_music_outlined),
+                      icon: const AppIcon(CupertinoIcons.square_stack_fill),
                       label: context.l10n.navLibrary,
                     ),
+                    // The Mornye bar ends in Search; Settings is not a tab.
                     NavigationDestination(
-                      icon: const AppIcon(Icons.settings_outlined),
-                      label: context.l10n.navSettings,
+                      icon: const AppIcon(CupertinoIcons.search),
+                      label: context.l10n.mornyeSearch,
                     ),
                   ],
                   selectedIndex: 1,
@@ -63,13 +75,17 @@ class _ThemePreviewCard extends StatelessWidget {
       );
     }
 
-    return RepaintBoundary(
+    final card = RepaintBoundary(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final cardWidth = constraints.maxWidth;
-          final previewHeight = (cardWidth * 0.56).clamp(170.0, 220.0);
+          final previewHeight = inGroup
+              ? 144.0
+              : (cardWidth * 0.56).clamp(170.0, 220.0);
           final innerWidth = (cardWidth - 48).clamp(220.0, 320.0);
-          final innerHeight = (previewHeight * 0.70).clamp(120.0, 160.0);
+          final innerHeight = inGroup
+              ? 116.0
+              : (previewHeight * 0.70).clamp(120.0, 160.0);
           final innerPadding = (innerHeight * 0.11).clamp(12.0, 18.0);
           final artworkSize = (innerHeight - (innerPadding * 2)).clamp(
             80.0,
@@ -79,11 +95,13 @@ class _ThemePreviewCard extends StatelessWidget {
           return Container(
             height: previewHeight,
             width: double.infinity,
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(28),
-            ),
-            clipBehavior: Clip.antiAlias,
+            decoration: inGroup
+                ? null
+                : BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(28),
+                  ),
+            clipBehavior: inGroup ? Clip.none : Clip.antiAlias,
             child: Stack(
               children: [
                 Positioned(
@@ -169,26 +187,33 @@ class _ThemePreviewCard extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(height: 24),
-                              Row(
-                                children: [
-                                  AppIcon(
-                                    Icons.skip_previous,
-                                    size: 24,
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  AppIcon(
-                                    Icons.play_circle_fill,
-                                    size: 32,
-                                    color: colorScheme.primary,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  AppIcon(
-                                    Icons.skip_next,
-                                    size: 24,
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ],
+                              // A narrow card, as at a large Interface size,
+                              // shrinks the controls rather than cut them.
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: AlignmentDirectional.centerStart,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    AppIcon(
+                                      Icons.skip_previous,
+                                      size: 24,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    AppIcon(
+                                      Icons.play_circle_fill,
+                                      size: 32,
+                                      color: colorScheme.primary,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    AppIcon(
+                                      Icons.skip_next,
+                                      size: 24,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
@@ -215,7 +240,7 @@ class _ThemePreviewCard extends StatelessWidget {
                           : context.l10n.appearanceThemeLight,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -227,28 +252,197 @@ class _ThemePreviewCard extends StatelessWidget {
         },
       ),
     );
+    // In a group it is a drawing beside rows that carry the words.
+    return inGroup ? ExcludeSemantics(child: card) : card;
   }
 }
 
-class _SpotiFLACGlassClaritySlider extends ConsumerWidget {
-  const _SpotiFLACGlassClaritySlider();
+/// The theme card as the drawing a wide page sets beside the color rows.
+class _ThemeDrawing extends StatelessWidget with SettingsDrawing {
+  const _ThemeDrawing({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// A row led by the drawing of what it does, both on one surface.
+class _WithPreview extends StatelessWidget {
+  const _WithPreview({required this.preview, required this.child});
+
+  final Widget preview;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [preview, child],
+  );
+}
+
+/// Home's sections in the order and with the switches the person chose, as
+/// Home on a Material phone has them.
+class _HomeSectionsPreview extends ConsumerWidget with SettingsMockup {
+  const _HomeSectionsPreview();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsProvider);
+    final player = ref.watch(playerUiEnabledProvider);
+    return HomePreview(
+      order: [
+        for (final section in settings.homeLayout.sections)
+          if (section.availableIn(
+            mornye: false,
+            player: player,
+            radio: settings.showRadioTab,
+            ios: defaultTargetPlatform == TargetPlatform.iOS,
+          ))
+            section,
+      ],
+      shows: settings.homeShows,
+    );
+  }
+}
+
+/// Animation speed on a phone: a cover that makes one trip at the chosen
+/// speed over the shared slider row.
+class _PhoneAnimationSpeed extends ConsumerWidget {
+  const _PhoneAnimationSpeed();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final speed = ref.watch(
+      settingsProvider.select((settings) => settings.animationSpeed),
+    );
+    return _WithPreview(
+      preview: SettingsPreviewRow(
+        height: 24,
+        child: AnimationSpeedPreview(speed: speed),
+      ),
+      child: SettingsPercentSlider(
+        sliderKey: const ValueKey('animation-speed-slider'),
+        title: l10n.appearanceAnimationSpeed,
+        description: l10n.appearanceAnimationSpeedShort,
+        lowLabel: l10n.appearanceAnimationSpeedSlower,
+        highLabel: l10n.appearanceAnimationSpeedFaster,
+        min: minAnimationSpeed,
+        max: maxAnimationSpeed,
+        divisions: 6,
+        saved: speed,
+        onCommitted: ref.read(settingsProvider.notifier).setAnimationSpeed,
+      ),
+    );
+  }
+}
+
+/// The theme card and the glass sample draw their own backgrounds. Move
+/// each as a picture so the card's shadows and the sample's backdrop are
+/// rendered once per slide. The controls around them stay live.
+Widget _appearancePreview(
+  WidgetRef ref, {
+  bool enabled = true,
+  required Widget child,
+}) {
+  if (!enabled ||
+      !usesMornyePhoneGlassSettings ||
+      !ref.watch(lowEndDeviceProvider)) {
+    return child;
+  }
+  return _SlidingPreview(child: child);
+}
+
+class _SlidingPreview extends StatefulWidget {
+  const _SlidingPreview({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_SlidingPreview> createState() => _SlidingPreviewState();
+}
+
+class _SlidingPreviewState extends State<_SlidingPreview> {
+  final _picture = TransitionSnapshotController(watchVideo: false);
+  Animation<double>? _slide;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final slide = ModalRoute.of(context)?.animation;
+    if (slide != _slide) {
+      _slide?.removeStatusListener(_statusChanged);
+      _slide = slide;
+      _slide?.addStatusListener(_statusChanged);
+    }
+    _picture.active = slide?.isAnimating ?? false;
+  }
+
+  @override
+  void didUpdateWidget(_SlidingPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_picture.allowSnapshotting) _picture.clear();
+  }
+
+  void _statusChanged(AnimationStatus status) =>
+      _picture.active = status.isAnimating;
+
+  @override
+  void dispose() {
+    _slide?.removeStatusListener(_statusChanged);
+    _picture.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _picture,
+    mode: SnapshotMode.permissive,
+    autoresize: true,
+    child: widget.child,
+  );
+}
+
+class _MornyeGlassClaritySlider extends ConsumerWidget {
+  const _MornyeGlassClaritySlider();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final clarity = ref.watch(
-      themeProvider.select((settings) => settings.spotiflacGlassClarity),
+      themeProvider.select((settings) => settings.mornyeGlassClarity),
     );
     final notifier = ref.read(themeProvider.notifier);
     final theme = Theme.of(context);
     final l10n = context.l10n;
     // Match the renderer's policy without changing the stored clarity value.
     final contrastBlocked = ref.watch(
-      spotiflacGlassContrastBlockedProvider(MediaQuery.highContrastOf(context)),
+      mornyeGlassContrastBlockedProvider(MediaQuery.highContrastOf(context)),
     );
+    final phoneGlassLevel = MornyeGlass.phoneChromeLevel;
     final adjustable =
-        !contrastBlocked && ref.watch(spotiflacBlurEnabledProvider);
+        !contrastBlocked &&
+        (phoneGlassLevel != null || ref.watch(mornyeBlurEnabledProvider));
+    final sample = MornyeGlassPanel(
+      radius: 22,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: Row(
+          children: [
+            const AppIcon.adaptive(Icons.music_note_rounded),
+            const SizedBox(width: 12),
+            Expanded(child: Text('Mornye', style: theme.textTheme.titleMedium)),
+            const AppIcon.adaptive(Icons.play_arrow_rounded),
+          ],
+        ),
+      ),
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      padding: settingsRowPadding(
+        context,
+        const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -268,76 +462,66 @@ class _SpotiFLACGlassClaritySlider extends ConsumerWidget {
                   : l10n.appearanceGlassClarityBlurOff(
                       l10n.appearanceForceBlur,
                     ),
-              key: const ValueKey('spotiflac-glass-clarity-unavailable'),
+              key: const ValueKey('mornye-glass-clarity-unavailable'),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ],
           const SizedBox(height: 16),
-          ExcludeSemantics(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      for (final color in [
-                        theme.colorScheme.primary,
-                        const Color(0xff277f94),
-                        const Color(0xffc69756),
-                      ])
-                        // Preview light glass over a light backdrop, as in the
-                        // app. Dense sample colors make white glass look gray.
-                        theme.brightness == Brightness.light
-                            ? Color.lerp(Colors.white, color, 0.4)!
-                            : color,
-                    ],
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: SpotiFLACGlassPanel(
-                    radius: 22,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 14,
-                      ),
-                      child: Row(
-                        children: [
-                          const AppIcon(Icons.music_note_rounded),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              'SpotiFLAC',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                          ),
-                          const AppIcon(Icons.play_arrow_rounded),
-                        ],
-                      ),
+          _appearancePreview(
+            ref,
+            enabled: !contrastBlocked,
+            child: ExcludeSemantics(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        for (final color in [
+                          theme.colorScheme.primary,
+                          const Color(0xff277f94),
+                          const Color(0xffc69756),
+                        ])
+                          // Preview light glass over a light backdrop, as in the
+                          // app. Dense sample colors make white glass look gray.
+                          theme.brightness == Brightness.light
+                              ? Color.lerp(Colors.white, color, 0.4)!
+                              : color,
+                      ],
                     ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: phoneGlassLevel == null
+                        ? sample
+                        : MornyeMovingGlass(
+                            moving: false,
+                            glassLevel: phoneGlassLevel,
+                            alwaysAdaptiveBlur: !ref.watch(
+                              themeProvider.select(
+                                (settings) => settings.mornyeFullLiquidGlass,
+                              ),
+                            ),
+                            child: sample,
+                          ),
                   ),
                 ),
               ),
             ),
           ),
-          Semantics(
-            label: l10n.appearanceGlassClarity,
-            child: Slider(
-              key: const ValueKey('spotiflac-glass-clarity'),
-              value: clarity,
-              divisions: 20,
-              label: '${(clarity * 100).round()}%',
-              onChanged: adjustable
-                  ? (value) =>
-                        notifier.setSpotiFLACGlassClarity(value, persist: false)
-                  : null,
-              onChangeEnd: adjustable
-                  ? notifier.setSpotiFLACGlassClarity
-                  : null,
-            ),
+          AppSlider(
+            key: const ValueKey('mornye-glass-clarity'),
+            value: clarity,
+            divisions: 20,
+            label: '${(clarity * 100).round()}%',
+            semanticLabel: l10n.appearanceGlassClarity,
+            onChanged: adjustable
+                ? (value) =>
+                      notifier.setMornyeGlassClarity(value, persist: false)
+                : null,
+            onChangeEnd: adjustable ? notifier.setMornyeGlassClarity : null,
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -353,7 +537,7 @@ class _SpotiFLACGlassClaritySlider extends ConsumerWidget {
             const SizedBox(height: 8),
             Text(
               l10n.appearanceGlassClearPerformance,
-              key: const ValueKey('spotiflac-glass-clear-performance'),
+              key: const ValueKey('mornye-glass-clear-performance'),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -365,63 +549,153 @@ class _SpotiFLACGlassClaritySlider extends ConsumerWidget {
   }
 }
 
-class _SpotiFLACAccentPicker extends StatelessWidget {
-  const _SpotiFLACAccentPicker({
-    required this.selected,
-    required this.onChanged,
-  });
+class _MornyeAccentPicker extends StatelessWidget {
+  const _MornyeAccentPicker({required this.selected, required this.onChanged});
 
-  final SpotiFLACAccent selected;
-  final ValueChanged<SpotiFLACAccent> onChanged;
+  final MornyeAccent selected;
+  final ValueChanged<MornyeAccent> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final labels = {
-      SpotiFLACAccent.red: l10n.appearanceAccentRed,
-      SpotiFLACAccent.orange: l10n.appearanceAccentOrange,
-      SpotiFLACAccent.green: l10n.appearanceAccentGreen,
-      SpotiFLACAccent.teal: l10n.appearanceAccentTeal,
-      SpotiFLACAccent.blue: l10n.appearanceAccentBlue,
-      SpotiFLACAccent.purple: l10n.appearanceAccentPurple,
-      SpotiFLACAccent.pink: l10n.appearanceAccentPink,
+      MornyeAccent.red: l10n.appearanceAccentRed,
+      MornyeAccent.orange: l10n.appearanceAccentOrange,
+      MornyeAccent.green: l10n.appearanceAccentGreen,
+      MornyeAccent.teal: l10n.appearanceAccentTeal,
+      MornyeAccent.blue: l10n.appearanceAccentBlue,
+      MornyeAccent.purple: l10n.appearanceAccentPurple,
+      MornyeAccent.pink: l10n.appearanceAccentPink,
     };
+    // A desktop form's accent row: small swatches, a dot on the chosen one.
+    if (MornyeSettingsForm.of(context)) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final accent in MornyeAccent.values)
+              _formSwatch(context, accent, labels[accent]!),
+          ],
+        ),
+      );
+    }
     return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final accent in SpotiFLACAccent.values)
-            Builder(
-              builder: (context) {
-                final color = SpotiFLACTheme.accentColor(
-                  accent,
-                  Theme.of(context).brightness,
-                );
-                final foreground =
-                    ThemeData.estimateBrightnessForColor(color) ==
-                        Brightness.dark
-                    ? Colors.white
-                    : Colors.black;
-                return Semantics(
-                  selected: selected == accent,
-                  child: IconButton(
-                    tooltip: labels[accent],
-                    onPressed: () => onChanged(accent),
-                    style: IconButton.styleFrom(
-                      backgroundColor: color,
-                      foregroundColor: foreground,
-                      minimumSize: const Size.square(48),
-                    ),
-                    icon: selected == accent
-                        ? const AppIcon(Icons.check)
-                        : const SizedBox.square(dimension: 24),
-                  ),
-                );
-              },
+      padding: settingsRowPadding(context, const EdgeInsets.all(16)),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const count = 7;
+          assert(MornyeAccent.values.length == count);
+          final width = constraints.maxWidth;
+          if (MornyeSettingsTheme.desktopList(context)) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final accent in MornyeAccent.values)
+                    _swatch(context, accent, labels[accent]!, _desktop),
+                ],
+              ),
+            );
+          }
+          final roomy = width >= count * _full + (count - 1) * 8;
+          // A phone is a little too narrow for seven full swatches: shrink
+          // them to one row rather than leave the last one on its own.
+          final size = roomy
+              ? _full
+              : ((width - (count - 1) * 6) / count).clamp(_smallest, _full);
+          final swatches = [
+            for (final accent in MornyeAccent.values)
+              _swatch(context, accent, labels[accent]!, size),
+          ];
+          if (roomy || size * count > width) {
+            return Wrap(spacing: 8, runSpacing: 8, children: swatches);
+          }
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: swatches,
+          );
+        },
+      ),
+    );
+  }
+
+  static const double _full = 48;
+  static const double _smallest = 36;
+  static const double _desktop = 24;
+
+  Widget _formSwatch(BuildContext context, MornyeAccent accent, String label) {
+    final color = MornyeTheme.accentColor(accent, Theme.of(context).brightness);
+    final chosen = selected == accent;
+    return Semantics(
+      button: true,
+      selected: chosen,
+      label: label,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: label,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => onChanged(accent),
+            child: Container(
+              width: 16,
+              height: 16,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.black.withValues(alpha: 0.2),
+                  width: 0.5,
+                ),
+              ),
+              child: chosen
+                  ? const DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                      ),
+                      child: SizedBox.square(dimension: 6),
+                    )
+                  : null,
             ),
-        ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _swatch(
+    BuildContext context,
+    MornyeAccent accent,
+    String label,
+    double size,
+  ) {
+    final color = MornyeTheme.accentColor(accent, Theme.of(context).brightness);
+    final foreground =
+        ThemeData.estimateBrightnessForColor(color) == Brightness.dark
+        ? Colors.white
+        : Colors.black;
+    return Semantics(
+      selected: selected == accent,
+      child: IconButton(
+        tooltip: label,
+        onPressed: () => onChanged(accent),
+        style: IconButton.styleFrom(
+          backgroundColor: color,
+          foregroundColor: foreground,
+          minimumSize: Size.square(size),
+          fixedSize: Size.square(size),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: selected == accent
+            ? AppIcon(Icons.check, size: size < _smallest ? 14 : null)
+            : SizedBox.square(dimension: size < _smallest ? 14 : 24),
       ),
     );
   }
@@ -464,9 +738,15 @@ class _ColorPalettePicker extends StatelessWidget {
               button: true,
               selected: isSelected,
               label: context.l10n.appearanceSelectAccentColor(colorHex),
-              child: GestureDetector(
-                onTap: () => onColorSelected(color),
-                child: _ColorPaletteItem(color: color, isSelected: isSelected),
+              // A swatch gives under the finger, as the icon tiles do.
+              child: PhonePressGive(
+                child: TvTapTarget(
+                  onTap: () => onColorSelected(color),
+                  child: _ColorPaletteItem(
+                    color: color,
+                    isSelected: isSelected,
+                  ),
+                ),
               ),
             ),
           );
@@ -548,18 +828,19 @@ class _ThemeModeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       final labels = {
         ThemeMode.system: context.l10n.appearanceThemeSystem,
         ThemeMode.light: context.l10n.appearanceThemeLight,
         ThemeMode.dark: context.l10n.appearanceThemeDark,
       };
       return Padding(
-        padding: const EdgeInsets.all(12),
-        child: SpotiFLACSegmentedControl(
+        padding: settingsRowPadding(context, const EdgeInsets.all(12)),
+        child: MornyeSegmentedControl(
           labels: labels.values.toList(),
           selectedIndex: labels.keys.toList().indexOf(currentMode),
           onChanged: (index) => onChanged(labels.keys.elementAt(index)),
+          samplesBackdrop: false,
         ),
       );
     }
@@ -590,6 +871,130 @@ class _ThemeModeSelector extends StatelessWidget {
   }
 }
 
+class _BorderlessTitleBarSetting extends ConsumerWidget {
+  const _BorderlessTitleBarSetting();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return SettingsChoiceItem<BorderlessTitleBarAutoHide>(
+      icon: Icons.vertical_align_top,
+      title: l10n.desktopTitleBarAutoHide,
+      description: l10n.desktopTitleBarAutoHideHint,
+      selected: ref.watch(
+        settingsProvider.select((s) => s.borderlessTitleBarAutoHide),
+      ),
+      choices: [
+        AppChoice(
+          BorderlessTitleBarAutoHide.never,
+          Icons.visibility_outlined,
+          l10n.desktopTitleBarNever,
+        ),
+        AppChoice(
+          BorderlessTitleBarAutoHide.nowPlaying,
+          Icons.music_note_outlined,
+          l10n.desktopTitleBarNowPlaying,
+        ),
+        AppChoice(
+          BorderlessTitleBarAutoHide.always,
+          Icons.visibility_off_outlined,
+          l10n.desktopTitleBarAlways,
+        ),
+      ],
+      onSelected: ref
+          .read(settingsProvider.notifier)
+          .setBorderlessTitleBarAutoHide,
+    );
+  }
+}
+
+class _DesktopCloseSetting extends ConsumerWidget {
+  const _DesktopCloseSetting();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return SettingsChoiceItem<DesktopCloseBehavior>(
+      icon: Icons.close_fullscreen,
+      title: l10n.desktopCloseBehavior,
+      description: l10n.desktopCloseHint,
+      selected: ref.watch(
+        settingsProvider.select((s) => s.desktopCloseBehavior),
+      ),
+      choices: [
+        AppChoice(DesktopCloseBehavior.quit, Icons.close, l10n.updateQuitApp),
+        AppChoice(
+          DesktopCloseBehavior.whileActive,
+          Icons.play_circle_outline,
+          l10n.desktopCloseWhileActive,
+        ),
+        AppChoice(
+          DesktopCloseBehavior.always,
+          Icons.minimize,
+          l10n.desktopCloseAlways,
+        ),
+      ],
+      onSelected: ref.read(settingsProvider.notifier).setDesktopCloseBehavior,
+      showDivider: false,
+    );
+  }
+}
+
+/// Scales the whole app. The size applies when the slider is released, so
+/// the slider does not move under the pointer while it is dragged.
+class _InterfaceSizeSlider extends ConsumerWidget {
+  const _InterfaceSizeSlider({this.short = false});
+
+  /// One short line under the slider, as phones have it.
+  final bool short;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return SettingsPercentSlider(
+      sliderKey: const ValueKey('interface-size-slider'),
+      title: l10n.appearanceInterfaceSize,
+      description: short
+          ? l10n.appearanceInterfaceSizeShort
+          : l10n.appearanceInterfaceSizeDescription,
+      lowLabel: l10n.appearanceInterfaceSizeSmaller,
+      highLabel: l10n.appearanceInterfaceSizeLarger,
+      min: minInterfaceScale,
+      max: maxInterfaceScale,
+      divisions: 10,
+      saved: ref.watch(
+        settingsProvider.select((settings) => settings.interfaceScale),
+      ),
+      onCommitted: ref.read(settingsProvider.notifier).setInterfaceScale,
+    );
+  }
+}
+
+/// How fast the app's own motion plays ([MotionPace]), in quarter steps
+/// from half to twice the designed speed.
+class _AnimationSpeedSlider extends ConsumerWidget {
+  const _AnimationSpeedSlider();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return SettingsPercentSlider(
+      sliderKey: const ValueKey('animation-speed-slider'),
+      title: l10n.appearanceAnimationSpeed,
+      description: l10n.appearanceAnimationSpeedDescription,
+      lowLabel: l10n.appearanceAnimationSpeedSlower,
+      highLabel: l10n.appearanceAnimationSpeedFaster,
+      min: minAnimationSpeed,
+      max: maxAnimationSpeed,
+      divisions: 6,
+      saved: ref.watch(
+        settingsProvider.select((settings) => settings.animationSpeed),
+      ),
+      onCommitted: ref.read(settingsProvider.notifier).setAnimationSpeed,
+    );
+  }
+}
+
 class _HistoryViewSelector extends StatelessWidget {
   final String currentMode;
   final ValueChanged<String> onChanged;
@@ -601,6 +1006,49 @@ class _HistoryViewSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    if (context.isMornye) {
+      // A row title over the segmented control, as the page's other choices.
+      final labels = {
+        'list': context.l10n.appearanceHistoryViewList,
+        'grid': context.l10n.appearanceHistoryViewGrid,
+      };
+      if (MornyeSettingsForm.of(context)) {
+        return SettingsSearchTarget(
+          label: context.l10n.appearanceHistoryView,
+          child: SettingsFormChoiceRow(
+            title: context.l10n.appearanceHistoryView,
+            labels: labels.values.toList(),
+            selectedIndex: currentMode == 'list' ? 0 : 1,
+            onChanged: (index) => onChanged(labels.keys.elementAt(index)),
+          ),
+        );
+      }
+      return SettingsSearchTarget(
+        label: context.l10n.appearanceHistoryView,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: context.tokens.rowPaddingH,
+            vertical: context.tokens.rowPaddingVCompact,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                context.l10n.appearanceHistoryView,
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
+              const SizedBox(height: 12),
+              MornyeSegmentedControl(
+                labels: labels.values.toList(),
+                selectedIndex: currentMode == 'list' ? 0 : 1,
+                onChanged: (index) => onChanged(labels.keys.elementAt(index)),
+                samplesBackdrop: false,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final content = Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -659,22 +1107,26 @@ class _LanguageSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final content = ListTile(
-      leading: context.isSpotiFLAC
-          ? null
-          : AppIcon(Icons.language, color: colorScheme.onSurfaceVariant),
-      title: Text(context.l10n.appearanceLanguage),
-      subtitle: Text(_getLanguageName(currentLocale)),
-      trailing: AppIcon(
-        Icons.chevron_right,
-        color: colorScheme.onSurfaceVariant,
-      ),
+    // The desktop Settings form lists the languages in a pop-up.
+    if (MornyeSettingsForm.of(context)) {
+      return SettingsChoiceItem<String>(
+        icon: Icons.language,
+        title: context.l10n.appearanceLanguage,
+        selected: currentLocale,
+        choices: [
+          for (final lang in supportedLanguageChoices)
+            AppChoice(lang.$1, lang.$3, lang.$2),
+        ],
+        onSelected: onChanged,
+      );
+    }
+    // The shared row, so it lines up with the other Settings rows.
+    return SettingsItem(
+      icon: Icons.language,
+      title: context.l10n.appearanceLanguage,
+      subtitle: _getLanguageName(currentLocale),
       onTap: () => _showLanguagePicker(context),
-    );
-    return SettingsSearchTarget(
-      label: context.l10n.appearanceLanguage,
-      child: content,
+      showDivider: false,
     );
   }
 
@@ -686,32 +1138,39 @@ class _LanguageSelector extends StatelessWidget {
       builder: (context, controller) => ListView.builder(
         controller: controller,
         shrinkWrap: true,
+        padding: const EdgeInsets.only(bottom: 16),
         itemCount: supportedLanguageChoices.length,
         itemBuilder: (context, index) {
           final lang = supportedLanguageChoices[index];
           final isSelected = currentLocale == lang.$1;
-          return AppSheetOption(
-            leading: AppIcon(
-              lang.$3,
-              color: isSelected
-                  ? colorScheme.primary
-                  : colorScheme.onSurfaceVariant,
-            ),
-            title: Text(
-              lang.$2,
-              style: TextStyle(
-                color: isSelected ? colorScheme.primary : colorScheme.onSurface,
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+          return ConnectedGroupRow(
+            index: index,
+            count: supportedLanguageChoices.length,
+            child: AppSheetOption(
+              leading: AppIcon(
+                lang.$3,
+                color: isSelected
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
               ),
+              title: Text(
+                lang.$2,
+                style: TextStyle(
+                  color: isSelected
+                      ? colorScheme.primary
+                      : colorScheme.onSurface,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+              selected: isSelected,
+              trailing: isSelected
+                  ? AppIcon(Icons.check, color: colorScheme.primary)
+                  : null,
+              onTap: () {
+                onChanged(lang.$1);
+                Navigator.pop(context);
+              },
             ),
-            selected: isSelected,
-            trailing: isSelected
-                ? AppIcon(Icons.check, color: colorScheme.primary)
-                : null,
-            onTap: () {
-              onChanged(lang.$1);
-              Navigator.pop(context);
-            },
           );
         },
       ),

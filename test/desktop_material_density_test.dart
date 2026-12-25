@@ -1,25 +1,25 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/desktop/track_table.dart';
-import 'package:spotiflac/widgets/selection_action_button.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_sliver_header.dart';
+import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/selection_action_button.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
+import 'package:mornye/widgets/settings_group.dart';
 
 void main() {
   setUp(() => debugDesktopPlatformOverride = true);
   tearDown(() => debugDesktopPlatformOverride = null);
 
-  Widget app({required bool spotiflac, required Widget child}) => MaterialApp(
-    theme: spotiflac
-        ? SpotiFLACTheme.build(Brightness.light)
-        : AppTheme.light(),
+  Widget app({required bool mornye, required Widget child}) => MaterialApp(
+    theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(body: child),
@@ -50,12 +50,12 @@ void main() {
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    for (final spotiflac in [false, true]) {
+    for (final mornye in [false, true]) {
       late double inset;
       late double rowHeight;
       await tester.pumpWidget(
         app(
-          spotiflac: spotiflac,
+          mornye: mornye,
           child: Builder(
             builder: (context) {
               inset = wideListInset(context);
@@ -69,12 +69,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         inset,
-        spotiflac
+        mornye
             ? (1920 - desktopContentMaxWidth) / 2
             : (1920 - desktopMaterialContentMaxWidth) / 2,
-        reason: 'SpotiFLAC=$spotiflac',
+        reason: 'Mornye=$mornye',
       );
-      expect(rowHeight, spotiflac ? 40 : 44, reason: 'SpotiFLAC=$spotiflac');
+      expect(rowHeight, mornye ? 40 : 44, reason: 'Mornye=$mornye');
     }
   });
 
@@ -85,7 +85,7 @@ void main() {
       debugDesktopPlatformOverride = desktop;
       await tester.pumpWidget(
         app(
-          spotiflac: false,
+          mornye: false,
           child: SettingsGroup(
             children: [
               SettingsItem(
@@ -141,7 +141,7 @@ void main() {
 
     for (final desktop in [true, false]) {
       debugDesktopPlatformOverride = desktop;
-      await tester.pumpWidget(app(spotiflac: false, child: bar()));
+      await tester.pumpWidget(app(mornye: false, child: bar()));
       await tester.pumpAndSettle();
       final buttons = find.byType(SelectionActionButton);
       final first = tester.getRect(buttons.at(0));
@@ -174,4 +174,59 @@ void main() {
       }
     }
   });
+
+  testWidgets('a Mornye computer spaces a tab title as the reference app', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      app(
+        mornye: true,
+        child: const CustomScrollView(
+          slivers: [AppSliverHeader.tabRoot(title: 'Home')],
+        ),
+      ),
+    );
+    final style = DefaultTextStyle.of(
+      tester.element(find.text('Home')),
+    ).style.merge(tester.widget<Text>(find.text('Home')).style);
+    expect(style.letterSpacing, 0.4);
+  });
+
+  for (final height in [1000.0, 700.0]) {
+    testWidgets('a pushed page title clears its back button at $height', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(1280, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        app(
+          mornye: false,
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const Scaffold(
+                    body: CustomScrollView(
+                      slivers: [AppSliverHeader.page(title: 'Playlists')],
+                    ),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      // The tab root keeps the compact desktop header; a back button gets
+      // the full one, with room between the button and the large title.
+      final back = tester.getRect(find.byType(AppIconButton));
+      // The large line; the bar's word may follow it.
+      final title = tester.getRect(find.text('Playlists').first);
+      expect(title.top - back.bottom, greaterThanOrEqualTo(12));
+    });
+  }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,13 +7,23 @@ import 'dart:ui' as ui;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 class UserProfile {
-  const UserProfile({this.name = '', this.photoPath});
+  const UserProfile({
+    this.name = '',
+    this.photoPath,
+    this.nameEditedMs,
+    this.photoEditedMs,
+  });
 
   final String name;
   final String? photoPath;
+
+  /// When the name and the photo were last set or removed, in Unix
+  /// milliseconds, where known. Mornye Link dates an edit by them.
+  final int? nameEditedMs;
+  final int? photoEditedMs;
 }
 
 /// Local identity only. Persist a relative filename so iOS container relocation
@@ -37,55 +48,98 @@ class UserProfileStore {
   Future<Directory> _directory() async =>
       Directory(p.join((await _documents()).path, 'profile'));
 
-  Future<UserProfile> read() async {
-    final raw = (await _preferences()).getString(_key);
-    if (raw == null) return const UserProfile();
+  static int? _stamp(Object? value) =>
+      value is num && value.isFinite && value > 0 ? value.toInt() : null;
+
+  Future<UserProfile> read() async => readStored(await _preferences()).profile;
+
+  /// The name is already in memory at launch. Only a saved avatar needs I/O.
+  /// Backups and sync always use the complete, verified profile.
+  ({String name, FutureOr<UserProfile> profile}) readStored(
+    SharedPreferences preferences,
+  ) {
+    const empty = (name: '', profile: UserProfile());
     try {
+      final raw = preferences.getString(_key);
+      if (raw == null) return empty;
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final name = data['name'] as String? ?? '';
       final photo = data['photo'] as String? ?? '';
-      if (!RegExp(r'^avatar-\d+\.png$').hasMatch(photo)) {
-        return UserProfile(name: name);
-      }
-      final file = File(p.join((await _directory()).path, photo));
-      return UserProfile(
+      final nameEdited = _stamp(data['nameEdited']);
+      final photoEdited = _stamp(data['photoEdited']);
+      final stamp = RegExp(r'^avatar-(\d+)\.png$').firstMatch(photo);
+      UserProfile resolved(String? path) => UserProfile(
         name: name,
-        photoPath: await file.exists() ? file.path : null,
+        photoPath: path,
+        nameEditedMs: nameEdited,
+        // A photo saved before edit times were kept is dated by its file.
+        photoEditedMs:
+            photoEdited ??
+            (stamp == null
+                ? null
+                : (int.tryParse(stamp.group(1)!) ?? 0) ~/ 1000),
+      );
+
+      Future<UserProfile> withPhoto() async {
+        final file = File(p.join((await _directory()).path, photo));
+        return resolved(await file.exists() ? file.path : null);
+      }
+
+      return (
+        name: name,
+        profile: stamp == null ? resolved(null) : withPhoto(),
       );
     } on FormatException {
-      return const UserProfile();
+      return empty;
     } on TypeError {
-      return const UserProfile();
+      return empty;
     }
   }
 
+  /// [nameEditedMs] and [photoEditedMs] date a value that was set elsewhere
+  /// (Mornye Link); without them a changed value is dated now.
   Future<UserProfile> save({
     required String name,
     Uint8List? photo,
     bool removePhoto = false,
+    int? nameEditedMs,
+    int? photoEditedMs,
   }) async {
     final previous = await read();
     File? created;
     var path = removePhoto ? null : previous.photoPath;
     try {
+      final now = DateTime.now();
       if (photo != null) {
         final directory = await _directory();
         await directory.create(recursive: true);
         created = File(
-          p.join(
-            directory.path,
-            'avatar-${DateTime.now().microsecondsSinceEpoch}.png',
-          ),
+          p.join(directory.path, 'avatar-${now.microsecondsSinceEpoch}.png'),
         );
         await created.writeAsBytes(photo, flush: true);
         path = created.path;
       }
-      final updated = UserProfile(name: name.trim(), photoPath: path);
+      final updated = UserProfile(
+        name: name.trim(),
+        photoPath: path,
+        nameEditedMs:
+            nameEditedMs ??
+            (name.trim() == previous.name
+                ? previous.nameEditedMs
+                : now.millisecondsSinceEpoch),
+        photoEditedMs:
+            photoEditedMs ??
+            (path == previous.photoPath
+                ? previous.photoEditedMs
+                : now.millisecondsSinceEpoch),
+      );
       final saved = await (await _preferences()).setString(
         _key,
         jsonEncode({
           'name': updated.name,
           'photo': path == null ? '' : p.basename(path),
+          'nameEdited': ?updated.nameEditedMs,
+          'photoEdited': ?updated.photoEditedMs,
         }),
       );
       if (!saved) throw const FileSystemException('Could not save profile');

@@ -1,40 +1,53 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
-import 'package:file_picker/file_picker.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:material_3_expressive/material_3_expressive.dart';
-import 'package:spotiflac/theme/app_motion.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
-import 'package:spotiflac/widgets/app_content_card.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/app_icon_button.dart';
-import 'package:spotiflac/widgets/app_loading_indicator.dart';
-import 'package:spotiflac/widgets/app_progress_indicator.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
-import 'package:spotiflac/widgets/app_snack_bar.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/app_content_card.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/app_progress_indicator.dart';
+import 'package:mornye/widgets/backup_restore_flow.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/desktop/compact_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/desktop/desktop_step_panel.dart';
+import 'package:mornye/widgets/extension_storage_setting.dart';
+import 'package:mornye/widgets/mornye_context_menu.dart';
+import 'package:mornye/widgets/settings_group.dart' show materialPhoneLayout;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
 import 'package:go_router/go_router.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:spotiflac/services/setup_progress_store.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/constants/language_choices.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/desktop_folders.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/widgets/scroll_edge_fade.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/link/client/link_client_controller.dart';
+import 'package:mornye/services/local_network_access.dart';
+import 'package:mornye/services/saf_migration_prompt_store.dart';
+import 'package:mornye/services/setup_progress_store.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/constants/language_choices.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_folders.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/android_tv.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/widgets/scroll_edge_fade.dart';
+import 'package:mornye/utils/logger.dart';
 
+part 'setup_desktop.dart';
 part 'setup_steps.dart';
 
 final _log = AppLogger('SetupScreen');
@@ -69,17 +82,48 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   bool _storagePermissionGranted = false;
   bool _notificationPermissionGranted = false;
   bool _notificationPermissionSkipped = false;
+  bool _nearbyGranted = false;
+
+  /// Set once Android refuses Nearby devices, so setup can go on.
+  bool _nearbyRefused = false;
   String? _selectedDirectory;
   String? _selectedDirectoryBookmark;
   String? _selectedTreeUri;
+
+  /// The folder a computer offers before the person chooses one.
+  String? _desktopDefaultDirectory;
   bool _isLoading = false;
+  bool _restoringBackup = false;
+
+  /// Whether setup restored a backup, which also skips the tutorial.
+  bool _backupRestored = false;
   int _androidSdkVersion = 0;
 
-  int get _totalSteps => _isDesktop
+  /// Whether the person chose the folder themselves. Such a folder also
+  /// becomes a Library folder; the app's own default holds no music yet.
+  bool get _folderIsOwnChoice {
+    final folder = _selectedDirectory;
+    if (folder == null) return false;
+    if (_isDesktop) return folder != _desktopDefaultDirectory;
+    return switch (_platform) {
+      TargetPlatform.android => _selectedTreeUri?.isNotEmpty ?? false,
+      TargetPlatform.iOS => _selectedDirectoryBookmark?.isNotEmpty ?? false,
+      _ => false,
+    };
+  }
+
+  int get _totalSteps => _isDesktop || isAndroidTv
       ? 3
       : _androidSdkVersion >= 33
-      ? 5
+      ? (_asksNearby ? 6 : 5)
       : 4;
+
+  /// Android 17 asks for Nearby devices before LAN access, which Mornye Link
+  /// and network storage need. Earlier releases allow it without asking.
+  bool get _asksNearby =>
+      _platform == TargetPlatform.android &&
+      !isAndroidTv &&
+      _androidSdkVersion >= 37;
 
   void _setState(VoidCallback fn) => setState(fn);
 
@@ -107,8 +151,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
     try {
       await ref.read(settingsProvider.notifier).ensureLoaded();
       if (_platform == TargetPlatform.android) {
-        final androidInfo = await DeviceInfoPlugin().androidInfo;
-        _androidSdkVersion = androidInfo.version.sdkInt;
+        _androidSdkVersion =
+            await PlatformBridge.getAndroidSdkVersion() ??
+            (await DeviceInfoPlugin().androidInfo).version.sdkInt;
       }
       final saved = await _progressStore.readDraft();
       if (!mounted) return;
@@ -120,9 +165,14 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         _selectedDirectoryBookmark = draft['bookmark'] as String?;
         _selectedTreeUri = draft['treeUri'] as String?;
         _notificationPermissionSkipped = draft['skipNotifications'] == true;
+        _nearbyRefused = draft['nearbyRefused'] == true;
+        _backupRestored = draft['backupRestored'] == true;
       }
       if (_isDesktop) {
-        _selectedDirectory ??= await resolveDesktopDefaultOutputDirectory();
+        _desktopDefaultDirectory = await resolveDesktopDefaultOutputDirectory();
+        _selectedDirectory ??= _desktopDefaultDirectory;
+      } else if (isAndroidTv) {
+        _selectedDirectory ??= await _getDefaultDirectory();
       }
       await _checkInitialPermissions();
       if (_platform == TargetPlatform.android) await _restoreSelectedFolder();
@@ -161,7 +211,30 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       'bookmark': _selectedDirectoryBookmark,
       'treeUri': _selectedTreeUri,
       'skipNotifications': _notificationPermissionSkipped,
+      'nearbyRefused': _nearbyRefused,
+      'backupRestored': _backupRestored,
     });
+  }
+
+  /// Restores a backup before the rest is set up. The folder and the
+  /// permissions still come from the steps after this one.
+  Future<void> _restoreBackup() async {
+    if (_isLoading) return;
+    final restored = await pickAndRestoreBackup(
+      context,
+      ref,
+      firstSetup: true,
+      onBusy: (busy) {
+        if (mounted) setState(() => _isLoading = _restoringBackup = busy);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      // The backup's language applies from here on.
+      _selectedLocale = ref.read(settingsProvider).locale;
+      _backupRestored = _backupRestored || restored;
+    });
+    if (restored) await _saveProgress();
   }
 
   Future<void> _restoreSelectedFolder() => _folderRecovery ??=
@@ -186,6 +259,15 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   }
 
   Future<void> _checkInitialPermissions() async {
+    if (isAndroidTv) {
+      if (mounted) {
+        setState(() {
+          _storagePermissionGranted = true;
+          _notificationPermissionGranted = true;
+        });
+      }
+      return;
+    }
     if (_platform == TargetPlatform.iOS) {
       final notificationStatus = await Permission.notification.status;
       if (mounted) {
@@ -196,28 +278,19 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         });
       }
     } else if (_platform == TargetPlatform.android) {
-      bool storageGranted = false;
-
-      if (_androidSdkVersion >= 33) {
-        final audioStatus = await Permission.audio.status;
-        storageGranted = audioStatus.isGranted;
-      } else if (_androidSdkVersion >= 30) {
-        final manageStatus = await Permission.manageExternalStorage.status;
-        storageGranted = manageStatus.isGranted;
-      } else {
-        final storageStatus = await Permission.storage.status;
-        storageGranted = storageStatus.isGranted;
-      }
+      final storageGranted = await _hasAndroidStoragePermission();
 
       PermissionStatus notificationStatus = PermissionStatus.granted;
       if (_androidSdkVersion >= 33) {
         notificationStatus = await Permission.notification.status;
       }
+      final nearbyGranted = await LocalNetworkAccess.instance.isGranted();
 
       if (mounted) {
         setState(() {
           _storagePermissionGranted = storageGranted;
           _notificationPermissionGranted = notificationStatus.isGranted;
+          _nearbyGranted = nearbyGranted;
         });
       }
     } else {
@@ -226,6 +299,16 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         _notificationPermissionGranted = true;
       });
     }
+  }
+
+  Future<bool> _hasAndroidStoragePermission() async {
+    if (_androidSdkVersion >= 33 && await Permission.audio.isGranted) {
+      return true;
+    }
+    if (_androidSdkVersion >= 30) {
+      return Permission.manageExternalStorage.isGranted;
+    }
+    return Permission.storage.isGranted;
   }
 
   Future<void> _requestStoragePermission() async {
@@ -239,9 +322,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       if (_platform == TargetPlatform.iOS) {
         setState(() => _storagePermissionGranted = true);
       } else if (_platform == TargetPlatform.android) {
-        bool allGranted = false;
+        var allGranted = await _hasAndroidStoragePermission();
 
-        if (_androidSdkVersion >= 33) {
+        if (!allGranted && _androidSdkVersion >= 33) {
           var audioStatus = await Permission.audio.status;
           if (!audioStatus.isGranted) {
             audioStatus = await Permission.audio.request();
@@ -252,18 +335,18 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
             await _showPermissionDeniedDialog(permissionAudio);
             return;
           }
-        } else if (_androidSdkVersion >= 30) {
+        } else if (!allGranted && _androidSdkVersion >= 30) {
           var manageStatus = await Permission.manageExternalStorage.status;
           if (!manageStatus.isGranted) {
             final shouldOpen = await _showAndroid11StorageDialog();
-            if (shouldOpen == true) {
+            if (shouldOpen) {
               await Permission.manageExternalStorage.request();
               await Future<void>.delayed(const Duration(milliseconds: 500));
               manageStatus = await Permission.manageExternalStorage.status;
             }
           }
           allGranted = manageStatus.isGranted;
-        } else {
+        } else if (!allGranted) {
           final status = await Permission.storage.request();
           allGranted = status.isGranted;
           if (status.isPermanentlyDenied) {
@@ -275,8 +358,9 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         if (!mounted) return;
         setState(() => _storagePermissionGranted = allGranted);
         if (!allGranted && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(context.l10n.setupPermissionDeniedMessage)),
+          showAppSnackBar(
+            context,
+            content: Text(context.l10n.setupPermissionDeniedMessage),
           );
         }
       } else {
@@ -289,29 +373,14 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
     }
   }
 
-  Future<bool?> _showAndroid11StorageDialog() {
-    return showAppDialog<bool>(
-      context: context,
-      builder: (context) => AppAlertDialog(
-        title: Text(context.l10n.setupStorageAccessRequired),
-        content: Text(
-          '${context.l10n.setupStorageAccessMessageAndroid11}\n\n'
-          '${context.l10n.setupAllowAccessToManageFiles}',
-        ),
-        actions: [
-          AppDialogAction(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.dialogCancel),
-          ),
-          AppDialogAction(
-            filled: true,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.setupOpenSettings),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<bool> _showAndroid11StorageDialog() => showAppConfirmDialog(
+    context,
+    title: context.l10n.setupStorageAccessRequired,
+    message:
+        '${context.l10n.setupStorageAccessMessageAndroid11}\n\n'
+        '${context.l10n.setupAllowAccessToManageFiles}',
+    confirmLabel: context.l10n.setupOpenSettings,
+  );
 
   Future<void> _requestNotificationPermission() async {
     if (_isLoading) return;
@@ -341,6 +410,28 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       }
     } catch (e, stack) {
       _log.e('Failed to request notification permission', e, stack);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _requestNearbyDevices() async {
+    final permissionNearby = context.l10n.permissionNearbyDevices;
+    setState(() => _isLoading = true);
+    try {
+      await _saveProgress();
+      // Through Link, so discovery that found nothing without it starts over.
+      await ref
+          .read(linkClientControllerProvider.notifier)
+          .requestLocalNetworkAccess();
+      if (mounted) setState(() => _nearbyGranted = true);
+    } on LocalNetworkPermissionException {
+      if (!mounted) return;
+      setState(() => _nearbyRefused = true);
+      await _saveProgress();
+      if (mounted) await _showPermissionDeniedDialog(permissionNearby);
+    } catch (e, stack) {
+      _log.e('Failed to request nearby devices permission', e, stack);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -413,27 +504,13 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         if (_selectedTreeUri == null || _selectedTreeUri!.isEmpty) {
           final defaultDir = await _getDefaultDirectory();
           if (mounted) {
-            final useDefault = await showAppDialog<bool>(
-              context: context,
-              builder: (context) => AppAlertDialog(
-                title: Text(context.l10n.setupUseDefaultFolder),
-                content: Text(
-                  '${context.l10n.setupNoFolderSelected}\n\n$defaultDir',
-                ),
-                actions: [
-                  AppDialogAction(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: Text(context.l10n.dialogCancel),
-                  ),
-                  AppDialogAction(
-                    filled: true,
-                    onPressed: () => Navigator.pop(context, true),
-                    child: Text(context.l10n.setupUseDefault),
-                  ),
-                ],
-              ),
+            final useDefault = await showAppConfirmDialog(
+              context,
+              title: context.l10n.setupUseDefaultFolder,
+              message: '${context.l10n.setupNoFolderUseDefault}\n\n$defaultDir',
+              confirmLabel: context.l10n.setupUseDefault,
             );
-            if (useDefault == true) {
+            if (useDefault) {
               if (!mounted) return;
               setState(() {
                 _selectedTreeUri = '';
@@ -455,7 +532,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   /// Desktop folders are plain paths: no SAF tree and no iOS bookmark.
   Future<void> _pickDesktopDirectory() async {
     final title = context.l10n.setupDownloadLocationTitle;
-    final picked = await FilePicker.getDirectoryPath(
+    final picked = await pickDesktopDirectoryPath(
       dialogTitle: title,
       initialDirectory: await resolveDesktopPickerInitialDirectory(
         _selectedDirectory,
@@ -496,86 +573,98 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
                 ),
               ),
             ),
-            ListTile(
-              leading: Icon(Icons.folder_special, color: colorScheme.primary),
-              title: Text(context.l10n.setupAppDocumentsFolder),
-              onTap: () async {
-                final dir = await _getDefaultDirectory();
-                if (!mounted) return;
-                setState(() {
-                  _selectedDirectory = dir;
-                  _selectedDirectoryBookmark = null;
-                });
-                if (ctx.mounted) Navigator.pop(ctx);
-                await _saveProgress();
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.cloud, color: colorScheme.onSurfaceVariant),
-              title: Text(context.l10n.setupChooseFromFiles),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await Future<void>.delayed(const Duration(milliseconds: 250));
+            AppSheetOptions(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.folder_special,
+                    color: colorScheme.primary,
+                  ),
+                  title: Text(context.l10n.setupAppDocumentsFolder),
+                  onTap: () async {
+                    final dir = await _getDefaultDirectory();
+                    if (!mounted) return;
+                    setState(() {
+                      _selectedDirectory = dir;
+                      _selectedDirectoryBookmark = null;
+                    });
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    await _saveProgress();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(
+                    Icons.cloud,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  title: Text(context.l10n.setupChooseFromFiles),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 250),
+                    );
 
-                IosPickedDirectory? picked;
-                try {
-                  picked = await PlatformBridge.pickIosDirectory();
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          context.l10n.snackbarFolderPickerFailed(
-                            context.friendlyError(e),
+                    IosPickedDirectory? picked;
+                    try {
+                      picked = await PlatformBridge.pickIosDirectory();
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              context.l10n.snackbarFolderPickerFailed(
+                                context.friendlyError(e),
+                              ),
+                            ),
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.error,
+                            duration: const Duration(seconds: 4),
                           ),
-                        ),
-                        backgroundColor: Theme.of(context).colorScheme.error,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                  return;
-                }
+                        );
+                      }
+                      return;
+                    }
 
-                if (picked == null) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(context.l10n.setupNoFolderSelected),
-                      ),
-                    );
-                  }
-                  return;
-                }
+                    if (picked == null) {
+                      if (mounted) {
+                        showAppSnackBar(
+                          context,
+                          content: Text(context.l10n.setupNoFolderPicked),
+                        );
+                      }
+                      return;
+                    }
 
-                final validation = validateIosPath(
-                  picked.path,
-                  bookmark: picked.bookmark,
-                );
-                if (!validation.isValid) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          validation.errorReason ??
-                              context.l10n.errorInvalidFolderSelected,
-                        ),
-                        backgroundColor: Theme.of(context).colorScheme.error,
-                        duration: const Duration(seconds: 4),
-                      ),
+                    final problem = validateIosPath(
+                      picked.path,
+                      bookmark: picked.bookmark,
                     );
-                  }
-                  return;
-                }
+                    if (problem != null) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(problem.message(context.l10n)),
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.error,
+                            duration: const Duration(seconds: 4),
+                          ),
+                        );
+                      }
+                      return;
+                    }
 
-                final pickedDir = picked;
-                if (!mounted) return;
-                setState(() {
-                  _selectedDirectory = pickedDir.path;
-                  _selectedDirectoryBookmark = pickedDir.bookmark;
-                });
-                await _saveProgress();
-              },
+                    final pickedDir = picked;
+                    if (!mounted) return;
+                    setState(() {
+                      _selectedDirectory = pickedDir.path;
+                      _selectedDirectoryBookmark = pickedDir.bookmark;
+                    });
+                    await _saveProgress();
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 16),
           ],
@@ -585,8 +674,12 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   }
 
   Future<String> _getDefaultDirectory() async {
+    if (isAndroidTv) {
+      final appDir = await getApplicationDocumentsDirectory();
+      return p.join(appDir.path, desktopOutputFolderName);
+    }
     if (_platform == TargetPlatform.android) {
-      final downloadDir = Directory('/storage/emulated/0/Download/SpotiFLAC');
+      final downloadDir = Directory('/storage/emulated/0/Download/Mornye');
       try {
         if (!await downloadDir.exists()) {
           await downloadDir.create(recursive: true);
@@ -597,7 +690,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       }
     }
     final appDir = await getApplicationDocumentsDirectory();
-    return '${appDir.path}/SpotiFLAC';
+    return p.join(appDir.path, desktopOutputFolderName);
   }
 
   Future<void> _completeSetup() async {
@@ -635,20 +728,54 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
             );
       }
 
-      await ref.read(settingsProvider.notifier).setFirstLaunchComplete();
+      // The folder was just chosen: the one-time prompt for older installs
+      // must not ask a new one again on its first Home.
+      if (_platform == TargetPlatform.android) {
+        await const SafMigrationPromptStore().markShown();
+      }
+      await _addChosenFolderToLibrary();
+      await ref
+          .read(settingsProvider.notifier)
+          .setFirstLaunchComplete(skipTutorial: _backupRestored);
       await _progressStore.clear();
 
-      if (mounted) context.go('/tutorial');
+      if (mounted) context.go(_backupRestored ? '/' : '/tutorial');
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(context.l10n.snackbarError(context.friendlyError(e))),
-          ),
+        showAppSnackBar(
+          context,
+          content: Text(context.l10n.snackbarError(context.friendlyError(e))),
         );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Adds a folder the person chose to the Library, so the music already
+  /// in it shows in the app. The scan runs on after setup has closed.
+  Future<void> _addChosenFolderToLibrary() async {
+    if (!_folderIsOwnChoice) return;
+    final folder = _selectedDirectory!;
+    final treeUri = _selectedTreeUri ?? '';
+    try {
+      final library = ref.read(localLibraryProvider.notifier);
+      final source = await library.addSource(
+        path: treeUri.isEmpty ? folder : treeUri,
+        // A tree the picker did not name is named from its address.
+        displayName: folder == treeUri ? '' : folder,
+        bookmark: _selectedDirectoryBookmark,
+      );
+      if (!mounted) return;
+      ref.read(settingsProvider.notifier).setLocalLibraryEnabled(true);
+      unawaited(
+        library.startSourceScan(source.id).catchError((Object e, StackTrace s) {
+          _log.e('The setup folder scan failed', e, s);
+        }),
+      );
+    } catch (e, stack) {
+      // Setup still finishes; the folder can be added in Library settings.
+      _log.e('Could not add the setup folder to the Library', e, stack);
     }
   }
 
@@ -676,11 +803,20 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       await _saveProgress(step: step);
       if (!mounted) return;
       setState(() => _currentStep = step);
-      await _pageController?.animateToPage(
-        step,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-      );
+      // Match the tutorial's slow spatial spring and reduced motion.
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _pageController?.jumpToPage(step);
+      } else {
+        final motion = AppMotion.spatialSlow(
+          context,
+          const AppMotionSpec(Duration(milliseconds: 300), Curves.easeInOut),
+        );
+        await _pageController?.animateToPage(
+          step,
+          duration: motion.duration,
+          curve: motion.curve,
+        );
+      }
     } catch (e, stack) {
       _log.e('Failed to save setup step', e, stack);
     } finally {
@@ -694,8 +830,13 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
 
     final logicStep = step - 2;
 
-    if (_isDesktop) return logicStep == 0 && _selectedDirectory != null;
+    if (_isDesktop || isAndroidTv) {
+      return logicStep == 0 && _selectedDirectory != null;
+    }
     if (_androidSdkVersion >= 33) {
+      // Nearby devices, when asked, comes before the folder.
+      final folderStep = _asksNearby ? 3 : 2;
+      if (logicStep == folderStep) return _selectedDirectory != null;
       switch (logicStep) {
         case 0:
           return _storagePermissionGranted;
@@ -703,7 +844,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
           return _notificationPermissionGranted ||
               _notificationPermissionSkipped;
         case 2:
-          return _selectedDirectory != null;
+          return _nearbyGranted || _nearbyRefused;
       }
     } else {
       switch (logicStep) {
@@ -722,103 +863,53 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
     if (_initializing) {
       return const Scaffold(body: Center(child: AppLoadingIndicator()));
     }
-
-    final progress = (_currentStep + 1) / _totalSteps;
-    final stepMotion = AppMotion.spatial(
-      context,
-      const AppMotionSpec(Duration.zero, Curves.linear),
-    );
+    // A Mornye computer shows setup as one small centered panel.
+    if (_isDesktop && context.isMornye) {
+      return _buildFrame(colorScheme, _buildDesktopPanel(colorScheme), null);
+    }
+    // A Material phone ends each step in one filled action, as the tutorial.
+    if (!_isDesktop && materialPhoneLayout(context)) {
+      return _buildFrame(colorScheme, _buildMaterialPhone(colorScheme), null);
+    }
 
     final isLastStep = _currentStep >= _totalSteps - 1;
-    final nextButton = materialExpressiveEnabled(context)
-        ? _buildExpressiveFab(colorScheme)
-        : !isLastStep
+    final expressive = materialExpressiveEnabled(context);
+    final nextButton = !isLastStep
         ? FloatingActionButton.extended(
             onPressed: !_isLoading && _isStepCompleted(_currentStep)
                 ? _nextPage
                 : null,
-            label: Row(
-              children: [
-                Text(context.l10n.setupNext),
-                const SizedBox(width: 8),
-                const Icon(Icons.arrow_forward),
-              ],
-            ),
-            icon: const SizedBox.shrink(), // Custom layout
+            label: expressive
+                ? Text(context.l10n.setupNext)
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(context.l10n.setupNext),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_forward),
+                    ],
+                  ),
+            icon: expressive ? const AppIcon(Icons.arrow_forward) : null,
           )
         : FloatingActionButton.extended(
-            onPressed: _isLoading ? null : _completeSetup,
-            label: _isLoading
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      color: colorScheme.onPrimary,
-                    ),
-                  )
+            onPressed: _isLoading || _selectedDirectory == null
+                ? null
+                : _completeSetup,
+            label: !expressive && _isLoading
+                ? AppLoadingIndicator(size: 20, color: colorScheme.onPrimary)
                 : Text(context.l10n.setupGetStarted),
-            icon: const Icon(Icons.check),
+            icon: !expressive
+                ? const Icon(Icons.check)
+                : _isLoading
+                ? AppLoadingIndicator(size: 24, color: colorScheme.onPrimary)
+                : const AppIcon(Icons.check),
             backgroundColor: colorScheme.primary,
             foregroundColor: colorScheme.onPrimary,
           );
 
     Widget content = Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Row(
-            children: [
-              if (_currentStep > 0)
-                AppIconButton.filledTonal(
-                  onPressed: _prevPage,
-                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-                  icon: const Icon(Icons.arrow_back),
-                  style: IconButton.styleFrom(
-                    backgroundColor: colorScheme.surfaceContainerHighest,
-                    foregroundColor: colorScheme.onSurfaceVariant,
-                  ),
-                )
-              else
-                const SizedBox(width: 48),
-              const Spacer(),
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Expressive steps fill on a spring around a wavy
-                    // ring; the fallback jumps straight to the step.
-                    TweenAnimationBuilder<double>(
-                      tween: Tween(end: progress),
-                      duration: stepMotion.duration,
-                      curve: stepMotion.curve,
-                      builder: (context, value, _) =>
-                          AppProgressIndicator.circular(
-                            wavy: false,
-                            value: value,
-                            strokeWidth: 4,
-                            trackColor: colorScheme.surfaceContainerHighest,
-                            color: colorScheme.primary,
-                            strokeCap: StrokeCap.round,
-                          ),
-                    ),
-                    Center(
-                      child: Text(
-                        '${_currentStep + 1}/$_totalSteps',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        _buildStepHeader(colorScheme),
 
         Expanded(
           child: PageView(
@@ -827,8 +918,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
             children: [
               _buildWelcomeStep(colorScheme),
               _buildLanguageStep(colorScheme),
-              if (!_isDesktop) _buildStorageStep(colorScheme),
-              if (_androidSdkVersion >= 33) _buildNotificationStep(colorScheme),
+              if (!_isDesktop && !isAndroidTv) _buildStorageStep(colorScheme),
+              if (_androidSdkVersion >= 33 && !isAndroidTv)
+                _buildNotificationStep(colorScheme),
+              if (_asksNearby) _buildNearbyStep(colorScheme),
               _buildDirectoryStep(colorScheme),
             ],
           ),
@@ -853,11 +946,26 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         ),
       );
     }
+    return _buildFrame(colorScheme, content, nextButton);
+  }
 
-    final scaffold = Scaffold(
-      backgroundColor: colorScheme.surface,
-      body: SafeArea(child: content),
-      floatingActionButton: _isDesktop ? null : nextButton,
+  Widget _buildFrame(
+    ColorScheme colorScheme,
+    Widget content,
+    Widget? nextButton,
+  ) {
+    // System back goes to the previous step, as the on-screen arrow does;
+    // the first step still leaves normally.
+    final scaffold = PopScope(
+      canPop: _currentStep == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _prevPage();
+      },
+      child: Scaffold(
+        backgroundColor: colorScheme.surface,
+        body: SafeArea(child: content),
+        floatingActionButton: _isDesktop ? null : nextButton,
+      ),
     );
     if (!_isDesktop) return scaffold;
     // Enter moves on, as the default button of a desktop window would.

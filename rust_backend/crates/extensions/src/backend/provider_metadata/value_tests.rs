@@ -27,6 +27,8 @@ function getArtist(id) {
         headerLogo: "https://example.invalid/logo.png", albumsNext: "artist-page-2", albums: []};
 }
 function handleUrl(url) {
+    if (url.includes("/episode/")) return {type: "podcast_episode", name: "Field notes",
+        id: "https://example.invalid/feed", episode_url: url, episode_date: "2026-12-16"};
     if (url.includes("/album/")) return {type: "album", album: collection("1"), tracks: collection("1").tracks};
     return {type: "artist", artist: getArtist("artist-1")};
 }
@@ -47,11 +49,21 @@ function searchTracks(query) {
 function customSearch(query) {
     return query === "null" ? null : searchTracks(query).tracks;
 }
+function getRelatedTracks(seeds, options) {
+    if (seeds[0].name === "null") return null;
+    return Array.from({length: options.limit}, (_, i) => ({id: "related-" + i,
+        name: "Like " + seeds[0].name, artists: "Other Artist", album_name: "Album",
+        duration_ms: 1000, isrc: "EXAMPLE1000" + i}));
+}
 registerExtension({getAlbum: collection, getPlaylist: collection, getArtist, getConcert, handleUrl,
-    searchTracks, customSearch});
+    searchTracks, customSearch, getRelatedTracks});
 "#;
 
 fn fixture() -> (tempfile::TempDir, Backend) {
+    fixture_with(json!({"relatedTracks": true}))
+}
+
+fn fixture_with(capabilities: Value) -> (tempfile::TempDir, Backend) {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("sources").join(ID);
     std::fs::create_dir_all(&source).unwrap();
@@ -60,7 +72,8 @@ fn fixture() -> (tempfile::TempDir, Backend) {
         json!({"name":ID,"displayName":"Example Metadata","version":"1",
             "description":"Generic metadata fixture","type":["metadata_provider"],
             "searchBehavior":{"enabled":true},
-            "urlHandler":{"enabled":true,"patterns":["example.invalid"]}})
+            "urlHandler":{"enabled":true,"patterns":["example.invalid"]},
+            "capabilities":capabilities})
         .to_string(),
     )
     .unwrap();
@@ -123,6 +136,51 @@ fn search_value_routes_preserve_public_json_dedup_limits_and_cancellation() {
 }
 
 #[test]
+fn related_tracks_pass_seeds_and_limit_and_need_the_capability() {
+    let (_root, backend) = fixture();
+    let seeds = json!([{"id":"seed","name":"Seed","artists":"Artist"}]).to_string();
+    let related: Value = serde_json::from_str(
+        &backend
+            .get_extension_related_tracks_json(ID, &seeds, r#"{"limit":3}"#, None)
+            .unwrap(),
+    )
+    .unwrap();
+    let related = related.as_array().unwrap();
+    assert_eq!(related.len(), 3);
+    assert_eq!(related[0]["name"], "Like Seed");
+    assert_eq!(related[0]["isrc"], "EXAMPLE10000");
+    assert_eq!(related[0]["provider_id"], ID);
+    // The limit stays within 1 to 50.
+    let capped: Value = serde_json::from_str(
+        &backend
+            .get_extension_related_tracks_json(ID, &seeds, r#"{"limit":500}"#, None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capped.as_array().unwrap().len(), 50);
+    let none = json!([{"name":"null","artists":"Artist"}]).to_string();
+    assert_eq!(
+        backend
+            .get_extension_related_tracks_json(ID, &none, "{}", None)
+            .unwrap(),
+        "[]"
+    );
+    assert!(
+        backend
+            .get_extension_related_tracks_json(ID, "not json", "{}", None)
+            .is_err()
+    );
+
+    let (_root, without) = fixture_with(json!({}));
+    assert!(
+        without
+            .get_extension_related_tracks_json(ID, &seeds, "{}", None)
+            .unwrap_err()
+            .contains("does not suggest related tracks")
+    );
+}
+
+#[test]
 fn concert_details_preserve_generic_actions_and_set_list() {
     let (_root, backend) = fixture();
     let result: Value = serde_json::from_str(
@@ -144,6 +202,18 @@ fn concert_details_preserve_generic_actions_and_set_list() {
         "https://example.invalid/list.jpg"
     );
     assert_eq!(detail["attribution"], "Example Events");
+}
+
+#[test]
+fn podcast_episode_link_preserves_the_feed_and_episode_identity() {
+    let (_root, backend) = fixture();
+    let page = "https://example.invalid/episode/1";
+    let linked: Value = serde_json::from_str(&backend.handle_url_json(page).unwrap()).unwrap();
+    assert_eq!(linked["type"], "podcast_episode");
+    assert_eq!(linked["id"], "https://example.invalid/feed");
+    assert_eq!(linked["name"], "Field notes");
+    assert_eq!(linked["episode_date"], "2026-12-16");
+    assert_eq!(linked["episode_url"], page);
 }
 
 #[test]
@@ -294,7 +364,7 @@ fn metadata_value_bridge_preserves_album_playlist_and_public_json() {
         assert_eq!(scalar_value.to_string(), scalar);
         assert_eq!(scalar_value["tracks"].as_array().unwrap().len(), 12);
     }
-    if std::env::var_os("SPOTIFLAC_METADATA_BRIDGE_BENCH").is_some() {
+    if std::env::var_os("MORNYE_METADATA_BRIDGE_BENCH").is_some() {
         measure_removed_roundtrip(&backend);
     }
     backend.shutdown();

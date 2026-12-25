@@ -1,33 +1,33 @@
 PODS:
   - Flutter (1.0.0)
-  - spotiflac_discord (0.1.0):
+  - mornye_discord (0.1.0):
     - Flutter
-  - SpotiFLACBackend (0.1.0)
-  - open_filex (0.0.2):
+  - MornyeBackend (0.1.0)
+  - whisper_ggml_plus (1.3.1):
     - Flutter
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
-  - spotiflac_discord (from `.symlinks/plugins/spotiflac_discord/ios`)
-  - SpotiFLACBackend (from `../rust_backend/target/ios`)
-  - open_filex (from `.symlinks/plugins/open_filex/ios`)
+  - mornye_discord (from `.symlinks/plugins/mornye_discord/ios`)
+  - MornyeBackend (from `../rust_backend/target/ios`)
+  - whisper_ggml_plus (from `.symlinks/plugins/whisper_ggml_plus/ios`)
 
 EXTERNAL SOURCES:
   Flutter:
     :path: Flutter
-  spotiflac_discord:
-    :path: ".symlinks/plugins/spotiflac_discord/ios"
-  SpotiFLACBackend:
+  mornye_discord:
+    :path: ".symlinks/plugins/mornye_discord/ios"
+  MornyeBackend:
     :path: "../rust_backend/target/ios"
-  open_filex:
-    :path: ".symlinks/plugins/open_filex/ios"
+  whisper_ggml_plus:
+    :path: ".symlinks/plugins/whisper_ggml_plus/ios"
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
-  spotiflac_discord: 887fd7dbf567a168483cd5952c8548fa8793c16f
-  SpotiFLACBackend: b0b40c32d081dfa67019e14b03ad92b10ea048d5
-  open_filex: 432f3cd11432da3e39f47fcc0df2b1603854eff1
+  mornye_discord: c0d77f28bede4f260ae46f39d61cce16462bb716
+  MornyeBackend: a4cd829fb5408457b95a7f3f5bbdc4259ceb529b
+  whisper_ggml_plus: 03dbc05ca07acd625beec982db80b41dae2fe005
 
-PODFILE CHECKSUM: 7b70d875d42af9b3193d6df5b19083cfd0103753
+PODFILE CHECKSUM: c5b07f58e2d4e13ad2067c822b981cd6f72c5225
 
 COCOAPODS: 1.17.0

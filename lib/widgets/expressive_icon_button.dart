@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
-import 'package:material_3_expressive/material_3_expressive.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/expressive_button_group.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/expressive_button_group.dart';
 
 /// Compact expressive transport/header actions with the same accessible target
 /// and tooltip as the standard Material fallback.
@@ -14,6 +14,7 @@ class ExpressiveIconButton extends StatelessWidget {
     required this.onPressed,
     this.selected,
     this.size = 48,
+    this.width,
     this.iconSize = 24,
     this.foregroundColor,
     this.backgroundColor,
@@ -24,6 +25,10 @@ class ExpressiveIconButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final bool? selected;
   final double size;
+
+  /// Wider than [size] tall for a pill, as a button group's segments are;
+  /// square by default.
+  final double? width;
   final double iconSize;
   final Color? foregroundColor;
   final Color? backgroundColor;
@@ -31,62 +36,51 @@ class ExpressiveIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final icon = symbolIconWidget(this.icon);
-    final scheme = Theme.of(context).colorScheme;
-    final foreground = WidgetStateProperty.resolveWith<Color?>((states) {
-      if (states.contains(WidgetState.disabled)) {
-        return scheme.onSurface.withValues(alpha: 0.38);
-      }
-      return foregroundColor;
-    });
-    final background = WidgetStateProperty.resolveWith<Color?>((states) {
-      if (backgroundColor == null) return Colors.transparent;
-      return states.contains(WidgetState.disabled)
-          ? scheme.onSurface.withValues(alpha: 0.12)
-          : backgroundColor;
-    });
-    if (!materialExpressiveEnabled(context)) {
-      return IconButton(
+    final fill = expressiveFill(
+      Theme.of(context).colorScheme,
+      foregroundColor,
+      backgroundColor,
+    );
+    final expressive = materialExpressiveEnabled(context);
+    final slot = expressive ? ExpressiveButtonGroupSlot.widthOf(context) : null;
+    final style = fill.copyWith(
+      fixedSize: WidgetStatePropertyAll(Size(slot ?? width ?? size, size)),
+      minimumSize: const WidgetStatePropertyAll(Size.zero),
+      padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+    );
+    final create = backgroundColor == null ? IconButton.new : IconButton.filled;
+    return withIconButtonVariant(
+      context,
+      create(
         icon: icon,
         iconSize: iconSize,
         tooltip: tooltip,
         onPressed: onPressed,
         isSelected: selected,
-        style: ButtonStyle(
-          minimumSize: WidgetStatePropertyAll(Size.square(size)),
-          foregroundColor: foreground,
-          backgroundColor: background,
-        ),
-      );
-    }
-    return Tooltip(
-      message: tooltip,
-      excludeFromSemantics: true,
-      // One labeled node instead of a label plus an unnamed tap target.
-      child: MergeSemantics(
-        child: MaterialExpressiveScope(
-          child: M3EIconButton(
-            icon: IconTheme.merge(
-              data: IconThemeData(size: iconSize),
-              child: icon,
-            ),
-            semanticLabel: tooltip,
-            onPressed: onPressed,
-            isSelected: selected,
-            // Widens with an expressive button group's squish.
-            visualSize: Size(
-              ExpressiveButtonGroupSlot.widthOf(context) ?? size,
-              size,
-            ),
-            variant: backgroundColor == null
-                ? M3EIconButtonVariant.standard
-                : M3EIconButtonVariant.filled,
-            decoration: M3EIconButtonDecoration(
-              foregroundColor: foreground,
-              backgroundColor: background,
-            ),
-          ),
-        ),
+        style: style,
       ),
+      expressive: expressive,
     );
   }
 }
+
+/// Icon button colors that fade like Material's when disabled. Without a
+/// [background] the button stays transparent.
+ButtonStyle expressiveFill(
+  ColorScheme scheme,
+  Color? foreground,
+  Color? background,
+) => ButtonStyle(
+  foregroundColor: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.disabled)
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : foreground,
+  ),
+  backgroundColor: WidgetStateProperty.resolveWith(
+    (states) => background == null
+        ? Colors.transparent
+        : states.contains(WidgetState.disabled)
+        ? scheme.onSurface.withValues(alpha: 0.12)
+        : background,
+  ),
+);

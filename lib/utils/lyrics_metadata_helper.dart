@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/utils/string_utils.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 final RegExp _lrcDisplayTimestampPattern = RegExp(
   r'^\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]',
@@ -215,6 +215,8 @@ void mergePlatformMetadataForTagEmbed({
   put('ALBUMARTIST', source['album_artist']);
   put('DATE', source['date']);
   put('ISRC', source['isrc']);
+  put('BARCODE', source['barcode']);
+  put('BARCODE', source['upc']);
   put('GENRE', source['genre']);
   put('ORGANIZATION', source['label']);
   put('COPYRIGHT', source['copyright']);

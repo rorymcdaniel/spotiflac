@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:archive/archive_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:spotiflac/services/backup_service.dart';
+import 'package:mornye/services/backup_service.dart';
 
 class _UnreadableArchiveFile extends ArchiveFile {
   _UnreadableArchiveFile(this.failure) : super('history.ndjson', 0, <int>[]);
@@ -41,9 +41,7 @@ void main() {
   test(
     'ZIP backup pages history and streams cover files during restore',
     () async {
-      final root = await Directory.systemTemp.createTemp(
-        'spotiflac-backup-test-',
-      );
+      final root = await Directory.systemTemp.createTemp('mornye-backup-test-');
       addTearDown(() async {
         if (await root.exists()) await root.delete(recursive: true);
       });
@@ -180,14 +178,14 @@ void main() {
     () async {
       final root = await Directory.systemTemp.createTemp('legacy-backup-');
       addTearDown(() => root.delete(recursive: true));
-      final envelope = BackupService.buildEnvelope(
-        settings: {'theme': 'light'},
-        history: [],
-        collections: {},
-        playlistCovers: {},
-        extensions: {},
-      );
-      expect(envelope['magic'], 'spotiflac-backup');
+      final envelope = <String, dynamic>{
+        'magic': 'mornye-backup',
+        'format_version': 1,
+        'data': {
+          'settings': {'theme': 'light'},
+          'history': <Object?>[],
+        },
+      };
       expect(BackupService.parse(jsonEncode(envelope))!.hasHistory, isTrue);
       envelope['magic'] = 'spotiflac-backup';
       expect(BackupService.parse(jsonEncode(envelope))!.hasHistory, isTrue);
@@ -235,6 +233,39 @@ void main() {
         await root.list().where((entry) => entry is Directory).isEmpty,
         isTrue,
       );
+    }
+  });
+
+  test('listening learning travels in its own entry when chosen', () async {
+    final root = await Directory.systemTemp.createTemp('mornye-learning-');
+    addTearDown(() => root.delete(recursive: true));
+    const learning = '{"version":1}\n{"model":"m"}\n';
+    for (final included in [true, false]) {
+      final file = await BackupService.writeBackupArchive(
+        settings: const {'theme': 'dark'},
+        includeHistory: false,
+        loadHistoryPage: (_, _) async => const [],
+        collections: const {},
+        playlistCoverFiles: const {},
+        extensions: const {},
+        writeLearning: included
+            ? (path) => File(path).writeAsString(learning)
+            : null,
+        outputDirectory: root,
+        temporaryDirectory: root,
+      );
+      final archive = ZipDecoder().decodeBytes(await file.readAsBytes());
+      expect(archive.find(BackupService.learningEntry) != null, included);
+      final bundle = (await BackupService.parseFile(
+        file.path,
+        temporaryDirectory: root,
+      ))!;
+      expect(bundle.hasLearning, included);
+      if (included) {
+        expect(await File(bundle.learningPath!).readAsString(), learning);
+      }
+      await bundle.cleanup();
+      await file.delete();
     }
   });
 }

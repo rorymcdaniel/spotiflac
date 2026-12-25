@@ -1,7 +1,7 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/screens/settings/provider_priority_list_page.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/screens/settings/provider_priority_list_page.dart';
 
 class MetadataProviderPriorityPage extends StatelessWidget {
   const MetadataProviderPriorityPage({super.key});
@@ -18,7 +18,8 @@ class MetadataProviderPriorityPage extends StatelessWidget {
           .setMetadataProviderPriority(priority),
       title: (c) => c.l10n.metadataProviderPriorityTitle,
       description: (c) => c.l10n.metadataProviderPriorityDescription,
-      infoText: (c) => c.l10n.metadataProviderPriorityInfo,
+      infoText: (c) => c.l10n.metadataProviderOrderInfo,
+      emptyTitle: (c) => c.l10n.extensionsNoMetadataProvider,
       savedSnackbar: (c) => c.l10n.snackbarMetadataProviderSaved,
     );
   }

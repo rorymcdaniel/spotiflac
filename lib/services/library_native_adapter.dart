@@ -3,13 +3,14 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/services/library_cleanup.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/library_schema.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/services/sqlite_native_snapshot.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/native_platform_name.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_cleanup.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/library_schema.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/services/sqlite_native_snapshot.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/native_platform_name.dart';
 
 typedef NativeLibraryJobRunner =
     Future<Map<String, dynamic>> Function(
@@ -162,7 +163,9 @@ class LibraryNativeAdapter {
         'item_id TEXT NOT NULL, path_key TEXT NOT NULL, '
         'PRIMARY KEY(item_id, path_key))',
       );
-      await database.execute('PRAGMA $alias.user_version = 15');
+      await database.execute(
+        'PRAGMA $alias.user_version = ${HistoryDatabase.schemaVersion}',
+      );
     });
   }
 

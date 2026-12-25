@@ -1,13 +1,20 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/models/artist_concert.dart';
-import 'package:spotiflac/screens/artist_concerts_screen.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/artist_concerts_button.dart';
-import 'package:spotiflac/widgets/spotiflac_artist_header.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/artist_concert.dart';
+import 'package:mornye/screens/artist_concerts_screen.dart';
+import 'package:mornye/screens/concert_detail_screen.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_shape.dart' show AppShapeClip;
+import 'package:mornye/widgets/artist_concerts_button.dart';
+import 'package:mornye/widgets/desktop/artist_album_sections.dart';
+import 'package:mornye/widgets/mornye_artist_header.dart';
+import 'package:mornye/widgets/top_bar_frost.dart' show FrostedBarSpace;
+
+import 'support/tooltip_finder.dart';
 
 Map<String, dynamic> event({
   String id = 'event-1',
@@ -22,12 +29,12 @@ Map<String, dynamic> event({
   'url': 'https://example.com/events/$id',
 };
 
-Widget app(Widget child, {bool spotiflac = true, String language = 'en'}) =>
+Widget app(Widget child, {bool mornye = true, String language = 'en'}) =>
     ProviderScope(
       child: MaterialApp(
-        theme: spotiflac ? SpotiFLACTheme.build(Brightness.light) : ThemeData(),
+        theme: mornye ? MornyeTheme.build(Brightness.light) : ThemeData(),
         locale: Locale(language),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: child,
       ),
@@ -97,9 +104,9 @@ void main() {
     );
   });
 
-  for (final spotiflac in [true, false]) {
+  for (final mornye in [true, false]) {
     testWidgets(
-      'concert badge opens a generic schedule and back restores artist ($spotiflac)',
+      'concert badge opens a generic schedule and back restores artist ($mornye)',
       (tester) async {
         final concerts = ArtistConcert.parseList([event()]);
         await tester.pumpWidget(
@@ -112,7 +119,7 @@ void main() {
                 ),
               ),
             ),
-            spotiflac: spotiflac,
+            mornye: mornye,
           ),
         );
         await tester.tap(find.text('Upcoming Concerts'));
@@ -123,13 +130,64 @@ void main() {
         expect(find.text('Example City, Region'), findsOneWidget);
         expect(find.text('6'), findsOneWidget);
         expect(find.textContaining('21:00'), findsOneWidget);
-        await tester.tap(find.byTooltip('Back'));
+        await tester.tap(findByTooltip('Back'));
         await tester.pumpAndSettle();
         expect(find.byType(ArtistConcertsScreen), findsNothing);
         expect(find.byType(ArtistConcertsButton), findsOneWidget);
       },
     );
   }
+
+  testWidgets(
+    'a Mornye computer lists dates as quiet rows without date chips',
+    (tester) async {
+      debugDesktopPlatformOverride = true;
+      addTearDown(() => debugDesktopPlatformOverride = null);
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        app(
+          ArtistConcertsScreen(
+            artistName: 'Example Artist',
+            concerts: ArtistConcert.parseList([
+              event(),
+              {...event(id: 'event-2'), 'venue': ''},
+            ]),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(DesktopArtistHeader), findsOneWidget);
+      expect(find.text('Upcoming Concerts'), findsOneWidget);
+      // No separate heading and no month-over-day chip.
+      expect(find.text('All Upcoming Concerts'), findsNothing);
+      expect(find.text('6'), findsNothing);
+      final venue = tester.widget<Text>(find.text('Example Hall'));
+      expect(venue.style?.fontSize, 13);
+      final city = tester.widget<Text>(find.text('Example City, Region').first);
+      expect(city.style?.fontSize, 11);
+      // A concert without a venue names its place alone.
+      expect(find.text('Example City, Region'), findsNWidgets(2));
+      expect(find.textContaining('21:00'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byType(SliverList),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Container &&
+                widget.decoration is BoxDecoration &&
+                (widget.decoration! as BoxDecoration).color != null,
+          ),
+        ),
+        findsNothing,
+      );
+      await tester.tap(find.text('Example Hall'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ConcertDetailScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('artist without concerts has no badge', (tester) async {
     await tester.pumpWidget(
@@ -157,7 +215,7 @@ void main() {
         Scaffold(
           body: CustomScrollView(
             slivers: [
-              SpotiFLACArtistHeader(
+              MornyeArtistHeader(
                 name: 'Example Artist',
                 artwork: const SizedBox.expand(),
                 showTitle: false,
@@ -245,4 +303,87 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('a Material phone starts the dates at the page margin and '
+      'fills a missing photo', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      app(
+        ArtistConcertsScreen(
+          artistName: 'Example Artist',
+          concerts: ArtistConcert.parseList([event()]),
+        ),
+        mornye: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The heading keeps the title's 24; the boxed run starts at 16.
+    expect(tester.getTopLeft(find.text('All Upcoming Concerts')).dx, 24);
+    final row = find.ancestor(
+      of: find.text('Example City, Region'),
+      matching: find.byType(Material),
+    );
+    expect(tester.getTopLeft(row.first).dx, 16);
+    expect(
+      find.descendant(
+        of: find.byType(AppShapeClip),
+        matching: find.byType(ColoredBox),
+      ),
+      findsWidgets,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (label, size, computer) in [
+    ('tablet', const Size(1000, 900), false),
+    ('computer', const Size(1200, 900), true),
+  ]) {
+    testWidgets('a wide Material $label frosts the bar and reads the dates '
+        'down two columns', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      debugDesktopPlatformOverride = computer ? true : null;
+      addTearDown(() {
+        debugDesktopPlatformOverride = null;
+        tester.view.reset();
+      });
+      final cities = ['North', 'East', 'South', 'West'];
+      await tester.pumpWidget(
+        app(
+          ArtistConcertsScreen(
+            artistName: 'Example Artist',
+            concerts: ArtistConcert.parseList([
+              for (final (index, city) in cities.indexed)
+                {
+                  ...event(
+                    id: 'event-$index',
+                    date: '2026-10-0${index + 1}T01:00:00Z',
+                  ),
+                  'location': city,
+                },
+            ]),
+          ),
+          mornye: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(FrostedBarSpace), findsOneWidget);
+      final half = size.width / 2;
+      Rect row(String city) => tester.getRect(
+        find
+            .ancestor(of: find.text(city), matching: find.byType(Material))
+            .first,
+      );
+      // The first two dates fill the first column, the rest the second.
+      expect(row('North').left, 16);
+      expect(row('East').left, 16);
+      expect(row('East').top, greaterThan(row('North').top));
+      expect(row('South').top, row('North').top);
+      expect(row('South').left, greaterThan(half));
+      expect(row('North').right, lessThan(half));
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

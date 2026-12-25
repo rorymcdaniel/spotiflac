@@ -72,6 +72,7 @@ impl ExtensionManager {
             .as_ref()
             .is_ok_and(|values| values.get("_enabled") == Some(&Value::Bool(true)));
         let entry = Arc::new(Installed {
+            archive_sha256: archive_digest(path, &manifest),
             manifest,
             manifest_json,
             source: path.to_owned(),
@@ -79,7 +80,8 @@ impl ExtensionManager {
                 enabled,
                 error: String::new(),
             }),
-            engine: Mutex::default(),
+            compiled: Mutex::default(),
+            engine: EngineLock::default(),
             downloads: Mutex::default(),
         });
         match settings {

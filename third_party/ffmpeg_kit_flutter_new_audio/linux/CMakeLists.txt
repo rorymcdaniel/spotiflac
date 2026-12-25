@@ -10,6 +10,7 @@ set(PLUGIN_NAME "ffmpeg_kit_flutter_new_audio_plugin")
 
 add_library(${PLUGIN_NAME} SHARED
   "ffmpeg_kit_flutter_plugin.cc"
+  "ffmpeg_kit_library_loader.cc"
 )
 
 # apply_standard_settings comes from the host application's linux/CMakeLists.txt.
@@ -46,9 +47,9 @@ elseif(NOT FFMPEGKIT_LOCAL_DIR AND NOT DEFINED ENV{FFMPEGKIT_LOCAL_DIR})
   # The upstream Linux build only defines ARCH_X86_64
   # (enable_default_linux_architectures in ffmpeg-kit); there is no aarch64
   # plumbing in linux.sh, so no other architecture can be served yet.
-  # SpotiFLAC patch: build the plugin without the native bundle instead of
+  # Mornye patch: build the plugin without the native bundle instead of
   # failing. The plugin dlopen()s libffmpegkit.so and answers every call with
-  # an error when it is missing; SpotiFLAC desktop runs the bundled ffmpeg CLI.
+  # an error when it is missing; Mornye desktop runs the bundled ffmpeg CLI.
   message(WARNING
     "ffmpeg_kit_flutter: no Linux bundle for '${CMAKE_SYSTEM_PROCESSOR}'; "
     "building without libffmpegkit. Point FFMPEGKIT_LOCAL_DIR at a bundle "
@@ -73,8 +74,14 @@ endif()
 # never reached through a symlink. The cost is one download per build
 # configuration rather than one per machine.
 set(FFMPEGKIT_PREBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-kit")
-set(FFMPEGKIT_PACKAGE "audio" CACHE STRING "FFmpegKit variant: min, min-gpl, https, https-gpl, audio, video, full, full-gpl")
-set(FFMPEGKIT_VERSION "8.1.2" CACHE STRING "FFmpegKit release version")
+# The release this plugin version uses. Plain variables, not cache entries: a
+# cached value would outlive an upgrade of the plugin, or a switch to another of
+# its packages, in an existing build folder, which would then keep the old
+# release's libraries until `flutter clean`.
+set(FFMPEGKIT_PACKAGE "audio")
+set(FFMPEGKIT_VERSION "9.1")
+# The SHA-256 of that release's tarball. A download with another one is refused.
+set(FFMPEGKIT_SHA256 "81966a9a12e17ea052a90679502873385fcadff38af464a2c2f93326e4fdd270")
 set(FFMPEGKIT_LOCAL_DIR "" CACHE PATH "Path to a locally-built bundle (a dir containing lib/) to use instead of downloading")
 
 if(NOT FFMPEGKIT_LOCAL_DIR AND DEFINED ENV{FFMPEGKIT_LOCAL_DIR})
@@ -92,12 +99,18 @@ set(FFMPEGKIT_LIB_DIR "${FFMPEGKIT_PREBUILT_DIR}/ffmpeg-kit/lib")
 
 # Marker recording what is installed, so switching variant or pointing at a
 # local bundle forces a clean re-fetch instead of mixing two variants' .so files.
+# It holds the pinned SHA-256 too, so a bundle unpacked by an older plugin, or
+# under another pin, is fetched and checked again.
 set(FFMPEGKIT_MARKER "${FFMPEGKIT_PREBUILT_DIR}/.ffmpegkit_variant")
 if(FFMPEGKIT_LOCAL_DIR)
   set(FFMPEGKIT_WANT "local:${FFMPEGKIT_LOCAL_DIR}")
 else()
-  set(FFMPEGKIT_WANT "${FFMPEGKIT_RELEASE_TAG}-${FFMPEGKIT_ARCH}")
+  set(FFMPEGKIT_WANT "${FFMPEGKIT_RELEASE_TAG}-${FFMPEGKIT_ARCH} sha256=${FFMPEGKIT_SHA256}")
 endif()
+# Bundle layout revision, recorded in the marker so build trees unpacked by an
+# older plugin re-fetch once. 2: libffmpegkit.so with the C API fixes from
+# ffmpeg-kit PR #5.
+string(APPEND FFMPEGKIT_WANT " layout=2")
 set(FFMPEGKIT_HAVE "")
 if(EXISTS "${FFMPEGKIT_MARKER}")
   file(READ "${FFMPEGKIT_MARKER}" FFMPEGKIT_HAVE)
@@ -119,11 +132,14 @@ if(NOT "${FFMPEGKIT_HAVE}" STREQUAL "${FFMPEGKIT_WANT}")
     file(DOWNLOAD
       "${FFMPEGKIT_DOWNLOAD_URL}"
       "${FFMPEGKIT_TAR_PATH}"
+      EXPECTED_HASH SHA256=${FFMPEGKIT_SHA256}
       SHOW_PROGRESS
       STATUS FFMPEGKIT_DOWNLOAD_STATUS
     )
     list(GET FFMPEGKIT_DOWNLOAD_STATUS 0 FFMPEGKIT_DOWNLOAD_CODE)
     list(GET FFMPEGKIT_DOWNLOAD_STATUS 1 FFMPEGKIT_DOWNLOAD_MSG)
+    # On a SHA-256 mismatch file(DOWNLOAD) reports an error but the configure
+    # goes on; this check is what stops it before the archive is unpacked.
     if(NOT FFMPEGKIT_DOWNLOAD_CODE EQUAL 0)
       file(REMOVE "${FFMPEGKIT_TAR_PATH}")
       message(FATAL_ERROR

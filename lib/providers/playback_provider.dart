@@ -1,14 +1,21 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/history_database.dart';
-import 'package:spotiflac/services/music_player_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/library_search_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/download_file_recovery.dart';
+import 'package:mornye/services/music_player_service.dart';
+import 'package:mornye/services/track_file_resolver.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('PlaybackProvider');
 
@@ -17,34 +24,37 @@ class PlaybackState {
 }
 
 class PlaybackController extends Notifier<PlaybackState> {
-  PlaybackController({LibraryDatabase? library, HistoryDatabase? history})
-    : _library = library ?? LibraryDatabase.instance,
-      _history = history ?? HistoryDatabase.instance;
+  PlaybackController({
+    LibraryDatabase? library,
+    HistoryDatabase? history,
+    Future<void> Function(String)? openExternal,
+  }) : _library = library ?? LibraryDatabase.instance,
+       _history = history ?? HistoryDatabase.instance,
+       _openExternal = openExternal ?? openFile;
 
   final LibraryDatabase _library;
   final HistoryDatabase _history;
+  final Future<void> Function(String) _openExternal;
+  Completer<void>? _queueRequest;
+
+  void _cancelQueueRequest() {
+    _queueRequest?.complete();
+    _queueRequest = null;
+  }
 
   @override
-  PlaybackState build() => const PlaybackState();
+  PlaybackState build() {
+    ref.onDispose(_cancelQueueRequest);
+    return const PlaybackState();
+  }
 
-  Future<bool> _useInternalPlayer({String? source}) async {
+  Future<bool> _useInternalPlayer() async {
     final mode = ref.read(settingsProvider).playerMode;
-    if (mode != 'internal' && source?.startsWith('network://') != true) {
+    if (mode != 'internal') {
       return false;
     }
     return await ref.read(musicPlayerControllerProvider).ensureInitialized() !=
         null;
-  }
-
-  String? _normalizeArtUri(String cover) {
-    final value = cover.trim();
-    if (value.isEmpty) return null;
-    if (value.startsWith('http') ||
-        isContentUri(value) ||
-        value.startsWith('file://')) {
-      return value;
-    }
-    return Uri.file(value).toString();
   }
 
   Future<void> playLocalPath({
@@ -52,8 +62,8 @@ class PlaybackController extends Notifier<PlaybackState> {
     required String title,
     required String artist,
     String album = '',
+    String? genre,
     String coverUrl = '',
-    Track? track,
     Duration? duration,
     int? bitDepth,
     int? sampleRate,
@@ -61,11 +71,8 @@ class PlaybackController extends Notifier<PlaybackState> {
     String? format,
     bool? explicit,
   }) async {
-    if (isCueVirtualPath(path)) {
-      throw Exception(cueVirtualTrackRequiresSplitMessage);
-    }
-
-    if (await _useInternalPlayer(source: path)) {
+    _cancelQueueRequest();
+    if (await _useInternalPlayer()) {
       _log.d('Playing "$title" in the internal player: $path');
       await ref
           .read(musicPlayerControllerProvider)
@@ -76,24 +83,21 @@ class PlaybackController extends Notifier<PlaybackState> {
               title: title,
               artist: artist,
               album: album,
-              artUri: _normalizeArtUri(coverUrl),
-              duration:
-                  duration ??
-                  ((track != null && track.duration > 0)
-                      ? Duration(seconds: track.duration)
-                      : null),
+              genre: genre,
+              artUri: normalizeArtUri(coverUrl),
+              duration: duration,
               bitDepth: bitDepth,
               sampleRate: sampleRate,
               bitrate: bitrate,
               format: format,
-              explicit: explicit ?? track?.isExplicit ?? false,
+              explicit: explicit ?? false,
             ),
           );
       return;
     }
 
     _log.d('Opening external player for "$title" by $artist: $path');
-    await openFile(path);
+    await _openPath(path);
   }
 
   /// Plays a local-library album/list starting at [startItem], queuing the rest
@@ -101,46 +105,124 @@ class PlaybackController extends Notifier<PlaybackState> {
   Future<void> playLocalLibraryQueue(
     List<LocalLibraryItem> items, {
     required LocalLibraryItem startItem,
-  }) async {
-    final playable = items
-        .where(
-          (i) => i.filePath.trim().isNotEmpty && !isCueVirtualPath(i.filePath),
-        )
-        .toList();
-    if (playable.isEmpty) return;
-    var startIndex = playable.indexWhere((i) => i.id == startItem.id);
-    if (startIndex < 0) startIndex = 0;
-
-    if (await _useInternalPlayer(source: playable[startIndex].filePath)) {
-      await ref
-          .read(musicPlayerControllerProvider)
-          .playLocal(playable, initialIndex: startIndex);
-    } else {
-      await openFile(playable[startIndex].filePath);
-    }
-  }
+  }) => _playQueue(
+    items,
+    (i) => i.id == startItem.id,
+    (i) => i.filePath,
+    playableFromLocal,
+  );
 
   /// Plays a downloaded-history album/list starting at [startItem], queuing the
   /// rest. Honors player mode.
   Future<void> playHistoryQueue(
     List<DownloadHistoryItem> items, {
     required DownloadHistoryItem startItem,
-  }) async {
+  }) => _playQueue(
+    items,
+    (i) => i.id == startItem.id,
+    (i) => i.filePath,
+    playableFromHistory,
+  );
+
+  Future<void> _playQueue<T>(
+    List<T> items,
+    bool Function(T item) isStart,
+    String Function(T item) path,
+    PlayableMedia Function(T item) toMedia,
+  ) async {
+    // Only the built-in player plays CUE tracks.
+    final internal = await _useInternalPlayer();
     final playable = items
         .where(
-          (i) => i.filePath.trim().isNotEmpty && !isCueVirtualPath(i.filePath),
+          (i) =>
+              path(i).trim().isNotEmpty &&
+              (internal || !isCueVirtualPath(path(i))),
         )
         .toList();
     if (playable.isEmpty) return;
-    var startIndex = playable.indexWhere((i) => i.id == startItem.id);
+    var startIndex = playable.indexWhere(isStart);
     if (startIndex < 0) startIndex = 0;
+    await playMediaQueue(
+      playable.map(toMedia),
+      startIndex: startIndex,
+      externalPath: path(playable[startIndex]),
+    );
+  }
 
-    if (await _useInternalPlayer(source: playable[startIndex].filePath)) {
-      await ref
-          .read(musicPlayerControllerProvider)
-          .playHistory(playable, initialIndex: startIndex);
-    } else {
-      await openFile(playable[startIndex].filePath);
+  /// The selected song is already known. Its neighbours can be read after
+  /// playback starts, even if the listener has since left the search screen.
+  Future<void> playLibrarySong(
+    UnifiedLibraryItem item, {
+    required LibrarySongListRequest? list,
+    List<UnifiedLibraryItem> fallback = const [],
+  }) {
+    final song = playableFromLibrary(item);
+    if (song.source.trim().isEmpty) return Future.value();
+    if (list == null || ref.read(settingsProvider).playerMode != 'internal') {
+      return playMediaQueue([song], startIndex: 0, externalPath: song.source);
+    }
+    return playWithQueue(song, (cancelled) async {
+      if (!ref.mounted) return null;
+      var active = true;
+      unawaited(cancelled.then((_) => active = false));
+      final placed = await placeInLibrarySongList(
+        ref,
+        item,
+        list,
+        cancelled: cancelled,
+      ).catchError((Object _) => null);
+      if (!active || !ref.mounted) return null;
+      final selectedId = placed?.item.id ?? item.id;
+      final items = <PlayableMedia>[];
+      var index = -1;
+      final songs = placed?.songs;
+      final length = songs?.length ?? fallback.length;
+      for (var i = 0; i < length; i++) {
+        // A failed read leaves the display rows to convert on this isolate.
+        if (songs == null && i > 0 && i % 512 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!active || !ref.mounted) return null;
+        }
+        final entry = songs?[i] ?? libraryPlaybackSong(fallback[i]);
+        if (index < 0 && entry.id == selectedId) {
+          index = items.length;
+          items.add(song);
+        } else if (entry.media.source.trim().isNotEmpty) {
+          items.add(entry.media);
+        }
+      }
+      return index < 0 ? null : (items: items, index: index);
+    });
+  }
+
+  /// A remote player receives its queue in one command. Here the selected
+  /// song can start on its own while the ordered list is still loading.
+  Future<void> playWithQueue(
+    PlayableMedia song,
+    PlaybackQueueLoader load,
+  ) async {
+    _cancelQueueRequest();
+    final request = _queueRequest = Completer<void>();
+    try {
+      final player = ref.read(musicPlayerControllerProvider);
+      final handler = await player.ensureInitialized();
+      if (!ref.mounted || request.isCompleted) return;
+      if (handler == null) return await _openPath(song.source);
+      if (player.pickTarget case final remote?) {
+        final queue = await load(request.future);
+        if (!ref.mounted ||
+            request.isCompleted ||
+            player.pickTarget != remote) {
+          return;
+        }
+        return await remote.playAll(
+          queue?.items ?? [song],
+          initialIndex: queue?.index ?? 0,
+        );
+      }
+      await handler.playWithQueue(song, load);
+    } finally {
+      if (identical(_queueRequest, request)) _queueRequest = null;
     }
   }
 
@@ -151,7 +233,8 @@ class PlaybackController extends Notifier<PlaybackState> {
     required int startIndex,
     required String externalPath,
   }) async {
-    if (await _useInternalPlayer(source: externalPath)) {
+    _cancelQueueRequest();
+    if (await _useInternalPlayer()) {
       final items = queue.toList(growable: false);
       if (items.isEmpty) return;
       final i = startIndex.clamp(0, items.length - 1);
@@ -159,223 +242,142 @@ class PlaybackController extends Notifier<PlaybackState> {
           .read(musicPlayerControllerProvider)
           .playAll(items, initialIndex: i);
     } else {
-      await openFile(externalPath);
+      await _openPath(externalPath);
     }
   }
 
-  Future<void> playTrackList(List<Track> tracks, {int startIndex = 0}) async {
+  Future<void> _openPath(String path) async {
+    // Another app would play the sheet's whole audio file.
+    if (isCueVirtualPath(path)) {
+      throw Exception(cueVirtualTrackRequiresSplitMessage);
+    }
+    final recovered = Platform.isAndroid
+        ? await DownloadFileRecovery.instance.recover(
+            path,
+            settings: ref.read(settingsProvider),
+          )
+        : null;
+    await _openExternal(recovered ?? path);
+  }
+
+  /// Plays [tracks] from [startIndex], or from the next one with a file.
+  /// [startPath] is a file already found for the start track; it plays even
+  /// if the lookup misses that track.
+  Future<void> playTrackList(
+    List<Track> tracks, {
+    int startIndex = 0,
+    String? startPath,
+  }) async {
     if (tracks.isEmpty) return;
+    _cancelQueueRequest();
+    final request = _queueRequest = Completer<void>();
 
     final safeStart = startIndex.clamp(0, tracks.length - 1);
-    List<String?>? resolvedPaths;
-    String? networkSource;
-    if (ref.read(settingsProvider).playerMode != 'internal') {
-      var skippedCueVirtualTrack = false;
-      // External playback opens one file. Resolve only candidates actually
-      // visited, preserving the original forward/wrap fallback order.
-      for (var offset = 0; offset < tracks.length; offset++) {
-        final index = (safeStart + offset) % tracks.length;
-        final path = (await resolveTrackFilePaths([tracks[index]])).single;
-        if (path == null) continue;
-        if (isCueVirtualPath(path)) {
-          skippedCueVirtualTrack = true;
-          continue;
-        }
-        if (path.startsWith('network://')) {
-          // Network identities require the internal proxy-aware player.
-          networkSource = path;
-          resolvedPaths = await resolveTrackFilePaths(tracks);
-          break;
-        }
-        await openFile(path);
-        return;
-      }
-      if (resolvedPaths == null) {
+    if (await _useInternalPlayer()) {
+      final first = await _firstPlayable(
+        tracks,
+        safeStart,
+        startPath,
+        wanted: () => ref.mounted && !request.isCompleted,
+      );
+      if (!ref.mounted || request.isCompleted) return;
+      if (first == null) {
         throw Exception(
-          skippedCueVirtualTrack
-              ? cueVirtualTrackRequiresSplitMessage
-              : 'No local audio file is available to open. Download the track first.',
+          'No local audio file is available to play. Download the track first.',
         );
       }
-    }
-    resolvedPaths ??= await resolveTrackFilePaths(tracks);
-
-    if (await _useInternalPlayer(
-      source: networkSource ?? resolvedPaths[safeStart],
-    )) {
-      final queue = <PlayableMedia>[];
-      int? initialIndex;
-      var skippedCueVirtualTrack = false;
-      for (var index = 0; index < tracks.length; index++) {
-        final track = tracks[index];
-        final resolvedPath = resolvedPaths[index];
-        if (resolvedPath == null) continue;
-        if (isCueVirtualPath(resolvedPath)) {
-          skippedCueVirtualTrack = true;
-          continue;
-        }
+      final song = playableFromTrack(tracks[first.index], first.path);
+      _log.d('Playing "${song.title}" from a list of ${tracks.length}');
+      return playWithQueue(song, (_) async {
+        if (!ref.mounted) return null;
+        final paths = await resolveTrackFilePaths(tracks);
         // Keep the playlist's original order so Previous can reach earlier
         // tracks and reaching its end still respects the player's repeat mode.
-        if (index >= safeStart) initialIndex ??= queue.length;
-        queue.add(
-          PlayableMedia(
-            id: resolvedPath,
-            source: resolvedPath,
-            title: track.name,
-            artist: track.artistName,
-            album: track.albumName,
-            artUri: _normalizeArtUri(track.coverUrl ?? ''),
-            duration: track.duration > 0
-                ? Duration(seconds: track.duration)
-                : null,
-            explicit: track.isExplicit,
-          ),
-        );
-      }
-
-      if (queue.isNotEmpty) {
-        _log.d('Playing ${queue.length} tracks in the internal player');
-        await ref
-            .read(musicPlayerControllerProvider)
-            .playAll(queue, initialIndex: initialIndex ?? 0);
-        return;
-      }
-      if (skippedCueVirtualTrack) {
-        throw Exception(cueVirtualTrackRequiresSplitMessage);
-      }
-      throw Exception(
-        'No local audio file is available to play. Download the track first.',
-      );
+        final items = <PlayableMedia>[];
+        var index = 0;
+        for (var i = 0; i < tracks.length; i++) {
+          if (i == first.index) {
+            index = items.length;
+            items.add(song);
+          } else if (paths[i] case final path?) {
+            items.add(playableFromTrack(tracks[i], path));
+          }
+        }
+        return (items: items, index: index);
+      });
     }
 
     var skippedCueVirtualTrack = false;
+    // External playback opens one file. Resolve only candidates actually
+    // visited, preserving the original forward/wrap fallback order.
     for (var offset = 0; offset < tracks.length; offset++) {
       final index = (safeStart + offset) % tracks.length;
-      final track = tracks[index];
-      final resolvedPath = resolvedPaths[index];
-      if (resolvedPath == null) {
-        continue;
-      }
-      if (isCueVirtualPath(resolvedPath)) {
+      final path =
+          (await resolveTrackFilePaths([tracks[index]])).single ??
+          (offset == 0 ? startPath : null);
+      if (path == null) continue;
+      if (isCueVirtualPath(path)) {
         skippedCueVirtualTrack = true;
         continue;
       }
-
-      _log.d(
-        'Opening first available external track for list playback: '
-        '"${track.name}" by ${track.artistName} -> $resolvedPath',
-      );
-      await openFile(resolvedPath);
+      await _openExternal(path);
       return;
     }
-
-    if (skippedCueVirtualTrack) {
-      throw Exception(cueVirtualTrackRequiresSplitMessage);
-    }
-
     throw Exception(
-      'No local audio file is available to open. Download the track first.',
+      skippedCueVirtualTrack
+          ? cueVirtualTrackRequiresSplitMessage
+          : 'No local audio file is available to open. Download the track first.',
     );
   }
 
-  /// Resolves files in track order across the scanned library and downloads.
-  /// Previews can disable [pruneMissingHistory] to retain files on offline drives.
-  Future<List<String?>> resolveTrackFilePaths(
-    List<Track> tracks, {
-    bool pruneMissingHistory = true,
+  /// The first of [tracks] with a file, from [start] on and else from the
+  /// top. The start song is looked up on its own; past missing ones the
+  /// groups grow, so a list with no files at all still takes few lookups.
+  Future<({int index, String path})?> _firstPlayable(
+    List<Track> tracks,
+    int start,
+    String? startPath, {
+    required bool Function() wanted,
   }) async {
+    for (final (from, end) in [(start, tracks.length), (0, start)]) {
+      var size = 1;
+      for (var at = from; at < end; size *= 8) {
+        final next = min(at + size, end);
+        final paths = await resolveTrackFilePaths(tracks.sublist(at, next));
+        if (!wanted()) return null;
+        for (var i = 0; i < paths.length; i++) {
+          final path = paths[i] ?? (at + i == start ? startPath : null);
+          if (path != null) return (index: at + i, path: path);
+        }
+        at = next;
+      }
+    }
+    return null;
+  }
+
+  /// Public wrapper so non-playback features (e.g. M3U export) reuse the
+  /// same library+history file resolution.
+  Future<List<String?>> resolveTrackFilePaths(List<Track> tracks) =>
+      _resolveTrackPaths(tracks);
+
+  Future<List<String?>> _resolveTrackPaths(List<Track> tracks) async {
     if (tracks.isEmpty) return const [];
-    final localFuture = _library.findExistingBatch([
-      for (final track in tracks)
-        LocalLibraryBatchLookupRequest(
-          id: (track.source ?? '').toLowerCase() == 'local' ? track.id : null,
-          isrc: track.isrc,
-          trackName: track.name,
-          artistName: track.artistName,
-        ),
-    ]);
-    final historyFuture = _history.findExistingTracks([
-      for (final track in tracks)
-        HistoryLookupRequest(
-          spotifyId: track.id,
-          isrc: track.isrc,
-          trackName: track.name,
-          artistName: track.artistName,
-        ),
-    ]);
-    final localMatches = await localFuture;
-    final historyMatches = await historyFuture;
-
-    final results = List<String?>.filled(tracks.length, null);
-    final existsChecks = <String, Future<bool>>{};
-    final unknownSafPaths = <String>{};
-    final safPaths = <String>{
-      for (final row in [...localMatches, ...historyMatches])
-        if (isContentUri(
-          stripCueTrackSuffix(row?['filePath']?.toString() ?? ''),
-        ))
-          stripCueTrackSuffix(row!['filePath'].toString()),
-    }.toList(growable: false);
-    for (var start = 0; start < safPaths.length; start += 64) {
-      final batch = safPaths.sublist(
-        start,
-        (start + 64).clamp(0, safPaths.length),
-      );
-      try {
-        final checks = await PlatformBridge.safExistsBatch(batch);
-        for (final path in batch) {
-          final exists = checks[path];
-          if (exists != null) {
-            existsChecks[path] = Future.value(exists);
-          } else {
-            unknownSafPaths.add(path);
-          }
-        }
-      } catch (_) {
-        // Older bindings may lack the batch API; retain per-file fallback.
-        unknownSafPaths.addAll(batch);
-      }
-    }
-    final invalidHistoryIds = <String>{};
-    var next = 0;
-    final workerCount = tracks.length < 8 ? tracks.length : 8;
-
-    Future<bool> pathExists(String path) {
-      final realPath = stripCueTrackSuffix(path);
-      return existsChecks.putIfAbsent(realPath, () => fileExists(path));
-    }
-
-    Future<void> worker() async {
-      while (true) {
-        final index = next++;
-        if (index >= tracks.length) return;
-        final localPath = localMatches[index]?['filePath']?.toString() ?? '';
-        if (localPath.isNotEmpty && await pathExists(localPath)) {
-          results[index] = localPath;
-          continue;
-        }
-
-        final historyMatch = historyMatches[index];
-        final historyPath = historyMatch?['filePath']?.toString() ?? '';
-        if (historyPath.isNotEmpty && await pathExists(historyPath)) {
-          results[index] = historyPath;
-          continue;
-        }
-        final historyId = historyMatch?['id']?.toString() ?? '';
-        if (historyId.isNotEmpty &&
-            !unknownSafPaths.contains(stripCueTrackSuffix(historyPath))) {
-          invalidHistoryIds.add(historyId);
-        }
-      }
-    }
-
-    await Future.wait(List.generate(workerCount, (_) => worker()));
-    if (pruneMissingHistory && invalidHistoryIds.isNotEmpty) {
-      await ref
-          .read(downloadHistoryProvider.notifier)
-          .removeManyFromHistory(invalidHistoryIds);
-    }
-    return results;
+    final recovery = DownloadFileRecovery(history: _history);
+    final (:paths, :missingHistoryIds) = await resolveTrackFiles(
+      tracks,
+      library: _library,
+      history: _history,
+      includeLocal: ref.read(settingsProvider).localLibraryEnabled,
+      recoverDownload: (source, id) => recovery.recover(
+        source,
+        historyId: id,
+        settings: ref.read(settingsProvider),
+        knownMissing: true,
+      ),
+    );
+    final historyNotifier = ref.read(downloadHistoryProvider.notifier);
+    await historyNotifier.removeManyFromHistory(missingHistoryIds);
+    return paths;
   }
 }
 

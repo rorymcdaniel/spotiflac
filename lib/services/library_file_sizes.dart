@@ -1,6 +1,6 @@
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/utils/file_access.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/utils/file_access.dart';
 
 bool isLibrarySizeSort(String mode) =>
     mode == 'size-desc' || mode == 'size-asc';
@@ -50,6 +50,10 @@ class LibraryFileSizes {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS $schema.idx_track_file_sizes_pending
       ON track_file_sizes(item_id, checked_at) WHERE size_bytes IS NULL
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS $schema.idx_track_file_sizes_sort
+      ON track_file_sizes(size_bytes, item_id)
     ''');
     for (final event in ['INSERT', 'UPDATE']) {
       await db.execute('''

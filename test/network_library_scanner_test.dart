@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/network_library_scanner.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/services/library_cleanup.dart';
-import 'package:spotiflac/utils/file_access.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/network_library_scanner.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/library_cleanup.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/logger.dart';
 
 import 'support/network_scan_output.dart';
 
@@ -35,6 +36,55 @@ class _Storage extends NetworkStorageService {
     if (path == failedFolder) throw const SocketException('offline');
     return tree[path] ?? [];
   }
+}
+
+class _BlockedFolderStorage extends _Storage {
+  _BlockedFolderStorage()
+    : super({
+        '': [const NetworkEntry('Album/', 'Album', directory: true)],
+      });
+
+  final started = Completer<void>();
+  final listing = Completer<List<NetworkEntry>>();
+
+  @override
+  Future<List<NetworkEntry>> list(NetworkConnection c, [String path = '']) {
+    if (path != 'Album/') return super.list(c, path);
+    started.complete();
+    return listing.future;
+  }
+}
+
+/// A storage without saved connections whose `virtual` host lists songs.
+class _VirtualStorage extends NetworkStorageService {
+  _VirtualStorage(List<NetworkVirtualSong> songs) {
+    virtualSources = _VirtualSources(songs);
+  }
+
+  @override
+  Future<NetworkConnection> connection(String id) async =>
+      throw StateError('Network connection unavailable');
+}
+
+class _VirtualSources implements NetworkVirtualSources {
+  _VirtualSources(this.songList);
+
+  final List<NetworkVirtualSong> songList;
+
+  @override
+  bool owns(String id) => id == 'virtual';
+
+  @override
+  bool reachable(String id) => true;
+
+  @override
+  Stream<NetworkVirtualSong> songs(String id) => Stream.fromIterable(songList);
+
+  @override
+  Future<String> resolve(String id, String path) async => '/received/$path';
+
+  @override
+  Future<Map<String, dynamic>> metadata(String id, String path) async => {};
 }
 
 void main() {
@@ -76,7 +126,7 @@ void main() {
   test(
     'cancel interrupts active native metadata reads and drains their work',
     () async {
-      const channel = MethodChannel('com.spotiflac.app/backend');
+      const channel = MethodChannel('com.zarz.mornye/backend');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final jobs = <String, Completer<String>>{};
@@ -138,6 +188,29 @@ void main() {
       );
       expect(retry.expectedCount, 20);
       expect(retry.errorCount, 0);
+    },
+  );
+
+  test(
+    'cancelling a blocked child listing discards staging and its late error',
+    () async {
+      final storage = _BlockedFolderStorage();
+      addTearDown(storage.dispose);
+      final reader = scanner(storage, (_) async => {});
+      final scan = reader.scan(
+        'network://nas/',
+        checkpoint: () async {},
+        onProgress: (_, _, _) {},
+      );
+      final stopped = expectLater(scan, throwsStateError);
+      await storage.started.future;
+      await reader.cancelPending();
+      await stopped.timeout(const Duration(seconds: 1));
+      await expectNoOutput();
+      storage.listing.completeError(
+        const SocketException('Late listing failure'),
+      );
+      await pumpEventQueue();
     },
   );
 
@@ -690,6 +763,78 @@ void main() {
     await expectNoOutput();
   });
 
+  test(
+    'network scan omits video and keeps audio with the same suffix',
+    () async {
+      final storage = _Storage({
+        '': [
+          const NetworkEntry('camera.mp4', 'camera.mp4'),
+          const NetworkEntry('music.mp4', 'music.mp4'),
+        ],
+      });
+      final scan =
+          await scanner(storage, (path) async {
+            return path.endsWith('camera.mp4')
+                ? {'isVideo': true}
+                : {'title': 'Music'};
+          }).scan(
+            NetworkStorageService.source('nas', ''),
+            checkpoint: () async {},
+            onProgress: (_, _, _) {},
+          );
+      expect(scan.expectedCount, 1);
+      expect(scan.errorCount, 0);
+      expect(scan.preserveMissingPaths, isEmpty);
+      expect((await scan.rows().toList()).single['trackName'], 'Music');
+    },
+  );
+
+  test(
+    'multi-channel DSD files are skipped without counting as scan errors',
+    () async {
+      final storage = _Storage({
+        '': [
+          const NetworkEntry(
+            'stereo.dsf',
+            'stereo.dsf',
+            size: 100,
+            modifiedTime: 123,
+          ),
+          const NetworkEntry('mono.dff', 'mono.dff'),
+          const NetworkEntry('surround.dsf', 'surround.dsf'),
+          const NetworkEntry('surround.dff', 'surround.dff'),
+        ],
+      });
+      final scan =
+          await scanner(storage, (source) async {
+            final name = Uri.parse(source).pathSegments.last;
+            return {
+              'title': name,
+              'format': name.split('.').last,
+              'channels': switch (name) {
+                'stereo.dsf' => 2,
+                'mono.dff' => 1,
+                _ => 6,
+              },
+              'bit_depth': 1,
+              'sample_rate': 2822400,
+            };
+          }).scan(
+            NetworkStorageService.source('nas', ''),
+            checkpoint: () async {},
+            onProgress: (_, _, _) {},
+          );
+      expect(scan.expectedCount, 2);
+      expect(scan.errorCount, 0);
+      expect(scan.preserveMissingPaths, isEmpty);
+      final rows = await scan.rows().toList();
+      expect(rows.map((row) => row['trackName']), ['stereo.dsf', 'mono.dff']);
+      expect(rows.first['bitDepth'], 1);
+      expect(rows.first['sampleRate'], 2822400);
+      expect(rows.first['networkFileVersion'], startsWith('cover16:'));
+    },
+  );
+
   test('empty folder produces a valid empty scan without writes', () async {
     late InstrumentedScanOutput output;
     final scan =
@@ -749,13 +894,13 @@ void main() {
       expect(
         await pruneUnreferencedLibraryCovers(covers, {
           for (final row in rows.skip(1)) row['coverPath'] as String,
-        }),
+        }, referenceColumns: const []),
         0,
       );
       expect(
         await pruneUnreferencedLibraryCovers(covers, {
           rows[2]['coverPath'] as String,
-        }),
+        }, referenceColumns: const []),
         1,
       );
       expect(await File(rows[2]['coverPath'] as String).readAsBytes(), [3]);
@@ -914,6 +1059,73 @@ void main() {
       );
     },
   );
+
+  test('a virtual host lists its songs without a connection', () async {
+    final progress = <String>[];
+    final storage = _VirtualStorage([
+      (
+        path: 'a.flac',
+        tags: const {
+          'title': 'First',
+          'artist': 'Artist',
+          'duration': 200,
+          'format': 'flac',
+        },
+        coverPath: '/covers/a.jpg',
+        size: 1000,
+        modifiedTime: 1700000000000,
+      ),
+      (
+        path: 'b.mp3',
+        tags: const {'title': 'Second'},
+        coverPath: null,
+        size: null,
+        modifiedTime: null,
+      ),
+    ]);
+    final scan =
+        await scanner(
+          storage,
+          (_) async => throw StateError('unexpected read'),
+        ).scan(
+          NetworkStorageService.source('virtual', ''),
+          checkpoint: () async {},
+          onProgress: (_, _, name) => progress.add(name),
+        );
+    expect(scan.expectedCount, 2);
+    expect(scan.preserveMissingPaths, isEmpty);
+    final rows = await scan.rows().toList();
+    final source = NetworkStorageService.source('virtual', 'a.flac');
+    expect(rows.first['filePath'], source);
+    expect(rows.first['id'], 'network_${sha256.convert(utf8.encode(source))}');
+    expect(rows.first['coverPath'], '/covers/a.jpg');
+    expect(rows.first['trackName'], 'First');
+    expect(rows.first['duration'], 200);
+    expect(rows.first['format'], 'flac');
+    expect(rows.first['fileModTime'], 1700000000000);
+    expect(rows.last['filePath'], 'network://virtual/b.mp3');
+    expect(rows.last['artistName'], 'Unknown Artist');
+    expect(rows.last.containsKey('coverPath'), isFalse);
+    expect(progress, ['First', 'Second']);
+
+    await expectLater(
+      scanner(storage, (_) async => {}).scan(
+        NetworkStorageService.source('virtual', 'folder/'),
+        checkpoint: () async {},
+        onProgress: (_, _, _) {},
+      ),
+      throwsFormatException,
+    );
+    // Hosts it does not own still need a saved connection.
+    await expectLater(
+      scanner(storage, (_) async => {}).scan(
+        NetworkStorageService.source('nas', ''),
+        checkpoint: () async {},
+        onProgress: (_, _, _) {},
+      ),
+      throwsStateError,
+    );
+  });
 
   test(
     'local file checks never delete or classify NAS files as missing',

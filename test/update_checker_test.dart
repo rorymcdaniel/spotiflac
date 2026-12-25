@@ -1,17 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/services/update_checker.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/runtime_profile_provider.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/widgets/update_dialog.dart';
+import 'package:mornye/services/update_checker.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/widgets/update_dialog.dart';
 
 Map<String, Object?> release(String version) => {
   'tag_name': 'v$version',
@@ -19,14 +22,13 @@ Map<String, Object?> release(String version) => {
   'draft': false,
   'body': '- Release notes',
   'published_at': '2026-09-26T06:32:33Z',
-  'html_url':
-      'https://github.com/spotiflac-app/spotiflac/releases/tag/v$version',
+  'html_url': 'https://github.com/mornyeapp/Mornye/releases/tag/v$version',
   'assets': [
     for (final abi in ['arm32', 'arm64'])
       {
-        'name': 'SpotiFLAC-v$version-$abi.apk',
+        'name': 'Mornye-v$version-$abi.apk',
         'browser_download_url':
-            'https://example.test/SpotiFLAC-v$version-$abi.apk',
+            'https://example.test/Mornye-v$version-$abi.apk',
         'digest': 'sha256:${List.filled(64, 'a').join()}',
       },
   ],
@@ -34,43 +36,30 @@ Map<String, Object?> release(String version) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  Future<Map<String, dynamic>> cached() async =>
+      jsonDecode(
+            await File(
+              '${root.path}/preference_blobs/update_releases.json',
+            ).readAsString(),
+          )
+          as Map<String, dynamic>;
 
-  setUp(() {
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('update-blob-');
+    messenger.setMockMethodCallHandler(paths, (_) async => root.path);
     SharedPreferences.setMockInitialValues({});
     LogBuffer().clear();
     LogBuffer.loggingEnabled = true;
   });
-  tearDown(() => LogBuffer.loggingEnabled = false);
-
-  for (final (installed, available, expected) in [
-    ('5.2.7-preview.1', '5.2.7-preview.2', true),
-    ('5.2.7-beta.2', '5.2.7-beta.10', true),
-    ('5.2.7-beta.10', '5.2.7-beta.2', false),
-    ('5.2.7-beta.2', '5.2.7-rc.1', true),
-    ('5.2.7-rc.1', '5.2.7', true),
-    ('5.2.7', '5.2.7-rc.1', false),
-    ('5.2.7+1', '5.2.7+2', false),
-    ('5.2.7-preview.2', '5.2.7-preview.2', false),
-  ]) {
-    test('preview update ordering: $installed to $available', () async {
-      final checker = UpdateChecker(
-        installedVersion: installed,
-        isAndroid: true,
-        supportedAbis: ['arm64-v8a'],
-        client: MockClient(
-          (_) async => http.Response(
-            jsonEncode([
-              {...release(available), 'prerelease': available.contains('-')},
-            ]),
-            200,
-          ),
-        ),
-      );
-      final update = await checker.checkForUpdate(channel: 'preview');
-      expect(update != null, expected);
-      if (expected) expect(update!.version, available);
-    });
-  }
+  tearDown(() async {
+    LogBuffer.loggingEnabled = false;
+    messenger.setMockMethodCallHandler(paths, null);
+    await root.delete(recursive: true);
+  });
 
   for (final (abi, asset) in [
     ('arm64-v8a', 'arm64'),
@@ -107,24 +96,25 @@ void main() {
       expect(update?.apkSha256, List.filled(64, 'a').join());
       final prefs = await SharedPreferences.getInstance();
       expect(
-        prefs.getString('update_checker_releases_etag'),
+        (await cached())['update_checker_releases_etag'],
         '"new-release-list"',
       );
       expect(
-        prefs.getString('update_checker_releases_json'),
+        (await cached())['update_checker_releases_json'],
         contains('v5.0.5'),
       );
+      expect(prefs.getKeys(), isEmpty);
     });
   }
 
-  test('discovers release assets with supported filename variants', () async {
+  test('discovers Mornye release assets after the app rename', () async {
     final renamedRelease = release('5.2.1')
       ..['assets'] = [
         for (final abi in ['arm32', 'arm64'])
           {
-            'name': 'SpotiFLAC-5.2.1-$abi.apk',
+            'name': 'Mornye-5.2.1-$abi.apk',
             'browser_download_url':
-                'https://example.test/SpotiFLAC-5.2.1-$abi.apk',
+                'https://example.test/Mornye-5.2.1-$abi.apk',
             'digest': 'sha256:${List.filled(64, 'a').join()}',
           },
       ];
@@ -139,7 +129,7 @@ void main() {
     final update = await checker.checkForUpdate();
     expect(
       update?.apkDownloadUrl,
-      'https://example.test/SpotiFLAC-5.2.1-arm64.apk',
+      'https://example.test/Mornye-5.2.1-arm64.apk',
     );
     expect(update?.apkSha256, List.filled(64, 'a').join());
   });
@@ -172,6 +162,45 @@ void main() {
     },
   );
 
+  test('a delayed 304 preserves a newer body and its matching ETag', () async {
+    SharedPreferences.setMockInitialValues({
+      'update_checker_releases_json': jsonEncode([release('5.0.1')]),
+      'update_checker_releases_etag': '"old"',
+    });
+    final requestStarted = Completer<void>();
+    final response = Completer<http.Response>();
+    final delayed = UpdateChecker(
+      isAndroid: true,
+      installedVersion: '5.0.0',
+      supportedAbis: ['arm64-v8a'],
+      client: MockClient((request) {
+        expect(request.headers['If-None-Match'], '"old"');
+        requestStarted.complete();
+        return response.future;
+      }),
+    );
+    final waiting = delayed.checkForUpdate();
+    await requestStarted.future;
+    final newer = UpdateChecker(
+      isAndroid: true,
+      installedVersion: '5.0.0',
+      supportedAbis: ['arm64-v8a'],
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode([release('5.0.6')]),
+          200,
+          headers: {'etag': '"new"'},
+        ),
+      ),
+    );
+    expect((await newer.checkForUpdate())?.version, '5.0.6');
+    response.complete(http.Response('', 304));
+    await waiting;
+    final stored = await cached();
+    expect(stored['update_checker_releases_json'], contains('5.0.6'));
+    expect(stored['update_checker_releases_etag'], '"new"');
+  });
+
   test(
     'replacing a body without an ETag removes the previous validator',
     () async {
@@ -188,12 +217,7 @@ void main() {
         ),
       );
       expect((await checker.checkForUpdate())?.version, '5.0.5');
-      expect(
-        (await SharedPreferences.getInstance()).getString(
-          'update_checker_releases_etag',
-        ),
-        isNull,
-      );
+      expect((await cached())['update_checker_releases_etag'], isNull);
     },
   );
 
@@ -221,8 +245,9 @@ void main() {
       expect(messages, contains('could not be verified'));
       expect(messages, isNot(contains('No update available')));
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('update_checker_releases_json'), cachedBody);
-      expect(prefs.getString('update_checker_releases_etag'), '"cached"');
+      expect((await cached())['update_checker_releases_json'], cachedBody);
+      expect((await cached())['update_checker_releases_etag'], '"cached"');
+      expect(prefs.getKeys(), isEmpty);
     });
   }
 
@@ -289,6 +314,37 @@ void main() {
     );
   });
 
+  test('a preview build is offered only a later preview', () async {
+    for (final (installed, latest, offered) in [
+      ('3.0.0-alpha.4', '3.0.0-beta.1', true),
+      ('3.0.0-beta.2', '3.0.0-beta.10', true),
+      ('3.0.0-preview2', '3.0.0-preview10', true),
+      ('3.0.0-beta', '3.0.0-beta.2', true),
+      ('3.0.0-beta.1', '3.0.0-alpha.4', false),
+      ('3.0.0-beta.1', '3.0.0-beta.1', false),
+      ('3.0.0', '3.0.0-beta.1', false),
+      ('3.0.0-beta.1', '3.0.0', true),
+    ]) {
+      final checker = UpdateChecker(
+        installedVersion: installed,
+        isAndroid: true,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode([
+              {...release(latest), 'prerelease': latest.contains('-')},
+            ]),
+            200,
+          ),
+        ),
+      );
+      expect(
+        (await checker.checkForUpdate(channel: 'preview'))?.version,
+        offered ? latest : isNull,
+        reason: '$installed to $latest',
+      );
+    }
+  });
+
   test(
     'an installed 5.0.5 does not prompt to reinstall the same version',
     () async {
@@ -314,9 +370,9 @@ void main() {
     expect(await checker.checkForUpdate(), isNull);
   });
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     testWidgets(
-      'freshly discovered release opens the update dialog ($spotiflac)',
+      'freshly discovered release opens the update dialog ($mornye)',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
@@ -334,7 +390,7 @@ void main() {
           ProviderScope(
             overrides: [lowEndDeviceProvider.overrideWithValue(false)],
             child: MaterialApp(
-              theme: spotiflac ? SpotiFLACTheme.build(Brightness.dark) : null,
+              theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: Scaffold(
@@ -357,7 +413,14 @@ void main() {
             ),
           ),
         );
-        await tester.tap(find.text('Check now'));
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Check now'));
+          for (var i = 0; i < 100; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            await tester.pump();
+            if (find.byType(UpdateDialog).evaluate().isNotEmpty) return;
+          }
+        });
         await tester.pumpAndSettle();
         expect(find.byType(UpdateDialog), findsOneWidget);
         expect(find.text('v5.0.5'), findsOneWidget);
@@ -390,7 +453,6 @@ void main() {
                     version: '5.3.0',
                     changelog: '- Desktop builds',
                     downloadUrl: 'https://example.test/releases/v5.3.0',
-                    publishedAt: DateTime(2026, 10, 20),
                     installKind: UpdateInstallKind.releasePage,
                   ),
                   onDisableUpdates: () {},
@@ -406,6 +468,144 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('View Release').hitTestable(), findsOneWidget);
     expect(find.text('Download & Install'), findsNothing);
+
+    // No browser takes the link: the dialog stays and says so.
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      launcher,
+      (_) async => false,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        launcher,
+        null,
+      ),
+    );
+    await tester.tap(find.text('View Release'));
+    await tester.pumpAndSettle();
+    expect(find.byType(UpdateDialog), findsOneWidget);
+    expect(find.text('Unable to open link. Please try again.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a phone sheet lists the written notes whole as items', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final notes = [
+      for (var index = 0; index < 60; index++)
+        '- **Item $index**: ${'a change described in plain words ' * 2}',
+    ].join('\n');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [lowEndDeviceProvider.overrideWithValue(false)],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showUpdateDialog(
+                  context,
+                  updateInfo: UpdateInfo(
+                    version: '5.5.0',
+                    changelog:
+                        "## What's New\n\n### New\n\n$notes\n"
+                        '- A *Style* pane, `URL` columns and 2 * 3 * 4\n\n---\n\n'
+                        '<details>\n<summary>All changes</summary>\n\n'
+                        '### New Features\n\n- **scope**: A commit subject\n\n'
+                        '</details>\n\n---\n\n### Downloads\n',
+                    downloadUrl: 'https://example.test/releases/v5.5.0',
+                    installKind: UpdateInstallKind.releasePage,
+                  ),
+                  onDisableUpdates: () {},
+                ),
+                child: const Text('Check now'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Check now'));
+    await tester.pumpAndSettle();
+    // One section, every item, each a line of its own.
+    expect(find.text('New'), findsOneWidget);
+    expect(
+      find.text('Item 0: ${'a change described in plain words ' * 2}'.trim()),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Item 59: '), findsOneWidget);
+    // Emphasis and code marks are dropped, a lone asterisk stays.
+    expect(
+      find.text('A Style pane, URL columns and 2 * 3 * 4'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('commit subject'), findsNothing);
+    expect(find.textContaining('•'), findsNWidgets(61));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('written notes show whole, without the folded commit list', (
+    tester,
+  ) async {
+    // A Mornye tablet keeps the dialog with the notes as one text; a
+    // Material one lists them as the phone sheet does.
+    tester.view.physicalSize = const Size(800, 1280);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final notes = [
+      for (var index = 0; index < 60; index++)
+        '- **Item $index**: ${'a change described in plain words ' * 2}',
+    ].join('\n');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [lowEndDeviceProvider.overrideWithValue(false)],
+        child: MaterialApp(
+          theme: MornyeTheme.build(Brightness.light),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showUpdateDialog(
+                  context,
+                  updateInfo: UpdateInfo(
+                    version: '5.5.0',
+                    changelog:
+                        "## What's New\n\n### New\n\n$notes\n"
+                        '- A *Style* pane, `URL` columns and 2 * 3 * 4\n\n---\n\n'
+                        '<details>\n<summary>All changes</summary>\n\n'
+                        '### New Features\n\n- **scope**: A commit subject\n\n'
+                        '</details>\n\n---\n\n### Downloads\n',
+                    downloadUrl: 'https://example.test/releases/v5.5.0',
+                    installKind: UpdateInstallKind.releasePage,
+                  ),
+                  onDisableUpdates: () {},
+                ),
+                child: const Text('Check now'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Check now'));
+    await tester.pumpAndSettle();
+    final shown = tester
+        .widget<Text>(find.textContaining('Item 0: a change'))
+        .data!;
+    // Well past the 2000 characters older versions stopped at.
+    expect(shown.length, greaterThan(4000));
+    expect(shown, startsWith('New\n• Item 0: a change'));
+    expect(shown, contains('• Item 59: '));
+    // Emphasis and code marks are dropped, a lone asterisk stays.
+    expect(shown, endsWith('• A Style pane, URL columns and 2 * 3 * 4'));
+    expect(shown, isNot(contains('commit subject')));
     expect(tester.takeException(), isNull);
   });
 }

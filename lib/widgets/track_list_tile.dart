@@ -1,18 +1,20 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/clickable_metadata.dart';
-import 'package:spotiflac/controllers/local_playback.dart';
-import 'package:spotiflac/widgets/audio_quality_badges.dart';
-import 'package:spotiflac/widgets/track_card.dart';
-import 'package:spotiflac/widgets/in_library_badge.dart';
-import 'package:spotiflac/widgets/preview_button.dart';
-import 'package:spotiflac/widgets/track_collection_quick_actions.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/controllers/clickable_metadata.dart';
+import 'package:mornye/controllers/local_playback.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/audio_quality_badges.dart';
+import 'package:mornye/widgets/track_card.dart';
+import 'package:mornye/widgets/in_library_badge.dart';
+import 'package:mornye/widgets/preview_button.dart';
+import 'package:mornye/widgets/track_collection_quick_actions.dart';
 
 /// Track row shared by the album and playlist screens. Tap offers another
 /// download when quality variants are enabled, otherwise it plays the local
@@ -21,7 +23,7 @@ import 'package:spotiflac/widgets/track_collection_quick_actions.dart';
 /// ...) and choose whether the artist name links to the artist screen.
 class TrackListTile extends ConsumerWidget {
   final Track track;
-  final bool isInHistory;
+  final ProviderListenable<bool> history;
   final void Function({bool forceQualityPicker}) onDownload;
   final Widget leading;
   final bool clickableArtist;
@@ -29,15 +31,28 @@ class TrackListTile extends ConsumerWidget {
   final bool isSelectionMode;
   final bool isSelected;
   final VoidCallback? onToggleSelection;
+
+  /// A long press, which selects the row; called in selection mode too.
   final VoidCallback? onEnterSelectionMode;
 
   /// [leading] is cover art. See [TrackCard.leadingArtwork].
   final bool leadingArtwork;
 
+  /// See [TrackCard.leadingWidth].
+  final double? leadingWidth;
+
+  /// The album or playlist holding [track] at [queueIndex]; a local tap plays
+  /// on through it. See [playLocalIfAvailable].
+  final List<Track>? queue;
+  final int queueIndex;
+
+  /// The artist of the album listing [track]. See [albumRowOmitsArtist].
+  final String? albumArtist;
+
   const TrackListTile({
     super.key,
     required this.track,
-    required this.isInHistory,
+    required this.history,
     required this.onDownload,
     required this.leading,
     this.clickableArtist = false,
@@ -47,16 +62,19 @@ class TrackListTile extends ConsumerWidget {
     this.onToggleSelection,
     this.onEnterSelectionMode,
     this.leadingArtwork = false,
+    this.leadingWidth,
+    this.queue,
+    this.queueIndex = 0,
+    this.albumArtist,
   }) : assert(!isSelectionMode || onToggleSelection != null);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
-    // Material rows mark the current track; SpotiFLAC rows show no
-    // current-track state.
-    final playback = context.isSpotiFLAC
-        ? null
-        : ref.watch(catalogTrackPlaybackUiProvider(catalogTrackKey(track)));
+    final isInHistory = ref.watch(history);
+    final playback = ref.watch(
+      catalogTrackPlaybackUiProvider(catalogTrackKey(track)),
+    );
 
     final isQueued = ref.watch(
       downloadQueueLookupProvider.select(
@@ -80,50 +98,60 @@ class TrackListTile extends ConsumerWidget {
             ),
           )
         : false;
+    final hasLocalPlaybackCandidate = isInHistory || isInLocalLibrary;
+    final badges = [
+      ...buildQualityBadges(
+        audioQuality: showQualityBadges ? track.audioQuality : null,
+        audioModes: showQualityBadges ? track.audioModes : null,
+        colorScheme: colorScheme,
+        explicit: track.isExplicit,
+      ),
+      if (hasLocalPlaybackCandidate) const InLibraryBadge(),
+    ];
+    // A Material phone, too, names only artists other than the album's own.
+    final omitArtist =
+        albumRowOmitsArtist(context, track.artistName, albumArtist) ||
+        (!context.isMornye &&
+            !isDesktopPlatform &&
+            albumArtist != null &&
+            track.artistName.trim().toLowerCase() ==
+                albumArtist!.trim().toLowerCase());
 
     return TrackCard(
-      style: TrackCardStyle.flat,
+      style: collectionTrackCardStyle(context),
       isSelectionMode: isSelectionMode,
       isSelected: isSelected,
-      isCurrent: playback?.isCurrent ?? false,
-      isPlaying: playback?.isPlaying ?? false,
+      isCurrent: playback.isCurrent,
+      isPlaying: playback.isPlaying,
       leadingArtwork: leadingArtwork,
+      leadingWidth: leadingWidth,
       leading: leading,
       title: track.name,
-      subtitle: TrackMetadataBadgesLine(
-        primary: clickableArtist && !isSelectionMode
-            ? ClickableArtistName(
-                artistName: track.artistName,
-                artistId: track.artistId,
-                coverUrl: track.coverUrl,
-                extensionId: track.source,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colorScheme.onSurfaceVariant),
-              )
-            : Text(
-                track.artistName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colorScheme.onSurfaceVariant),
-              ),
-        badges: [
-          ...buildQualityBadges(
-            audioQuality: showQualityBadges ? track.audioQuality : null,
-            audioModes: showQualityBadges ? track.audioModes : null,
-            colorScheme: colorScheme,
-            explicit: track.isExplicit,
-          ),
-          if (isInLocalLibrary || isInHistory) const InLibraryBadge(),
-        ],
-      ),
+      titleBadges: omitArtist ? badges : const [],
+      subtitle: omitArtist
+          ? null
+          : TrackMetadataBadgesLine(
+              primary: clickableArtist && !isSelectionMode
+                  ? ClickableArtistName(
+                      artistName: track.artistName,
+                      artistId: track.artistId,
+                      coverUrl: track.coverUrl,
+                      extensionId: track.source,
+                    )
+                  : Text(
+                      track.artistName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+              badges: badges,
+            ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           PreviewButton(track: track),
           TrackCollectionQuickActions(
             track: track,
-            hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
+            hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
           ),
         ],
       ),
@@ -133,17 +161,19 @@ class TrackListTile extends ConsumerWidget {
               context,
               ref,
               isQueued: isQueued,
-              isInLocalLibrary: isInLocalLibrary,
+              hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
             ),
-      onLongPress: isSelectionMode
-          ? null
-          : onEnterSelectionMode ??
-                () => TrackCollectionQuickActions.showTrackOptionsSheet(
+      onLongPress:
+          onEnterSelectionMode ??
+          (isSelectionMode
+              ? null
+              : () => TrackCollectionQuickActions.showTrackOptionsSheet(
                   context,
                   ref,
                   track,
-                  hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
-                ),
+                  held: true,
+                  hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,
+                )),
     );
   }
 
@@ -151,17 +181,23 @@ class TrackListTile extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref, {
     required bool isQueued,
-    required bool isInLocalLibrary,
+    required bool hasLocalPlaybackCandidate,
   }) async {
     if (isQueued) return;
 
     final settings = ref.read(settingsProvider);
-    if (settings.allowQualityVariants && (isInHistory || isInLocalLibrary)) {
+    if (settings.allowQualityVariants && hasLocalPlaybackCandidate) {
       onDownload(forceQualityPicker: true);
       return;
     }
 
-    final playedLocal = await playLocalIfAvailable(context, ref, track);
+    final playedLocal = await playLocalIfAvailable(
+      context,
+      ref,
+      track,
+      queue: queue,
+      queueIndex: queueIndex,
+    );
     if (playedLocal) {
       return;
     }
@@ -177,6 +213,8 @@ class TrackListTile extends ConsumerWidget {
     Track track, {
     required bool isInHistory,
     required void Function({bool forceQualityPicker}) onDownload,
+    List<Track>? queue,
+    int queueIndex = 0,
   }) async {
     if (ref.read(downloadQueueLookupProvider).byTrackId.containsKey(track.id)) {
       return;
@@ -196,7 +234,15 @@ class TrackListTile extends ConsumerWidget {
       onDownload(forceQualityPicker: true);
       return;
     }
-    if (await playLocalIfAvailable(context, ref, track)) return;
+    if (await playLocalIfAvailable(
+      context,
+      ref,
+      track,
+      queue: queue,
+      queueIndex: queueIndex,
+    )) {
+      return;
+    }
     onDownload();
   }
 }

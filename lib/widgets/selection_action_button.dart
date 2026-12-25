@@ -1,9 +1,15 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/app_action_button.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_action_button.dart';
+import 'package:mornye/widgets/desktop/desktop_push_button.dart'
+    show DesktopPushButton;
+import 'package:mornye/models/selection_action_id.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+
+export 'package:mornye/models/selection_action_id.dart';
 
 /// Responsive rows shared by selection-mode action buttons.
 class SelectionActionGrid extends StatelessWidget {
@@ -37,6 +43,18 @@ class SelectionActionGrid extends StatelessWidget {
   }
 }
 
+/// The group a selection action joins in the Material phone bar's More sheet.
+enum SelectionActionGroup { general, file, replayGain }
+
+/// A selection bar child that stands for actions built from providers, so
+/// the Material phone bar can lay them out itself.
+abstract interface class SelectionActionSource {
+  List<SelectionActionButton> selectionActions(
+    BuildContext context,
+    WidgetRef ref,
+  );
+}
+
 /// Icon+label pill used in selection-mode bottom bars, with the active theme's
 /// disabled tones and room for a two-line label.
 class SelectionActionButton extends StatelessWidget {
@@ -48,6 +66,12 @@ class SelectionActionButton extends StatelessWidget {
   /// Fills the button as the destructive action, such as delete.
   final bool destructive;
 
+  /// Where the Material phone bar's More sheet lists this action.
+  final SelectionActionGroup group;
+
+  /// Its place in the person's order of the bar's buttons.
+  final SelectionActionId? id;
+
   const SelectionActionButton({
     super.key,
     required this.icon,
@@ -55,11 +79,21 @@ class SelectionActionButton extends StatelessWidget {
     required this.onPressed,
     required this.colorScheme,
     this.destructive = false,
+    this.group = SelectionActionGroup.general,
+    this.id,
   });
 
   @override
   Widget build(BuildContext context) {
-    if (context.isSpotiFLAC) {
+    if (context.isMornye && isDesktopPlatform) {
+      // A computer's toolbar: small gray capsules, delete in red text.
+      return DesktopPushButton(
+        label: label,
+        destructive: destructive,
+        onPressed: onPressed,
+      );
+    }
+    if (context.isMornye) {
       return AppActionButton(
         outlined: !destructive,
         tonal: !destructive,

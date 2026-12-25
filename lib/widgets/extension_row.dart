@@ -1,10 +1,11 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/widgets/app_icon.dart';
-import 'package:spotiflac/widgets/app_loading_indicator.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/settings_group.dart';
 
 /// Square extension icon with a tinted fallback.
 class ExtensionAvatar extends StatelessWidget {
@@ -54,21 +55,13 @@ class ExtensionAvatar extends StatelessWidget {
         errorBuilder: (_, _, _) => fallback,
       );
     } else if (imageUrl != null && imageUrl!.isNotEmpty) {
-      image = Image.network(
-        imageUrl!,
+      image = CachedCoverImage(
+        imageUrl: imageUrl!,
         width: size,
         height: size,
         fit: BoxFit.cover,
-        cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
-        cacheHeight: (size * MediaQuery.devicePixelRatioOf(context)).round(),
-        filterQuality: FilterQuality.low,
-        errorBuilder: (_, _, _) => fallback,
-        loadingBuilder: (context, child, progress) {
-          if (progress == null) return child;
-          return const Center(
-            child: AppLoadingIndicator(size: 20, strokeWidth: 2),
-          );
-        },
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
       );
     }
 
@@ -96,12 +89,12 @@ class ExtensionRow extends StatelessWidget {
     required this.showDivider,
     this.trailing,
     this.onTap,
-    this.trailingBelowWhenNarrow = false,
+    this.trailingWidth,
   });
 
-  /// Narrowest text column, in logical pixels at the default text size,
-  /// that keeps a wide [trailing] beside the text.
-  static const double sideBySideMinTextWidth = 360;
+  /// Narrowest title, in logical pixels at the default text size, that a
+  /// [trailing] beside the text may leave.
+  static const double minTitleWidth = 140;
 
   final Widget? avatar;
 
@@ -113,17 +106,21 @@ class ExtensionRow extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onTap;
 
-  /// [trailing] is a labelled button that would squeeze the title on a
-  /// phone or with large text, so below [sideBySideMinTextWidth] it moves
-  /// under the subtitle. The choice depends on the row width alone, so
-  /// every row of a list lays out alike whatever its button says.
-  final bool trailingBelowWhenNarrow;
+  /// The widest [trailing] of the list, such as its longest button label in
+  /// the current language and text size. When set, [trailing] moves under
+  /// the subtitle on a row where a control this wide would leave the title
+  /// narrower than [minTitleWidth]. Rows of a list share the width, so they
+  /// lay out alike whatever their own button says.
+  final double? trailingWidth;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     final colorScheme = Theme.of(context).colorScheme;
     final trailing = this.trailing;
+    final trailingWidth = this.trailingWidth;
+    // A computer's Settings starts the row where its plain rows start.
+    final desktop = MornyeSettingsTheme.desktopList(context);
 
     Widget text({Widget? below}) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -150,47 +147,56 @@ class ExtensionRow extends StatelessWidget {
         Expanded(child: text(below: trailingBelow ? trailing : null)),
         if (!trailingBelow && trailing != null) ...[
           // A button carries no gap of its own, since it may sit below.
-          if (trailingBelowWhenNarrow) SizedBox(width: tokens.gapMd),
+          if (trailingWidth != null) SizedBox(width: tokens.gapMd),
           trailing,
         ],
       ],
     );
 
+    // Material keeps the 20 dp edge of the settings rows around it.
+    final edge = desktop || materialRefreshedLayout(context)
+        ? tokens.rowPaddingH
+        : tokens.gapLg;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: tokens.gapLg,
-              vertical: tokens.gapMd,
+        ConnectedRowPress(
+          enabled: onTap != null,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: edge,
+                vertical: desktop ? tokens.rowPaddingV : tokens.gapMd,
+              ),
+              child: trailing == null || trailingWidth == null
+                  ? content(false)
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        final titleWidth =
+                            constraints.maxWidth -
+                            (avatar == null
+                                ? 0
+                                : ExtensionAvatar.size + tokens.gapLg) -
+                            trailingWidth -
+                            tokens.gapMd;
+                        final minWidth = MediaQuery.textScalerOf(
+                          context,
+                        ).scale(minTitleWidth);
+                        return content(titleWidth < minWidth);
+                      },
+                    ),
             ),
-            child: trailing == null || !trailingBelowWhenNarrow
-                ? content(false)
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final textWidth =
-                          constraints.maxWidth -
-                          (avatar == null
-                              ? 0
-                              : ExtensionAvatar.size + tokens.gapLg);
-                      final minWidth = MediaQuery.textScalerOf(
-                        context,
-                      ).scale(sideBySideMinTextWidth);
-                      return content(textWidth < minWidth);
-                    },
-                  ),
           ),
         ),
-        if (showDivider && !settingsRowsConnected(context))
+        if (showDivider && !settingsRowHidesDivider(context))
           Divider(
             height: 1,
             thickness: 1,
-            indent: avatar == null
-                ? tokens.gapLg
-                : ExtensionAvatar.size + tokens.gapLg * 2,
-            endIndent: tokens.gapLg,
+            indent: desktop || avatar == null
+                ? edge
+                : edge + ExtensionAvatar.size + tokens.gapLg,
+            endIndent: edge,
             color: colorScheme.outlineVariant.withValues(alpha: 0.3),
           ),
       ],

@@ -1,21 +1,22 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:spotiflac/services/audio_metadata_mapper.dart';
-import 'package:spotiflac/services/ffmpeg_models.dart';
-import 'package:spotiflac/services/ffmpeg_support.dart';
-import 'package:spotiflac/services/id3v23_lyrics.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/artist_utils.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/services/audio_metadata_mapper.dart';
+import 'package:mornye/services/ffmpeg_models.dart';
+import 'package:mornye/services/ffmpeg_support.dart';
+import 'package:mornye/services/id3v23_lyrics.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('FFmpeg');
 
 /// Container-specific metadata and artwork operations, independent of encoding.
 abstract final class FFmpegMetadata {
+  @visibleForTesting
   static List<String> buildCoverResizeArguments({
     required String inputPath,
     required String outputPath,
@@ -230,6 +231,8 @@ abstract final class FFmpegMetadata {
         '-metadata:s:v',
         'comment=Cover (front)',
       ]);
+    } else if (preserveMetadata) {
+      arguments.addAll(['-map', '0:v?', '-c:v', 'copy']);
     }
     arguments.addAll(['-c:a', audioCodec]);
     if (audioBitrate != null) arguments.addAll(['-b:a', audioBitrate]);
@@ -267,37 +270,34 @@ abstract final class FFmpegMetadata {
     Map<String, String>? metadata,
     String artistTagMode = artistTagModeJoined,
     bool preserveMetadata = false,
-    Future<FFmpegResult> Function(List<String>)? execute,
+    @visibleForTesting Future<FFmpegResult> Function(List<String>)? execute,
   }) async {
     final tempOutput = await FFmpegOutput.tempPath('.opus');
-    // Opus tags are on the audio stream. Copy to output globals, override the
-    // selected values and let the muxer write globals into the output stream.
-    final arguments = <String>[
-      '-v',
-      'error',
-      '-hide_banner',
-      '-i',
-      opusPath,
-      '-map',
-      '0:a',
-      '-map_metadata',
-      preserveMetadata ? '0:s:a:0' : '-1',
-      '-map_metadata:s:a',
-      '-1',
-      '-c:a',
-      'copy',
-    ];
-    if (metadata != null) {
-      AudioMetadataMapper.appendVorbisMetadataArguments(
-        arguments,
-        metadata,
-        artistTagMode: artistTagMode,
-      );
-    }
-    if (coverPath != null) {
-      try {
+    try {
+      final arguments = <String>['-v', 'error', '-hide_banner', '-i', opusPath];
+      // Opus tags are on the audio stream. Copy to output globals, override the
+      // selected values and let the muxer write globals into the output stream.
+      arguments.addAll([
+        '-map',
+        '0:a',
+        '-map_metadata',
+        preserveMetadata ? '0:s:a:0' : '-1',
+        '-map_metadata:s:a',
+        '-1',
+        '-c:a',
+        'copy',
+      ]);
+      if (metadata != null) {
+        AudioMetadataMapper.appendVorbisMetadataArguments(
+          arguments,
+          metadata,
+          artistTagMode: artistTagMode,
+        );
+      }
+      if (coverPath != null) {
         final pictureBlock = await _createMetadataBlockPicture(coverPath);
         if (pictureBlock != null) {
+          // The shared executor moves large tag values to a metadata file.
           arguments.addAll([
             '-metadata',
             'METADATA_BLOCK_PICTURE=$pictureBlock',
@@ -308,18 +308,18 @@ abstract final class FFmpegMetadata {
         } else {
           _log.w('Failed to create METADATA_BLOCK_PICTURE, skipping cover');
         }
-      } catch (e) {
-        _log.e('Error creating METADATA_BLOCK_PICTURE: $e');
       }
+      arguments.addAll([tempOutput, '-y']);
+      _log.d('Executing FFmpeg Opus embed command');
+      return await _finish(
+        await FFmpegExecution.arguments(arguments, execute: execute),
+        tempOutput,
+        opusPath,
+        'Opus',
+      );
+    } finally {
+      await FFmpegOutput.cleanup(tempOutput);
     }
-    arguments.addAll([tempOutput, '-y']);
-    _log.d('Executing FFmpeg Opus embed command');
-    return _finish(
-      await (execute ?? FFmpegExecution.arguments)(arguments),
-      tempOutput,
-      opusPath,
-      'Opus',
-    );
   }
 
   static Future<String?> embedMetadataToM4a({
@@ -328,7 +328,7 @@ abstract final class FFmpegMetadata {
     Map<String, String>? metadata,
     String artistTagMode = artistTagModeJoined,
     bool preserveMetadata = true,
-    Future<FFmpegResult> Function(List<String>)? execute,
+    @visibleForTesting Future<FFmpegResult> Function(List<String>)? execute,
   }) async {
     if (metadata != null) {
       metadata = applyArtistTagModeToMetadata(metadata, artistTagMode);
@@ -369,12 +369,13 @@ abstract final class FFmpegMetadata {
     }
 
     _log.d('Executing FFmpeg M4A embed command');
-    final run = execute ?? FFmpegExecution.arguments;
+    Future<FFmpegResult> run(List<String> arguments) =>
+        FFmpegExecution.arguments(arguments, execute: execute);
     var result = await run(buildArgs(false));
-    // MOV supports some codecs MP4 rejects (for example AC-4). Other
-    // failures must retain their original error instead of trying MOV,
-    // which cannot carry FLAC even with experimental compliance enabled.
+    // The MOV muxer drops the Dolby dac4 box. If the native AC-4 tag
+    // writer failed, leave the original intact for a later edit.
     if (!result.success &&
+        !result.output.contains('codec ac4 ') &&
         result.output.contains('codec not currently supported in container')) {
       _log.w(
         'M4A embed codec rejected by MP4, retrying with mov muxer: '
@@ -458,6 +459,24 @@ abstract final class FFmpegMetadata {
     if (coverPath != null && coverPath.trim().isNotEmpty) {
       fields['cover_path'] = coverPath;
     }
+    return _writeNativeFields(path, fields);
+  }
+
+  /// FFmpeg writes a FLAC comment as DESCRIPTION. Use the native writer to
+  /// give tag editors an actual COMMENT before the source can be removed.
+  static Future<bool> writeFlacComment(
+    String path,
+    Map<String, String> metadata,
+  ) async {
+    final comment = metadata['COMMENT'] ?? metadata['comment'];
+    if (comment == null || comment.isEmpty) return true;
+    return _writeNativeFields(path, {'comment': comment});
+  }
+
+  static Future<bool> _writeNativeFields(
+    String path,
+    Map<String, String> fields,
+  ) async {
     if (fields.isEmpty) return true;
     try {
       final result = await PlatformBridge.editFileMetadata(path, fields);

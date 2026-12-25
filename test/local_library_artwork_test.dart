@@ -2,26 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/library_browse_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/local_album_screen.dart';
-import 'package:spotiflac/screens/spotiflac_library_screen.dart';
-import 'package:spotiflac/services/downloaded_embedded_cover_resolver.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/album_detail_header.dart';
-import 'package:spotiflac/widgets/cached_cover_image.dart';
-import 'package:spotiflac/widgets/local_library_artwork_builder.dart';
-import 'package:spotiflac/widgets/spotiflac_artist_header.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/local_album_screen.dart';
+import 'package:mornye/screens/mornye_library_screen.dart';
+import 'package:mornye/services/downloaded_embedded_cover_resolver.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/local_library_artwork_builder.dart';
+import 'package:mornye/widgets/mornye_artist_header.dart';
 
 import 'support/fixed_settings.dart';
 
@@ -32,7 +32,7 @@ class _History extends DownloadHistoryNotifier {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final png = base64Decode(
@@ -75,18 +75,21 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  Widget app(Widget home, {bool spotiflac = false}) => ProviderScope(
+  Widget app(Widget home, {bool mornye = false}) => ProviderScope(
     overrides: [
       settingsProvider.overrideWith(
         () => FixedSettingsNotifier(
           const AppSettings(localLibraryEnabled: false),
         ),
       ),
+      // The album's related shelves read the Library below its songs.
+      downloadHistoryProvider.overrideWith(_History.new),
+      libraryBrowsePageLoaderProvider.overrideWithValue(
+        (request) async => const LibraryBrowsePage([]),
+      ),
     ],
     child: MaterialApp(
-      theme: spotiflac
-          ? SpotiFLACTheme.build(Brightness.light)
-          : AppTheme.light(),
+      theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: home,
@@ -155,6 +158,46 @@ void main() {
     });
   }
 
+  testWidgets('a cover on screen comes back after the cache is cleared', (
+    tester,
+  ) async {
+    final preview = await playerPreview(tester);
+    expect(preview, isNotNull);
+    final shown = <String?>[];
+    // File work started under the fake clock never ends, so the page is
+    // built and the cache cleared where real I/O completes.
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        app(
+          LocalLibraryArtworkBuilder(
+            coverPath: null,
+            filePath: audio.path,
+            builder: (_, path) {
+              shown.add(path);
+              return Text(path ?? 'placeholder');
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(shown.last, preview);
+
+      // What Storage & Cache does while this page stays open under it.
+      await DownloadedEmbeddedCoverResolver.clearPersistentCache();
+      expect(await File(preview!).exists(), isFalse);
+      DownloadedEmbeddedCoverResolver.announcePreviewsCleared();
+      await tester.pump();
+    });
+    // The deleted file is let go, and the cover is read from the song again.
+    expect(shown.last, isNull);
+    final again = await playerPreview(tester);
+    await tester.pump();
+    expect(shown.last, again);
+    expect(await tester.runAsync(() async => File(again!).readAsBytes()), png);
+    expect(extractions, 2);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('valid scanned file URI avoids extraction', (tester) async {
     await tester.runAsync(() async {
       await scannedCover.writeAsBytes(png);
@@ -173,6 +216,97 @@ void main() {
     expect(extractions, 0);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a valid scanned cover builds once', (tester) async {
+    var builds = 0;
+    await tester.runAsync(() => scannedCover.writeAsBytes(png));
+    await tester.pumpWidget(
+      app(
+        LocalLibraryArtworkBuilder(
+          coverPath: scannedCover.path,
+          filePath: audio.path,
+          builder: (_, path) {
+            builds++;
+            return Text(path ?? 'placeholder');
+          },
+        ),
+      ),
+    );
+    for (var turn = 0; turn < 20; turn++) {
+      await tester.runAsync(() => scannedCover.stat());
+      await tester.pump();
+    }
+    expect(find.text(scannedCover.path), findsOneWidget);
+    expect(builds, 1);
+    expect(extractions, 0);
+  });
+
+  testWidgets(
+    'album rows share a scan check and retry after a clear or failure',
+    (tester) async {
+      final preview = await playerPreview(tester);
+      expect(preview, isNotNull);
+      final valid = audio.statSync();
+      final missing = scannedCover.statSync();
+      final checks = <Completer<FileStat>>[];
+      Future<void> rows(int batch) => tester.pumpWidget(
+        app(
+          Column(
+            key: ValueKey(batch),
+            children: [
+              for (var index = 0; index < 12; index++)
+                LocalLibraryArtworkBuilder(
+                  coverPath: index.isEven
+                      ? '  ${scannedCover.path}  '
+                      : scannedCover.uri.toString(),
+                  filePath: index.isEven ? audio.path : null,
+                  builder: (_, path) =>
+                      Text(path ?? 'placeholder', maxLines: 1),
+                ),
+            ],
+          ),
+        ),
+      );
+      await IOOverrides.runZoned(
+        () async {
+          await rows(0);
+          expect(checks, hasLength(1));
+          DownloadedEmbeddedCoverResolver.announcePreviewsCleared();
+          expect(checks, hasLength(2));
+          // A late success for the deleted thumbnail must not fill the cache.
+          checks.first.complete(valid);
+          await tester.pump();
+          checks.last.complete(missing);
+          await tester.pumpAndSettle();
+          expect(find.text(preview!), findsNWidgets(6));
+          expect(find.text('placeholder'), findsNWidgets(6));
+
+          await rows(1);
+          expect(checks, hasLength(3));
+          checks.last.completeError(
+            const FileSystemException('Transient failure'),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text(preview), findsNWidgets(6));
+          expect(find.text('placeholder'), findsNWidgets(6));
+
+          await rows(2);
+          expect(checks, hasLength(4));
+          checks.last.complete(valid);
+          await tester.pump();
+          await rows(3);
+          expect(checks, hasLength(4));
+          expect(find.text(scannedCover.path), findsNWidgets(12));
+        },
+        stat: (path) {
+          expect(path, scannedCover.path);
+          final check = Completer<FileStat>();
+          checks.add(check);
+          return check.future;
+        },
+      );
+    },
+  );
 
   testWidgets(
     'late scan validation cannot replace another album or update after dispose',
@@ -201,58 +335,55 @@ void main() {
     },
   );
 
-  for (final spotiflac in [false, true]) {
-    testWidgets(
-      'blank album cover keeps the scanned track cover ($spotiflac)',
-      (tester) async {
-        tester.view.physicalSize = const Size(430, 1200);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        await tester.runAsync(() async {
-          await scannedCover.writeAsBytes(png);
-          await tester.pumpWidget(
-            app(
-              LocalAlbumScreen(
-                albumName: 'Album',
-                artistName: 'Artist',
-                coverPath: '   ',
-                tracks: [
-                  LocalLibraryItem(
-                    id: 'song',
-                    trackName: 'Song',
-                    artistName: 'Artist',
-                    albumName: 'Album',
-                    filePath: audio.path,
-                    coverPath: scannedCover.path,
-                    scannedAt: DateTime(2026),
-                  ),
-                ],
-              ),
-              spotiflac: spotiflac,
+  for (final mornye in [false, true]) {
+    testWidgets('blank album cover keeps the scanned track cover ($mornye)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(() async {
+        await scannedCover.writeAsBytes(png);
+        await tester.pumpWidget(
+          app(
+            LocalAlbumScreen(
+              albumName: 'Album',
+              artistName: 'Artist',
+              coverPath: '   ',
+              tracks: [
+                LocalLibraryItem(
+                  id: 'song',
+                  trackName: 'Song',
+                  artistName: 'Artist',
+                  albumName: 'Album',
+                  filePath: audio.path,
+                  coverPath: scannedCover.path,
+                  scannedAt: DateTime(2026),
+                ),
+              ],
             ),
-          );
-          await tester.pumpAndSettle();
-        });
-        await tester.pumpAndSettle();
-        expect(
-          spotiflac
-              ? tester
-                    .widget<SpotiFLACArtistSurface>(
-                      find.byType(SpotiFLACArtistSurface),
-                    )
-                    .imageSource
-              : tester
-                    .widget<AlbumDetailHeader>(find.byType(AlbumDetailHeader))
-                    .paletteSource,
-          scannedCover.path,
+            mornye: mornye,
+          ),
         );
-        expect(extractions, 0);
-        expect(tester.takeException(), isNull);
-      },
-    );
+        await tester.pumpAndSettle();
+      });
+      await tester.pumpAndSettle();
+      expect(
+        mornye
+            ? tester
+                  .widget<MornyeArtistSurface>(find.byType(MornyeArtistSurface))
+                  .imageSource
+            : tester
+                  .widget<AlbumDetailHeader>(find.byType(AlbumDetailHeader))
+                  .paletteSource,
+        scannedCover.path,
+      );
+      expect(extractions, 0);
+      expect(tester.takeException(), isNull);
+    });
 
     for (final stale in [false, true]) {
-      testWidgets('album header recovers artwork ($spotiflac, stale: $stale)', (
+      testWidgets('album header recovers artwork ($mornye, stale: $stale)', (
         tester,
       ) async {
         tester.view.physicalSize = const Size(430, 1200);
@@ -279,7 +410,7 @@ void main() {
                   ),
                 ],
               ),
-              spotiflac: spotiflac,
+              mornye: mornye,
             ),
           );
           await tester.pumpAndSettle();
@@ -287,10 +418,10 @@ void main() {
         await tester.pumpAndSettle();
         await pumpUntil(
           tester,
-          () => spotiflac
+          () => mornye
               ? tester
-                        .widget<SpotiFLACArtistSurface>(
-                          find.byType(SpotiFLACArtistSurface),
+                        .widget<MornyeArtistSurface>(
+                          find.byType(MornyeArtistSurface),
                         )
                         .imageSource ==
                     preview
@@ -307,9 +438,7 @@ void main() {
     }
   }
 
-  testWidgets('SpotiFLAC album grid replaces a stale scan path', (
-    tester,
-  ) async {
+  testWidgets('Mornye album grid replaces a stale scan path', (tester) async {
     final preview = await playerPreview(tester);
     await tester.runAsync(() async {
       await tester.pumpWidget(
@@ -336,12 +465,12 @@ void main() {
             ),
           ],
           child: MaterialApp(
-            theme: SpotiFLACTheme.build(Brightness.light),
+            theme: MornyeTheme.build(Brightness.light),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: SpotiFLACLibraryScreen(
-                page: SpotiFLACLibraryPage.albums,
+              body: MornyeLibraryScreen(
+                page: MornyeLibraryPage.albums,
                 onOpenSection: (_) {},
               ),
             ),

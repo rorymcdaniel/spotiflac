@@ -1,23 +1,54 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/app_motion.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/adaptive_layout.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/desktop/track_table.dart';
+import 'dart:math' as math;
+
+import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        PipelineOwner,
+        RenderAbstractViewport,
+        RenderProxyBox;
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/routes/card_entrance.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/page_transitions.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/decorative_phase.dart';
+import 'package:mornye/widgets/desktop/track_table.dart';
+import 'package:mornye/widgets/loaded_sliver_fade_in.dart';
+import 'package:mornye/widgets/motion/glyph_swap.dart';
+import 'package:mornye/widgets/repainting_shader_mask.dart';
+import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/track_card.dart';
 
 /// Wraps a child in a staggered fade-in + slide-up animation.
 ///
 /// [index] controls the stagger delay (each item delayed by [staggerDelay]).
-/// Set [animate] to false to skip the animation (e.g. when scrolling back).
+/// Set [animate] to false to skip the animation. Only the list's first
+/// reveal animates: a lazy list builds rows again as they scroll into view,
+/// and those appear at once, so no row replays it or animates while others
+/// do not.
 class StaggeredListItem extends StatelessWidget {
   static const int _maxAnimatedItems = 10;
+
+  /// The Material reveal: a screenful of rows, the last of which start
+  /// together, so the whole reveal ends within half a second. A tablet or
+  /// a window shows more rows at once.
+  static const int _phoneAnimatedItems = 12;
+  static const int _wideAnimatedItems = 24;
+  static const int _phoneStaggerSteps = 5;
+  static const _phoneStaggerDelay = Duration(milliseconds: 30);
+  static const _staggerDelay = Duration(milliseconds: 40);
 
   final int index;
   final Widget child;
   final Duration duration;
-  final Duration staggerDelay;
+
+  /// Null for the app's own stagger.
+  final Duration? staggerDelay;
   final bool animate;
 
   const StaggeredListItem({
@@ -25,78 +56,227 @@ class StaggeredListItem extends StatelessWidget {
     required this.index,
     required this.child,
     this.duration = const Duration(milliseconds: 250),
-    this.staggerDelay = const Duration(milliseconds: 40),
+    this.staggerDelay,
     this.animate = true,
   });
 
+  static bool _hasScrolled(ScrollableState? scrollable) {
+    final position = scrollable?.position;
+    return position != null &&
+        position.hasContentDimensions &&
+        position.pixels > position.minScrollExtent;
+  }
+
   @override
   Widget build(BuildContext context) {
+    // A Material list that keeps the app's stagger gets the shorter reveal.
+    final refreshed = staggerDelay == null && materialRefreshedLayout(context);
+    final rows = !refreshed
+        ? _maxAnimatedItems
+        : materialPhoneLayout(context)
+        ? _phoneAnimatedItems
+        : _wideAnimatedItems;
     if (!animate ||
-        index >= _maxAnimatedItems ||
+        index >= rows ||
+        context.isMornye ||
         MediaQuery.disableAnimationsOf(context)) {
       return child;
     }
-    final cappedIndex = index.clamp(0, _maxAnimatedItems - 1);
-    final delay = staggerDelay * cappedIndex;
-    if (materialExpressiveEnabled(context)) {
-      // Expressive: each item springs up after its own delay and may
-      // overshoot slightly; opacity stays within range.
-      final motion = AppMotion.spatial(
-        context,
-        AppMotionSpec(duration, Curves.easeOutCubic),
-      );
-      final total = motion.duration + delay;
-      final delayFraction = total.inMicroseconds > 0
-          ? delay.inMicroseconds / total.inMicroseconds
-          : 0.0;
-      return TweenAnimationBuilder<double>(
-        key: ValueKey('stagger_$index'),
-        tween: Tween(begin: 0.0, end: 1.0),
-        duration: total,
-        builder: (context, value, child) {
-          final elapsed = value <= delayFraction
-              ? 0.0
-              : ((value - delayFraction) / (1.0 - delayFraction)).clamp(
-                  0.0,
-                  1.0,
-                );
-          final progress = motion.curve.transform(elapsed);
-          return Opacity(
-            opacity: progress.clamp(0.0, 1.0),
-            child: Transform.translate(
-              offset: Offset(0, 16 * (1 - progress)),
-              child: child,
-            ),
-          );
-        },
-        child: child,
-      );
+    // A shelf scrolls sideways inside a page that builds its shelves lazily
+    // while it scrolls down, so a moved page skips the reveal as well.
+    final scrolled =
+        _hasScrolled(Scrollable.maybeOf(context)) ||
+        _hasScrolled(Scrollable.maybeOf(context, axis: Axis.vertical));
+    if (scrolled) {
+      return child;
     }
-    final totalDuration = duration + delay;
+    final cappedIndex = index.clamp(
+      0,
+      refreshed ? _phoneStaggerSteps : _maxAnimatedItems - 1,
+    );
+    final step =
+        staggerDelay ?? (refreshed ? _phoneStaggerDelay : _staggerDelay);
+    final delay = MotionPace.duration(step) * cappedIndex;
+    // Expressive: each item springs up after its own delay and may
+    // overshoot slightly, while its opacity follows the effects spring.
+    // Material rows arrive on their own, so they rise without the overshoot.
+    final rise = refreshed
+        ? AppMotion.materialPage
+        : AppMotion.spatial(
+            context,
+            AppMotionSpec(duration, Curves.easeOutCubic),
+          );
+    final fade = AppMotion.effectsFast(
+      context,
+      AppMotionSpec(duration, Curves.easeOutCubic),
+    );
+    final distance = materialExpressiveEnabled(context) ? 16.0 : 12.0;
+    final span = rise.duration > fade.duration ? rise.duration : fade.duration;
+    final total = span + delay;
+    final lead = loadedFadeFirstFrame(context);
+    if (span == Duration.zero || total <= lead) return child;
+    double progress(double time, AppMotionSpec spec) {
+      final elapsed = time * span.inMicroseconds;
+      final t = (elapsed / spec.duration.inMicroseconds).clamp(0.0, 1.0);
+      return spec.curve.transform(t);
+    }
 
-    return TweenAnimationBuilder<double>(
-      key: ValueKey('stagger_$index'),
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration: totalDuration,
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) {
-        final delayFraction = totalDuration.inMilliseconds > 0
-            ? delay.inMilliseconds / totalDuration.inMilliseconds
-            : 0.0;
-        final progress = value <= delayFraction
-            ? 0.0
-            : ((value - delayFraction) / (1.0 - delayFraction)).clamp(0.0, 1.0);
-        return Opacity(
-          opacity: progress,
-          child: Transform.translate(
-            offset: Offset(0, 12 * (1 - progress)),
-            child: child,
-          ),
-        );
-      },
+    return _RowReveal(
+      // A Material row kept while one before it closes up only moves a
+      // place: it must not reveal itself again.
+      key: refreshed ? null : ValueKey('stagger_$index'),
+      start: (lead - delay).inMicroseconds / span.inMicroseconds,
+      duration: total - lead,
+      offset: Animatable<double>.fromCallback(
+        (time) => distance * (1 - progress(time, rise)),
+      ),
+      opacity: Animatable<double>.fromCallback(
+        (time) => progress(time, fade).clamp(0.0, 1.0),
+      ),
       child: child,
     );
   }
+}
+
+/// One clock for both springs. A negative start is the row's wait before
+/// revealing. Only a new row takes that wait, so reordering a moving row
+/// cannot hide it or start a second animation.
+class _RowReveal extends StatefulWidget {
+  const _RowReveal({
+    super.key,
+    required this.start,
+    required this.duration,
+    required this.offset,
+    required this.opacity,
+    required this.child,
+  });
+
+  final double start;
+  final Duration duration;
+  final Animatable<double> offset;
+  final Animatable<double> opacity;
+  final Widget child;
+
+  @override
+  State<_RowReveal> createState() => _RowRevealState();
+}
+
+class _RowRevealState extends State<_RowReveal>
+    with SingleTickerProviderStateMixin {
+  late final _time = AnimationController.unbounded(
+    // The first batch of covers may hold up layout. Keep the rows in step
+    // with the page and its loading fade when the next frame is late.
+    vsync: SteadyStartTicks(this),
+    value: widget.start,
+    animationBehavior: AnimationBehavior.normal,
+  )..animateTo(1, duration: widget.duration);
+
+  @override
+  void initState() {
+    super.initState();
+    // Restoring a card's scroll cache mounts more rows after the zoom.
+    // Only new rows need a check. Late data can still be on screen.
+    if (context.getInheritedWidgetOfExactType<CardEntrance>()?.opening ==
+        false) {
+      WidgetsBinding.instance.addPostFrameCallback(_settleCachedRow);
+    }
+  }
+
+  void _settleCachedRow(Duration _) {
+    if (!mounted || !_time.isAnimating) return;
+    final row = context.findRenderObject();
+    if (row is! RenderBox || !row.attached || !row.hasSize) return;
+    final viewport = RenderAbstractViewport.maybeOf(row);
+    if (viewport == null) return;
+    // Measure the row itself, before its child's animated offset.
+    final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    if (top >= viewport.paintBounds.bottom) _time.value = 1;
+  }
+
+  @override
+  void dispose() {
+    _time.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _RowRise(
+    offset: _time.drive(widget.offset),
+    // Move the opacity layer so the contents only need to paint once.
+    child: FadeTransition(
+      opacity: _time.drive(widget.opacity),
+      child: widget.child,
+    ),
+  );
+}
+
+/// A slide in logical pixels, independent of the height of the row.
+class _RowRise extends SingleChildRenderObjectWidget {
+  const _RowRise({required this.offset, required super.child});
+
+  final Animation<double> offset;
+
+  @override
+  _RenderRowRise createRenderObject(BuildContext context) =>
+      _RenderRowRise(offset);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderRowRise renderObject) {
+    renderObject.offset = offset;
+  }
+}
+
+class _RenderRowRise extends RenderProxyBox {
+  _RenderRowRise(this._offset);
+
+  Animation<double> _offset;
+  Offset _shift = Offset.zero;
+
+  set offset(Animation<double> value) {
+    if (attached) _offset.removeListener(_move);
+    _offset = value;
+    if (attached) _offset.addListener(_move);
+    _move();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _offset.addListener(_move);
+    _move();
+  }
+
+  @override
+  void detach() {
+    _offset.removeListener(_move);
+    super.detach();
+  }
+
+  void _move() {
+    final dy = _offset.value;
+    if (_shift.dy == dy) return;
+    _shift = Offset(0, dy);
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      super.paint(context, offset + _shift);
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.translateByDouble(0, _shift.dy, 0, 1);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      result.addWithPaintOffset(
+        offset: _shift,
+        position: position,
+        hitTest: (result, local) =>
+            super.hitTestChildren(result, position: local),
+      );
 }
 
 /// Creates a platform-aware material route.
@@ -105,10 +285,12 @@ class StaggeredListItem extends StatelessWidget {
 /// theme so Android predictive back and platform-default animations remain
 /// intact.
 Route<T> slidePageRoute<T>({required Widget page}) {
-  return MaterialPageRoute<T>(builder: (context) => page);
+  return SteadyPageRoute<T>(builder: (context) => page);
 }
 
-/// A shimmer effect widget that can wrap skeleton placeholders.
+/// A shimmer effect widget that can wrap skeleton placeholders. Its sweep
+/// advances on a [DecorativePhase], at most 30 times a second, like the
+/// other continuous decorations.
 class ShimmerLoading extends StatefulWidget {
   final Widget child;
 
@@ -116,48 +298,72 @@ class ShimmerLoading extends StatefulWidget {
   /// a card or group color so the placeholders keep their contrast on it.
   final Color? surface;
 
-  const ShimmerLoading({super.key, required this.child, this.surface});
+  const ShimmerLoading({super.key, required this.child, this.surface})
+    : _boxesOnly = false;
+
+  // Only for a flat run of SkeletonBox children in one paint coordinate space.
+  const ShimmerLoading._boxes({
+    required this.child,
+    required Color this.surface,
+  }) : _boxesOnly = true;
+
+  final bool _boxesOnly;
 
   @override
   State<ShimmerLoading> createState() => _ShimmerLoadingState();
 }
 
 class _ShimmerLoadingState extends State<ShimmerLoading>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
+    with WidgetsBindingObserver {
+  final _phase = DecorativePhase(const Duration(milliseconds: 1200));
+  // Keep the inherited paint stable when TickerMode pauses or resumes the
+  // sweep. A new Paint would invalidate every box in the run.
+  late final _ink = Paint();
+  bool _motionAllowed = false;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    );
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) ||
-        !TickerMode.valuesOf(context).enabled) {
-      _controller.stop();
-    } else if (!_controller.isAnimating) {
-      _controller.repeat();
+    _motionAllowed =
+        !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.valuesOf(context).enabled;
+    _syncPhase();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncPhase();
+  }
+
+  void _syncPhase() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final resumed = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    if (_motionAllowed && resumed) {
+      _phase.start();
+    } else {
+      _phase.stop();
     }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _phase.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final content = widget.surface == null
+    Widget content() => widget.surface == null
         ? widget.child
         : _SkeletonSurface(color: widget.surface!, child: widget.child);
-    if (MediaQuery.disableAnimationsOf(context)) return content;
+    if (MediaQuery.disableAnimationsOf(context)) return content();
     final surface = widget.surface ?? Theme.of(context).colorScheme.surface;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -168,46 +374,109 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
         ? Color.alphaBlend(Colors.white.withValues(alpha: 0.14), surface)
         : Color.alphaBlend(Colors.black.withValues(alpha: 0.01), surface);
 
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return ShaderMask(
-          shaderCallback: (bounds) {
-            return LinearGradient(
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
-              colors: [baseColor, highlightColor, baseColor],
-              stops: [
-                (_controller.value - 0.3).clamp(0.0, 1.0),
-                _controller.value,
-                (_controller.value + 0.3).clamp(0.0, 1.0),
-              ],
-              tileMode: TileMode.clamp,
-            ).createShader(bounds);
-          },
-          blendMode: BlendMode.srcATop,
-          child: child,
-        );
-      },
-      // The mask moves every frame; the skeleton beneath it does not.
-      child: RepaintBoundary(child: content),
+    Shader shader(Rect bounds) {
+      final phase = _phase.value;
+      return LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [baseColor, highlightColor, baseColor],
+        stops: [
+          (phase - 0.3).clamp(0.0, 1.0),
+          phase,
+          (phase + 0.3).clamp(0.0, 1.0),
+        ],
+      ).createShader(bounds);
+    }
+
+    if (widget._boxesOnly && surface.a == 1) {
+      return RepaintBoundary(
+        child: CustomPaint(
+          painter: _BoxSweep(_phase, shader, _ink),
+          child: _SkeletonSurface(
+            color: surface,
+            ink: _ink,
+            child: widget.child,
+          ),
+        ),
+      );
+    }
+
+    // Outer RepaintBoundary keeps 30Hz shimmer ticks from dirtying enclosing
+    // grids/lists; inner RepaintBoundary keeps the static skeleton cached.
+    return RepaintBoundary(
+      child: RepaintingShaderMask(
+        repaint: _phase,
+        blendMode: BlendMode.srcATop,
+        shaderCallback: shader,
+        // The mask moves every frame; the skeleton beneath it does not.
+        child: RepaintBoundary(child: content()),
+      ),
     );
+  }
+}
+
+/// The boundary gives the run its own origin. Set the gradient once before
+/// the boxes paint at their laid-out offsets, without masking the whole list.
+class _BoxSweep extends CustomPainter {
+  _BoxSweep(Listenable phase, this.shader, this.ink) : super(repaint: phase);
+
+  final ShaderCallback shader;
+  final Paint ink;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    ink.shader = shader(Offset.zero & size);
+  }
+
+  @override
+  bool hitTest(Offset position) => false;
+
+  @override
+  bool shouldRepaint(_BoxSweep oldDelegate) => true;
+}
+
+class _SweepBox extends Decoration {
+  _SweepBox(this.ink, double radius) : radius = Radius.circular(radius);
+
+  final Paint ink;
+  final Radius radius;
+
+  @override
+  bool hitTest(Size size, Offset position, {TextDirection? textDirection}) =>
+      RRect.fromRectAndRadius(Offset.zero & size, radius).contains(position);
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
+      _SweepBoxPainter(ink, radius);
+}
+
+class _SweepBoxPainter extends BoxPainter {
+  _SweepBoxPainter(this.ink, this.radius);
+
+  final Paint ink;
+  final Radius radius;
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final rect = offset & configuration.size!;
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), ink);
   }
 }
 
 /// The surface a [ShimmerLoading] declared, so still placeholders (reduced
 /// motion) keep their contrast on a card or group as well.
 class _SkeletonSurface extends InheritedWidget {
-  const _SkeletonSurface({required this.color, required super.child});
+  const _SkeletonSurface({required this.color, this.ink, required super.child});
 
   final Color color;
+  final Paint? ink;
 
-  static Color? maybeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_SkeletonSurface>()?.color;
+  static _SkeletonSurface? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SkeletonSurface>();
 
   @override
   bool updateShouldNotify(_SkeletonSurface oldWidget) =>
-      color != oldWidget.color;
+      color != oldWidget.color || ink != oldWidget.ink;
 }
 
 /// A skeleton placeholder box used inside [ShimmerLoading].
@@ -223,22 +492,31 @@ class SkeletonBox extends StatelessWidget {
     this.borderRadius = 8,
   });
 
-  @override
-  Widget build(BuildContext context) {
-    final surface =
-        _SkeletonSurface.maybeOf(context) ??
-        Theme.of(context).colorScheme.surface;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final color = isDark
+  static Color colorFor(BuildContext context) =>
+      _colorOn(context, _SkeletonSurface.maybeOf(context));
+
+  static Color _colorOn(BuildContext context, _SkeletonSurface? group) {
+    final theme = Theme.of(context);
+    final surface = group?.color ?? theme.colorScheme.surface;
+    final isDark = theme.brightness == Brightness.dark;
+    return isDark
         ? Color.alphaBlend(Colors.white.withValues(alpha: 0.08), surface)
         : Color.alphaBlend(Colors.black.withValues(alpha: 0.06), surface);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = _SkeletonSurface.maybeOf(context);
+    final ink = group?.ink;
     return Container(
       width: width,
       height: height,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(borderRadius),
-      ),
+      decoration: ink == null
+          ? BoxDecoration(
+              color: _colorOn(context, group),
+              borderRadius: BorderRadius.circular(borderRadius),
+            )
+          : _SweepBox(ink, borderRadius),
     );
   }
 }
@@ -247,13 +525,18 @@ class SkeletonBox extends StatelessWidget {
 class TrackListSkeleton extends StatelessWidget {
   final int itemCount;
 
-  /// SpotiFLAC only; Material loading screens show the real header.
+  /// Mornye only; Material loading screens show the real header.
   final bool showCoverHeader;
+
+  /// The Material rows start below a collection header, as on a playlist
+  /// page. A list under its own section title passes false.
+  final bool underHeader;
 
   const TrackListSkeleton({
     super.key,
     this.itemCount = 8,
     this.showCoverHeader = false,
+    this.underHeader = true,
   });
 
   @override
@@ -261,48 +544,106 @@ class TrackListSkeleton extends StatelessWidget {
     if (isDesktopPlatform) {
       return _DesktopTrackListSkeleton(itemCount: itemCount, showArtwork: true);
     }
-    if (context.isSpotiFLAC) {
-      return ShimmerLoading(
-        child: SingleChildScrollView(
-          child: Column(
-            children: [
-              if (showCoverHeader)
-                const _CollectionHeaderSkeleton(showSubtitle: false),
-              for (var index = 0; index < itemCount; index++)
-                _SpotiFLACTrackSkeleton(
-                  numbered: false,
-                  index: index,
-                  showPreview: true,
-                ),
-            ],
-          ),
-        ),
+    if (context.isMornye) {
+      return _MornyeTrackSkeletonRun(
+        itemCount: itemCount,
+        numbered: false,
+        showCoverHeader: showCoverHeader,
       );
     }
-    return ShimmerLoading(
-      child: SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        child: Column(
-          children: [
-            for (var index = 0; index < itemCount; index++)
-              _MaterialTrackSkeleton(
-                index: index,
-                leading: const SkeletonBox(
-                  width: 48,
-                  height: 48,
-                  borderRadius: 8,
-                ),
-              ),
-          ],
-        ),
-      ),
+    // The loaded rows' compact cover, on a phone too.
+    return _MaterialTrackSkeletonRun(
+      itemCount: itemCount,
+      underHeader: underHeader,
+      leading: const SkeletonBox(width: 48, height: 48, borderRadius: 8),
     );
   }
 }
 
-/// One Material track row as [TrackListTile] lays it out: a flat card with
-/// the shared list inset, leading art or number, two text lines and the
-/// preview and options buttons.
+/// The Material song rows of a list that is loading: a connected run, inset
+/// like the loaded list and, [underHeader], set off from a collection header.
+class _MaterialTrackSkeletonRun extends StatelessWidget {
+  const _MaterialTrackSkeletonRun({
+    required this.itemCount,
+    required this.leading,
+    required this.underHeader,
+  });
+
+  final int itemCount;
+  final Widget leading;
+  final bool underHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final plain = materialPhoneLayout(context);
+    final fill = settingsGroupColor(context);
+    // The horizontal sweep is identical on each fixed-height phone row.
+    // Share one gradient above the fills, bounded to ten loading rows.
+    final share = plain && itemCount > 1 && itemCount <= 10;
+    Widget placeholders(int index) =>
+        _MaterialTrackSkeleton(index: index, leading: leading);
+    Widget row(int index) {
+      final first = index == 0;
+      final last = index == itemCount - 1;
+      return Container(
+        margin: EdgeInsets.fromLTRB(
+          tokens.gapLg,
+          first ? tokens.gapXs : 1,
+          tokens.gapLg,
+          last ? tokens.gapXs : 1,
+        ),
+        padding: EdgeInsets.all(tokens.gapMd),
+        height: plain ? tokens.minTouchTarget + 2 * tokens.gapMd : null,
+        decoration: BoxDecoration(
+          color: fill,
+          borderRadius: connectedRowRadius(context, first: first, last: last),
+        ),
+        child: share
+            ? null
+            : ShimmerLoading(surface: fill, child: placeholders(index)),
+      );
+    }
+
+    final rows = Column(children: [for (var i = 0; i < itemCount; i++) row(i)]);
+    final horizontal = tokens.gapLg + tokens.gapMd;
+    final vertical = tokens.gapXs + tokens.gapMd;
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.symmetric(
+        horizontal: wideListInset(context),
+      ).copyWith(top: underHeader ? collectionRunTopGap(context) : 0),
+      child: !share
+          ? rows
+          : Stack(
+              children: [
+                rows,
+                Positioned.fill(
+                  left: horizontal,
+                  right: horizontal,
+                  top: vertical,
+                  bottom: vertical,
+                  child: ShimmerLoading._boxes(
+                    surface: fill,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        for (var i = 0; i < itemCount; i++)
+                          SizedBox(
+                            height: tokens.minTouchTarget,
+                            child: placeholders(i),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+/// The placeholders inside one Material track row.
 class _MaterialTrackSkeleton extends StatelessWidget {
   const _MaterialTrackSkeleton({required this.index, required this.leading});
 
@@ -312,14 +653,11 @@ class _MaterialTrackSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
-    // Flat card margin plus its content padding, centered on wide screens.
-    final inset = wideListInset(context);
-    return Padding(
-      padding: EdgeInsetsDirectional.fromSTEB(
-        tokens.gapSm + tokens.gapMd + inset,
-        2 + tokens.gapMd,
-        tokens.gapSm + 6 + inset,
-        2 + tokens.gapMd,
+    final plain = materialPhoneLayout(context);
+    // A tablet row is as tall as its loaded row's 48dp play target.
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: !plain && materialWideLayout(context) ? 48 : 0,
       ),
       child: Row(
         children: [
@@ -327,6 +665,7 @@ class _MaterialTrackSkeleton extends StatelessWidget {
           SizedBox(width: tokens.gapMd),
           Expanded(
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 FractionallySizedBox(
@@ -339,19 +678,26 @@ class _MaterialTrackSkeleton extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Flexible(
-                      child: SkeletonBox(
-                        width: 80 + (index % 2) * 24,
-                        height: 13,
-                        borderRadius: 4,
+                if (plain)
+                  SkeletonBox(
+                    width: 80 + (index % 2) * 40,
+                    height: 13,
+                    borderRadius: 4,
+                  )
+                else
+                  Row(
+                    children: [
+                      Flexible(
+                        child: SkeletonBox(
+                          width: 80 + (index % 2) * 24,
+                          height: 13,
+                          borderRadius: 4,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    const SkeletonBox(width: 38, height: 13, borderRadius: 6),
-                  ],
-                ),
+                      const SizedBox(width: 8),
+                      const SkeletonBox(width: 38, height: 13, borderRadius: 6),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -380,8 +726,10 @@ class _MaterialTrackSkeleton extends StatelessWidget {
 class AlbumTrackListSkeleton extends StatelessWidget {
   final int itemCount;
   final bool showQuality;
+  final bool showArtistLine;
+  final bool showDuration;
 
-  /// SpotiFLAC only; Material loading screens show the real header.
+  /// Mornye only; Material loading screens show the real header.
   final bool showCoverHeader;
 
   const AlbumTrackListSkeleton({
@@ -389,6 +737,8 @@ class AlbumTrackListSkeleton extends StatelessWidget {
     this.itemCount = 10,
     this.showCoverHeader = false,
     this.showQuality = false,
+    this.showArtistLine = false,
+    this.showDuration = true,
   });
 
   @override
@@ -396,43 +746,26 @@ class AlbumTrackListSkeleton extends StatelessWidget {
     if (isDesktopPlatform) {
       return _DesktopTrackListSkeleton(
         itemCount: itemCount,
-        albumLayout: context.isSpotiFLAC,
+        albumLayout: context.isMornye,
+        showArtistLine: showArtistLine,
         showQuality: showQuality,
+        showDuration: showDuration,
       );
     }
-    if (context.isSpotiFLAC) {
-      return ShimmerLoading(
-        child: SingleChildScrollView(
-          child: Column(
-            children: [
-              if (showCoverHeader) const _CollectionHeaderSkeleton(),
-              for (var index = 0; index < itemCount; index++)
-                _SpotiFLACTrackSkeleton(
-                  numbered: true,
-                  index: index,
-                  showPreview: true,
-                ),
-            ],
-          ),
-        ),
+    if (context.isMornye) {
+      return _MornyeTrackSkeletonRun(
+        itemCount: itemCount,
+        numbered: true,
+        showCoverHeader: showCoverHeader,
       );
     }
-    return ShimmerLoading(
-      child: SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        child: Column(
-          children: [
-            for (var index = 0; index < itemCount; index++)
-              _MaterialTrackSkeleton(
-                index: index,
-                leading: const SizedBox(
-                  width: 32,
-                  child: Center(
-                    child: SkeletonBox(width: 16, height: 14, borderRadius: 4),
-                  ),
-                ),
-              ),
-          ],
+    return _MaterialTrackSkeletonRun(
+      itemCount: itemCount,
+      underHeader: true,
+      leading: const SizedBox(
+        width: 32,
+        child: Center(
+          child: SkeletonBox(width: 16, height: 14, borderRadius: 4),
         ),
       ),
     );
@@ -440,34 +773,48 @@ class AlbumTrackListSkeleton extends StatelessWidget {
 }
 
 /// Uses the loaded desktop table's columns and row density. The collection
-/// header is already visible above these rows, including in the SpotiFLAC style.
+/// header is already visible above these rows, including in the Mornye style.
 class _DesktopTrackListSkeleton extends StatelessWidget {
   const _DesktopTrackListSkeleton({
     required this.itemCount,
     this.showArtwork = false,
     this.albumLayout = false,
+    this.showArtistLine = false,
     this.showQuality = false,
+    this.showDuration = true,
   });
 
   final int itemCount;
   final bool showArtwork;
   final bool albumLayout;
+  final bool showArtistLine;
   final bool showQuality;
+  final bool showDuration;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     final scaler = MediaQuery.textScalerOf(context);
-    final style = Theme.of(context).textTheme.bodyMedium;
+    final textTheme = Theme.of(context).textTheme;
     final lineHeight =
-        scaler.scale(style?.fontSize ?? 14) * (style?.height ?? 1.4);
+        scaler.scale(textTheme.bodyMedium?.fontSize ?? 14) *
+        (textTheme.bodyMedium?.height ?? 1.4);
+    // Album rows set their titles at 13 pt; text lines lay out at whole
+    // points.
+    final albumLineHeight =
+        (scaler.scale(13) * (textTheme.bodyMedium?.height ?? 1.4))
+            .roundToDouble();
+    final artistLineHeight =
+        (scaler.scale(textTheme.bodySmall?.fontSize ?? 12) *
+                (textTheme.bodySmall?.height ?? 1.4))
+            .roundToDouble();
     final columns = [
       TrackTableColumn.number,
       TrackTableColumn.title,
       TrackTableColumn.artist,
       if (showArtwork) TrackTableColumn.album,
       if (showQuality) TrackTableColumn.quality,
-      TrackTableColumn.duration,
+      if (showDuration) TrackTableColumn.duration,
     ];
 
     Widget bar(double fraction, {bool end = false}) => Align(
@@ -507,47 +854,88 @@ class _DesktopTrackListSkeleton extends StatelessWidget {
       );
     }
 
+    Widget rowBody(int index) => SizedBox(
+      height: lineHeight > TrackTableLayout.rowMinHeightFor(context)
+          ? lineHeight
+          : TrackTableLayout.rowMinHeightFor(context),
+      child: Row(
+        children: TrackTableLayout.layout(
+          columns: columns,
+          hasTrailing: true,
+          cell: (column) => cell(column, index),
+        ),
+      ),
+    );
+
     Widget row(int index) {
       if (albumLayout) {
         return Padding(
           key: ValueKey('track-table-skeleton-row-$index'),
-          padding: EdgeInsetsDirectional.only(start: tokens.gapXs),
+          padding: const EdgeInsetsDirectional.only(
+            start: TrackTableLayout.albumListInset,
+            end:
+                TrackTableLayout.albumListInset +
+                TrackTableLayout.albumSeparatorEnd,
+          ),
           child: Row(
             children: [
               SizedBox(
                 width: TrackTableLayout.albumNumber,
                 child: bar(0.4, end: true),
               ),
-              const SizedBox(width: TrackTableLayout.albumTitleGap),
+              const SizedBox(
+                width:
+                    TrackTableLayout.albumTitleGap -
+                    TrackTableLayout.albumSeparatorLead,
+              ),
               Expanded(
                 child: Container(
                   constraints: const BoxConstraints(
                     minHeight: TrackTableLayout.albumRowHeight,
                   ),
-                  decoration: index == itemCount - 1
+                  // Drawn over the row, as the loaded separator takes no
+                  // height of its own.
+                  foregroundDecoration: index == itemCount - 1
                       ? null
                       : BoxDecoration(
                           border: Border(
-                            bottom: BorderSide(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .outlineVariant
-                                  .withValues(alpha: 0.6),
-                              width: 0.5,
+                            bottom: albumSeparatorSide(
+                              Theme.of(context).colorScheme,
                             ),
                           ),
                         ),
                   child: Row(
                     children: [
+                      const SizedBox(
+                        width: TrackTableLayout.albumSeparatorLead,
+                      ),
                       Expanded(
-                        child: SizedBox(height: lineHeight, child: bar(0.6)),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(height: albumLineHeight, child: bar(0.6)),
+                            if (showArtistLine)
+                              SizedBox(
+                                height: artistLineHeight,
+                                child: bar(0.4),
+                              ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: 12),
-                      SizedBox(
-                        width: scaler.scale(32),
-                        child: bar(1, end: true),
+                      if (showDuration) ...[
+                        const SizedBox(width: 12),
+                        SizedBox(
+                          width: scaler.scale(32),
+                          child: bar(1, end: true),
+                        ),
+                      ],
+                      const SizedBox(
+                        width:
+                            8 +
+                            TrackTableLayout.albumMore +
+                            TrackTableLayout.albumMoreEnd -
+                            TrackTableLayout.albumSeparatorEnd,
                       ),
-                      SizedBox(width: 8 + 32 + tokens.gapXs),
                     ],
                   ),
                 ),
@@ -562,46 +950,84 @@ class _DesktopTrackListSkeleton extends StatelessWidget {
           horizontal: tokens.gapXs * 2,
           vertical: 1,
         ),
-        child: SizedBox(
-          height: lineHeight > TrackTableLayout.rowMinHeightFor(context)
-              ? lineHeight
-              : TrackTableLayout.rowMinHeightFor(context),
-          child: Row(
-            children: TrackTableLayout.layout(
-              columns: columns,
-              hasTrailing: true,
-              cell: (column) => cell(column, index),
-            ),
+        child: rowBody(index),
+      );
+    }
+
+    final header = SizedBox(
+      height: TrackTableLayout.headerHeightFor(context),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: tokens.gapSm),
+        child: Row(
+          children: TrackTableLayout.layout(
+            columns: columns,
+            hasTrailing: true,
+            cell: (column) => cell(column, 0, header: true),
+          ),
+        ),
+      ),
+    );
+    final rows = [for (var index = 0; index < itemCount; index++) row(index)];
+    if (!context.isMornye && !albumLayout) {
+      // A Material table's rows sit on the loaded table's surfaces, inset
+      // in the pane; the surfaces themselves do not shimmer.
+      final fill = settingsGroupColor(context);
+      Widget filled(Widget child, BorderRadius radius) => DecoratedBox(
+        decoration: BoxDecoration(color: fill, borderRadius: radius),
+        child: ShimmerLoading(surface: fill, child: child),
+      );
+      final boxed =
+          TrackTableLayout.materialRowSurface == TrackTableRowSurface.boxed;
+      return ExcludeSemantics(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal:
+                wideListInset(context) + TrackTableLayout.materialMargin,
+          ),
+          child: Column(
+            children: [
+              ShimmerLoading(child: header),
+              if (boxed)
+                for (var index = 0; index < itemCount; index++)
+                  Padding(
+                    key: ValueKey('track-table-skeleton-row-$index'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: tokens.gapXs,
+                      vertical: 1,
+                    ),
+                    child: filled(
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: tokens.gapXs),
+                        child: rowBody(index),
+                      ),
+                      connectedRowRadius(
+                        context,
+                        first: index == 0,
+                        last: index == itemCount - 1,
+                      ),
+                    ),
+                  )
+              else
+                filled(
+                  Padding(
+                    padding: EdgeInsets.symmetric(vertical: tokens.gapXs),
+                    child: Column(children: rows),
+                  ),
+                  BorderRadius.circular(tokens.radiusCard),
+                ),
+            ],
           ),
         ),
       );
     }
-
     return ExcludeSemantics(
       child: ShimmerLoading(
         child: SingleChildScrollView(
           physics: const NeverScrollableScrollPhysics(),
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: wideListInset(context)),
-            child: Column(
-              children: [
-                if (!albumLayout)
-                  SizedBox(
-                    height: TrackTableLayout.headerHeightFor(context),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: tokens.gapSm),
-                      child: Row(
-                        children: TrackTableLayout.layout(
-                          columns: columns,
-                          hasTrailing: true,
-                          cell: (column) => cell(column, 0, header: true),
-                        ),
-                      ),
-                    ),
-                  ),
-                for (var index = 0; index < itemCount; index++) row(index),
-              ],
-            ),
+            child: Column(children: [if (!albumLayout) header, ...rows]),
           ),
         ),
       ),
@@ -609,11 +1035,11 @@ class _DesktopTrackListSkeleton extends StatelessWidget {
   }
 }
 
-/// Mirrors SpotiFLAC's collection header: full-width square artwork and a
+/// Mirrors Mornye's collection header: full-width square artwork and a
 /// compact primary action between two circular controls. Material loading
 /// screens show the real [AlbumDetailHeader] instead.
 class _CollectionHeaderSkeleton extends StatelessWidget {
-  const _CollectionHeaderSkeleton({this.showSubtitle = true});
+  const _CollectionHeaderSkeleton({required this.showSubtitle});
 
   final bool showSubtitle;
 
@@ -629,18 +1055,22 @@ class _CollectionHeaderSkeleton extends StatelessWidget {
               left: 0,
               right: 0,
               child: Center(
-                child: ShaderMask(
-                  blendMode: BlendMode.dstIn,
-                  shaderCallback: (bounds) => const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: [0, 0.48, 1],
-                    colors: [Colors.white, Colors.white, Colors.transparent],
-                  ).createShader(bounds),
-                  child: SkeletonBox(
-                    width: coverSize,
-                    height: coverSize,
-                    borderRadius: 0,
+                child: SizedBox(
+                  width: coverSize,
+                  height: coverSize,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0, 0.48, 1],
+                        colors: [
+                          SkeletonBox.colorFor(context),
+                          SkeletonBox.colorFor(context),
+                          SkeletonBox.colorFor(context).withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -710,6 +1140,36 @@ class _CollectionHeaderSkeleton extends StatelessWidget {
 class CollectionHeaderSkeletonRows {
   const CollectionHeaderSkeletonRows._();
 
+  /// Reserve one line of the expanded title so its arrival leaves the
+  /// cover at the same height.
+  static Widget title(BuildContext context) {
+    // A Material phone or tablet sets the real title in headlineSmall.
+    final headline = isDesktopPlatform || context.isMornye
+        ? null
+        : Theme.of(context).textTheme.headlineSmall;
+    final fontSize = isDesktopPlatform
+        ? (context.isMornye ? 26.0 : 28.0)
+        : (context.isMornye ? 22.0 : headline?.fontSize ?? 24.0);
+    final size = MediaQuery.textScalerOf(context).scale(fontSize);
+    return SizedBox(
+      height: (size * (headline?.height ?? 1.2)).roundToDouble(),
+      child: Align(
+        widthFactor: 1,
+        alignment: isDesktopPlatform
+            ? AlignmentDirectional.centerStart
+            : Alignment.center,
+        child: ShimmerLoading(
+          child: SkeletonBox(
+            key: const ValueKey('collection-title-skeleton'),
+            width: 210,
+            height: size,
+            borderRadius: 6,
+          ),
+        ),
+      ),
+    );
+  }
+
   static Widget subtitle(BuildContext context) => ShimmerLoading(
     child: SkeletonBox(
       width: 140,
@@ -734,21 +1194,21 @@ class CollectionHeaderSkeletonRows {
 
   static Widget actions(BuildContext context) {
     if (isDesktopPlatform) {
-      final target = context.isSpotiFLAC ? 36.0 : 40.0;
+      final target = context.isMornye ? 36.0 : 40.0;
       return ShimmerLoading(
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          spacing: context.isSpotiFLAC ? 10 : 8,
+          spacing: context.isMornye ? 10 : 8,
           children: [
-            if (context.isSpotiFLAC)
+            if (context.isMornye)
               SkeletonBox(
                 width: target,
                 height: target,
                 borderRadius: target / 2,
               ),
             SkeletonBox(
-              width: context.isSpotiFLAC ? 130 : 112,
-              height: context.isSpotiFLAC ? 36 : 40,
+              width: context.isMornye ? 130 : 112,
+              height: context.isMornye ? 36 : 40,
               borderRadius: 20,
             ),
             SkeletonBox(
@@ -756,7 +1216,7 @@ class CollectionHeaderSkeletonRows {
               height: target,
               borderRadius: target / 2,
             ),
-            if (!context.isSpotiFLAC)
+            if (!context.isMornye)
               SkeletonBox(
                 width: target,
                 height: target,
@@ -822,7 +1282,7 @@ class ArtistScreenSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       return ShimmerLoading(
         child: SingleChildScrollView(
           child: Column(
@@ -833,22 +1293,20 @@ class ArtistScreenSkeleton extends StatelessWidget {
                   builder: (context, constraints) => Stack(
                     children: [
                       Positioned.fill(
-                        child: ShaderMask(
-                          blendMode: BlendMode.dstIn,
-                          shaderCallback: (bounds) => const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: [0, 0.48, 1],
-                            colors: [
-                              Colors.white,
-                              Colors.white,
-                              Colors.transparent,
-                            ],
-                          ).createShader(bounds),
-                          child: const SkeletonBox(
-                            width: double.infinity,
-                            height: double.infinity,
-                            borderRadius: 0,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: const [0, 0.48, 1],
+                              colors: [
+                                SkeletonBox.colorFor(context),
+                                SkeletonBox.colorFor(context),
+                                SkeletonBox.colorFor(
+                                  context,
+                                ).withValues(alpha: 0),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -913,7 +1371,7 @@ class ArtistScreenSkeleton extends StatelessWidget {
                   child: SkeletonBox(width: 110, height: 24, borderRadius: 4),
                 ),
                 for (var index = 0; index < _popularCount; index++)
-                  _SpotiFLACTrackSkeleton(numbered: false, index: index),
+                  _MornyeTrackSkeleton(numbered: false, index: index),
               ],
               const Padding(
                 padding: EdgeInsets.fromLTRB(20, 24, 20, 12),
@@ -926,79 +1384,125 @@ class ArtistScreenSkeleton extends StatelessWidget {
         ),
       );
     }
-    return ShimmerLoading(
-      child: SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (showCoverHeader && !isDesktopPlatform)
-              LayoutBuilder(
+    // The Popular rows carry the fill of the loaded connected list, so each
+    // part shimmers by itself and the fill stays still.
+    Widget title(double width, EdgeInsetsGeometry padding) => ShimmerLoading(
+      child: Padding(
+        padding: padding,
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: SkeletonBox(width: width, height: 22, borderRadius: 4),
+        ),
+      ),
+    );
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showCoverHeader && !isDesktopPlatform)
+            ShimmerLoading(
+              child: LayoutBuilder(
                 builder: (context, constraints) => SkeletonBox(
                   width: constraints.maxWidth,
                   height: constraints.maxWidth * 0.75,
                   borderRadius: 0,
                 ),
               ),
-            if (showPopularSection) ...[
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 24, 16, 12),
-                child: SkeletonBox(width: 110, height: 22, borderRadius: 4),
-              ),
-              ...List.generate(_popularCount, (index) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      const SizedBox(
-                        width: 24,
-                        child: Center(
-                          child: SkeletonBox(
-                            width: 12,
-                            height: 14,
-                            borderRadius: 4,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const SkeletonBox(width: 48, height: 48, borderRadius: 4),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SkeletonBox(
-                              width: 120 + (index % 4) * 30,
-                              height: 14,
-                              borderRadius: 4,
-                            ),
-                            const SizedBox(height: 8),
-
-                            const SkeletonBox(
-                              width: 64,
-                              height: 14,
-                              borderRadius: 4,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const SkeletonBox(width: 18, height: 18, borderRadius: 4),
-                    ],
-                  ),
-                );
-              }),
-              const SizedBox(height: 16),
-            ],
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: SkeletonBox(width: 120, height: 22, borderRadius: 4),
             ),
-            _ArtistAlbumShelfSkeleton(itemCount: albumCount),
-            const SizedBox(height: 24),
+          if (showPopularSection) ...[
+            title(
+              110,
+              // A touch screen's heading sits on the page margin, as its
+              // shelves'.
+              EdgeInsetsDirectional.fromSTEB(
+                materialPhoneLayout(context) ||
+                        (materialWideLayout(context) && !isDesktopPlatform)
+                    ? 16
+                    : connectedRunTitleInset,
+                24,
+                16,
+                12,
+              ),
+            ),
+            for (var index = 0; index < _popularCount; index++)
+              _MaterialPopularSkeleton(index: index, count: _popularCount),
+            const SizedBox(height: 16),
+          ],
+          title(120, const EdgeInsets.fromLTRB(16, 8, 16, 12)),
+          ShimmerLoading(
+            child: _ArtistAlbumShelfSkeleton(itemCount: albumCount),
+          ),
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+}
+
+/// One Material Popular row of the artist page: rank (not on a phone),
+/// cover, two text lines and the options button on the fill of the loaded
+/// connected list.
+class _MaterialPopularSkeleton extends StatelessWidget {
+  const _MaterialPopularSkeleton({required this.index, required this.count});
+
+  final int index;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final last = index == count - 1;
+    final fill = settingsGroupColor(context);
+    // A tablet's loaded rows are a phone's, without the rank.
+    final tablet = materialWideLayout(context) && !isDesktopPlatform;
+    final ranked = !materialPhoneLayout(context) && !tablet;
+    return Container(
+      margin: EdgeInsets.fromLTRB(16, 0, 16, last ? 0 : 2),
+      padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: connectedRowRadius(
+          context,
+          first: index == 0,
+          last: last,
+        ),
+      ),
+      child: ShimmerLoading(
+        surface: fill,
+        child: Row(
+          children: [
+            if (ranked) ...[
+              const SizedBox(
+                width: 24,
+                child: Center(
+                  child: SkeletonBox(width: 12, height: 14, borderRadius: 4),
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+            SkeletonBox(width: 48, height: 48, borderRadius: ranked ? 4 : 8),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(
+                    width: 120 + (index % 4) * 30,
+                    height: 14,
+                    borderRadius: 4,
+                  ),
+                  const SizedBox(height: 8),
+                  const SkeletonBox(width: 64, height: 14, borderRadius: 4),
+                ],
+              ),
+            ),
+            // The options button: a 20dp glyph in a 48dp target.
+            const SizedBox(
+              width: 48,
+              child: Center(
+                child: SkeletonBox(width: 6, height: 20, borderRadius: 3),
+              ),
+            ),
           ],
         ),
       ),
@@ -1049,8 +1553,48 @@ class _ArtistAlbumShelfSkeleton extends StatelessWidget {
   }
 }
 
-class _SpotiFLACTrackSkeleton extends StatelessWidget {
-  const _SpotiFLACTrackSkeleton({
+class _MornyeTrackSkeletonRun extends StatelessWidget {
+  const _MornyeTrackSkeletonRun({
+    required this.itemCount,
+    required this.numbered,
+    required this.showCoverHeader,
+  });
+
+  final int itemCount;
+  final bool numbered;
+  final bool showCoverHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = Column(
+      children: [
+        if (showCoverHeader) _CollectionHeaderSkeleton(showSubtitle: numbered),
+        for (var index = 0; index < itemCount; index++)
+          _MornyeTrackSkeleton(
+            numbered: numbered,
+            index: index,
+            showPreview: true,
+          ),
+      ],
+    );
+    // Keep the cover's fade and translucent rules in the mask. Bound the
+    // number of rows painted on each tick as on a Material phone.
+    if (showCoverHeader ||
+        itemCount > 10 ||
+        Divider.createBorderSide(context).color.a != 1) {
+      return ShimmerLoading(child: SingleChildScrollView(child: rows));
+    }
+    return SingleChildScrollView(
+      child: ShimmerLoading._boxes(
+        surface: Theme.of(context).colorScheme.surface,
+        child: rows,
+      ),
+    );
+  }
+}
+
+class _MornyeTrackSkeleton extends StatelessWidget {
+  const _MornyeTrackSkeleton({
     required this.numbered,
     required this.index,
     this.showPreview = false,
@@ -1116,28 +1660,180 @@ class _SpotiFLACTrackSkeleton extends StatelessWidget {
             start: numbered ? 64 : 80,
             end: 20,
           ),
-          child: const Divider(height: 1, thickness: 0.5),
+          child: _SkeletonSurface.maybeOf(context)?.ink == null
+              ? const Divider(height: 1, thickness: 0.5)
+              : const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 0.25),
+                  child: SkeletonBox(
+                    width: double.infinity,
+                    height: 0.5,
+                    borderRadius: 0,
+                  ),
+                ),
         ),
       ],
     );
   }
 }
 
+/// The loaded search layout a [HomeSearchSkeleton] stands in for.
+enum HomeSearchSkeletonLayout {
+  /// Phone rows: an Artists section of avatars, then Albums.
+  rows,
+
+  /// A wide song, album or playlist filter: a grid of covers.
+  coverGrid,
+
+  /// A wide artist filter: a grid of avatars.
+  artistGrid,
+
+  /// The wide All view: a song shelf, then an artist and an album shelf.
+  overview,
+}
+
 /// Home search skeleton – mimics the sectioned results (an Artists section of
 /// round avatars, then an Albums section of covers). The real filter chips
-/// stay visible above it, so it draws none of its own.
+/// stay visible above it, so it draws none of its own. Wide layouts mirror
+/// their cover grids and shelves instead.
 class HomeSearchSkeleton extends StatelessWidget {
-  const HomeSearchSkeleton({super.key});
+  const HomeSearchSkeleton({
+    super.key,
+    this.layout = HomeSearchSkeletonLayout.rows,
+  });
+
+  final HomeSearchSkeletonLayout layout;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _sectionSkeleton(context, 70, 2, round: true),
-        const SizedBox(height: 8),
-        _sectionSkeleton(context, 65, 4, round: false),
-      ],
+      children: switch (layout) {
+        HomeSearchSkeletonLayout.rows when materialWideLayout(context) => [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final beside =
+                  constraints.maxWidth - 2 * wideListInset(context) >=
+                  searchCoverLayoutMinWidth;
+              final artists = _sectionSkeleton(
+                context,
+                70,
+                2,
+                round: true,
+                first: true,
+                wide: beside,
+              );
+              final songs = _sectionSkeleton(
+                context,
+                65,
+                4,
+                round: false,
+                first: beside,
+                wide: beside,
+              );
+              // A wide pane sets the collections beside the songs.
+              if (!beside) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [artists, const SizedBox(height: 8), songs],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: artists),
+                  Expanded(child: songs),
+                ],
+              );
+            },
+          ),
+        ],
+        HomeSearchSkeletonLayout.rows => [
+          _sectionSkeleton(context, 70, 2, round: true, first: true),
+          const SizedBox(height: 8),
+          _sectionSkeleton(context, 65, 4, round: false),
+        ],
+        HomeSearchSkeletonLayout.coverGrid => [
+          _headerSkeleton(context, 65, first: true),
+          _CoverGridSkeleton(round: false),
+        ],
+        HomeSearchSkeletonLayout.artistGrid => [
+          _headerSkeleton(context, 70, first: true),
+          _CoverGridSkeleton(round: true),
+        ],
+        HomeSearchSkeletonLayout.overview => [
+          _headerSkeleton(context, 60, first: true),
+          if (context.isMornye)
+            const _TopResultsSkeleton()
+          else
+            const _CoverShelfSkeleton(round: false),
+          _headerSkeleton(context, 70),
+          const _CoverShelfSkeleton(round: true),
+          _headerSkeleton(context, 65),
+          const _CoverShelfSkeleton(round: false),
+        ],
+      },
+    );
+  }
+
+  /// A section title, inset like the loaded header. The [first] one holds
+  /// the Sort button and its height, unless a wide pane sets the tools above
+  /// the results.
+  static Widget _headerSkeleton(
+    BuildContext context,
+    double width, {
+    bool first = false,
+    bool wide = false,
+  }) {
+    // A computer's 15 pt headings, on their edge, with no trailing action.
+    if (searchMornyeDesktop(context)) {
+      final edge = searchCoverEdge(context);
+      return Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(edge, 27, edge, 17),
+        child: ShimmerLoading(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SkeletonBox(width: width, height: 14, borderRadius: 3),
+          ),
+        ),
+      );
+    }
+    final mornye = context.isMornye;
+    final inset = wideListInset(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final toolsAbove =
+            wide ||
+            constraints.maxWidth - 2 * inset >= searchCoverLayoutMinWidth;
+        return Padding(
+          padding:
+              (mornye
+                      ? const EdgeInsetsDirectional.fromSTEB(20, 16, 24, 10)
+                      : EdgeInsetsDirectional.fromSTEB(
+                          materialRefreshedLayout(context) ? 24 : 16,
+                          8,
+                          16,
+                          8,
+                        ))
+                  .add(EdgeInsets.symmetric(horizontal: inset)),
+          child: ShimmerLoading(
+            child: SizedBox(
+              height: !first
+                  ? null
+                  : toolsAbove
+                  ? (mornye ? 28 : 42)
+                  : (mornye ? 44 : 48),
+              child: Row(
+                children: [
+                  SkeletonBox(width: width, height: 16, borderRadius: 4),
+                  const Spacer(),
+                  if (first && !toolsAbove)
+                    const SkeletonBox(width: 50, height: 14, borderRadius: 4),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1148,14 +1844,49 @@ class HomeSearchSkeleton extends StatelessWidget {
     double headerWidth,
     int itemCount, {
     required bool round,
+    bool first = false,
+    bool wide = false,
   }) {
-    final spotiflac = context.isSpotiFLAC;
+    final mornye = context.isMornye;
     final colorScheme = Theme.of(context).colorScheme;
     final inset = wideListInset(context);
+    // A computer's result rows sit flat on the page, in columns.
+    if (searchMornyeDesktop(context)) {
+      final edge = searchCoverEdge(context);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _headerSkeleton(context, headerWidth),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: edge),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = searchDesktopRowColumns(constraints.maxWidth);
+                return _DesktopRowsSkeleton(
+                  columns: columns,
+                  rows: (itemCount / columns).ceil(),
+                );
+              },
+            ),
+          ),
+        ],
+      );
+    }
+    if (materialRefreshedLayout(context)) {
+      // Material's boxed result rows, one connected run per section.
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _headerSkeleton(context, headerWidth, first: first, wide: wide),
+          for (var index = 0; index < itemCount; index++)
+            _BoxedRowSkeleton(index: index, count: itemCount, round: round),
+        ],
+      );
+    }
     final rows = List.generate(itemCount, (index) {
       return Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: spotiflac ? 12 : 16,
+          horizontal: mornye ? 12 : 16,
           vertical: context.tokens.trackRowPaddingV,
         ),
         child: Row(
@@ -1180,37 +1911,22 @@ class HomeSearchSkeleton extends StatelessWidget {
                 ],
               ),
             ),
-            if (!spotiflac)
+            if (!mornye)
               const SkeletonBox(width: 10, height: 16, borderRadius: 4),
           ],
         ),
       );
     });
-    // Material uses the result groups' own container tier; SpotiFLAC's glass
+    // Material uses the result groups' own container tier; Mornye's glass
     // results keep a faint neutral wash.
-    final groupColor = spotiflac
+    final groupColor = mornye
         ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.3)
         : colorScheme.surfaceContainer;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding:
-              (spotiflac
-                      ? const EdgeInsetsDirectional.fromSTEB(20, 16, 12, 10)
-                      : const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8))
-                  .add(EdgeInsets.symmetric(horizontal: inset)),
-          child: ShimmerLoading(
-            child: Row(
-              children: [
-                SkeletonBox(width: headerWidth, height: 16, borderRadius: 4),
-                const Spacer(),
-                const SkeletonBox(width: 50, height: 14, borderRadius: 4),
-              ],
-            ),
-          ),
-        ),
-        if (spotiflac)
+        _headerSkeleton(context, headerWidth, first: first),
+        if (mornye)
           Container(
             margin: EdgeInsets.symmetric(horizontal: 16 + inset),
             decoration: BoxDecoration(
@@ -1259,42 +1975,475 @@ class HomeSearchSkeleton extends StatelessWidget {
   }
 }
 
-/// Crossfades when the child's runtime type changes — used to swap a loading
+/// One boxed result row on a Material phone, laid out as a loaded row of a
+/// connected run ([ConnectedGroupRow]): a 52dp cover and two text lines.
+class _BoxedRowSkeleton extends StatelessWidget {
+  const _BoxedRowSkeleton({
+    required this.index,
+    required this.count,
+    required this.round,
+  });
+
+  final int index;
+  final int count;
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final fill = settingsGroupColor(context);
+    return Container(
+      margin: EdgeInsets.fromLTRB(16, index == 0 ? 4 : 2, 16, 0),
+      padding: EdgeInsets.symmetric(
+        horizontal: tokens.gapMd,
+        vertical: tokens.gapSm,
+      ),
+      height: materialRowCoverSize + 2 * tokens.gapSm,
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: connectedRowRadius(
+          context,
+          first: index == 0,
+          last: index == count - 1,
+        ),
+      ),
+      child: ShimmerLoading(
+        surface: fill,
+        child: Row(
+          children: [
+            SkeletonBox(
+              width: materialRowCoverSize,
+              height: materialRowCoverSize,
+              borderRadius: round
+                  ? materialRowCoverSize / 2
+                  : materialRowCoverRadius,
+            ),
+            SizedBox(width: tokens.gapMd),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(
+                    width: 100 + (index % 3) * 40,
+                    height: 16,
+                    borderRadius: 4,
+                  ),
+                  const SizedBox(height: 8),
+                  SkeletonBox(
+                    width: 60 + (index % 2) * 25,
+                    height: 13,
+                    borderRadius: 4,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One search result cover with its title and subtitle lines.
+class _CoverCellSkeleton extends StatelessWidget {
+  const _CoverCellSkeleton({
+    required this.extent,
+    required this.round,
+    required this.index,
+  });
+
+  final double extent;
+  final bool round;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    return Column(
+      crossAxisAlignment: round
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      children: [
+        SkeletonBox(
+          width: extent,
+          height: extent,
+          borderRadius: round ? extent / 2 : (context.isMornye ? 8 : 12),
+        ),
+        const SizedBox(height: 8),
+        SkeletonBox(
+          width: extent * (0.6 + (index % 3) * 0.1),
+          height: scaler.scale(14),
+          borderRadius: 4,
+        ),
+        const SizedBox(height: 4),
+        SkeletonBox(
+          width: extent * 0.4,
+          height: scaler.scale(12),
+          borderRadius: 4,
+        ),
+      ],
+    );
+  }
+}
+
+/// Two rows of the search result cover grid, with its columns.
+class _CoverGridSkeleton extends StatelessWidget {
+  const _CoverGridSkeleton({required this.round});
+
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    final edge = searchCoverEdge(context);
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: edge),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = searchCoverGridColumns(constraints.maxWidth);
+          final extent = searchCoverGridExtent(constraints.maxWidth);
+          final height = extent + searchCoverTextHeight(context);
+          return ExcludeSemantics(
+            child: ShimmerLoading(
+              child: Column(
+                children: [
+                  for (var row = 0; row < 2; row++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: searchCoverGap),
+                      child: SizedBox(
+                        height: height,
+                        child: Row(
+                          spacing: searchCoverGap,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var column = 0; column < columns; column++)
+                              _CoverCellSkeleton(
+                                extent: extent,
+                                round: round,
+                                index: row * columns + column,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// A search result shelf of covers.
+class _CoverShelfSkeleton extends StatelessWidget {
+  const _CoverShelfSkeleton({required this.round});
+
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    final edge = searchCoverEdge(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final extent = searchShelfExtentFor(
+          context,
+          constraints.maxWidth,
+          round: round,
+        );
+        return SizedBox(
+          height: extent + searchCoverTextHeight(context) + 8,
+          child: ExcludeSemantics(
+            child: ShimmerLoading(
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: EdgeInsets.symmetric(horizontal: edge),
+                itemCount: 8,
+                separatorBuilder: (_, _) =>
+                    SizedBox(width: searchShelfGap(context)),
+                itemBuilder: (_, index) => SizedBox(
+                  width: extent,
+                  child: _CoverCellSkeleton(
+                    extent: extent,
+                    round: round,
+                    index: index,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Flat search result rows on a Mornye computer while the search loads: a
+/// 34 pt cover and two lines over a rule, in [columns].
+class _DesktopRowsSkeleton extends StatelessWidget {
+  const _DesktopRowsSkeleton({required this.columns, required this.rows});
+
+  final int columns;
+  final int rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final rule = Theme.of(
+      context,
+    ).colorScheme.onSurface.withValues(alpha: 0.15);
+    final height = MediaQuery.textScalerOf(
+      context,
+    ).scale(searchDesktopRowHeight);
+    Widget row(int index) => SizedBox(
+      height: height,
+      child: Stack(
+        children: [
+          PositionedDirectional(
+            start: 46,
+            end: 0,
+            bottom: 0,
+            height: 1,
+            child: ColoredBox(color: rule),
+          ),
+          Row(
+            children: [
+              const SkeletonBox(width: 34, height: 34, borderRadius: 4),
+              const SizedBox(width: 12),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(
+                    width: 90 + (index % 3) * 30,
+                    height: 11,
+                    borderRadius: 3,
+                  ),
+                  const SizedBox(height: 5),
+                  SkeletonBox(
+                    width: 60 + (index % 2) * 20,
+                    height: 9,
+                    borderRadius: 3,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    return ExcludeSemantics(
+      child: ShimmerLoading(
+        child: Column(
+          children: [
+            for (var r = 0; r < rows; r++)
+              Row(
+                spacing: searchDesktopRowGap,
+                children: [
+                  for (var c = 0; c < columns; c++)
+                    Expanded(child: row(r * columns + c)),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Mornye's mixed result preview cards while the search loads.
+class _TopResultsSkeleton extends StatelessWidget {
+  const _TopResultsSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final edge = searchCoverEdge(context);
+    final fill = Theme.of(
+      context,
+    ).colorScheme.onSurface.withValues(alpha: 0.08);
+    // A computer's picks are flat rows, so their placeholders are too.
+    if (searchMornyeDesktop(context)) {
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: edge),
+        child: LayoutBuilder(
+          builder: (context, constraints) => _DesktopRowsSkeleton(
+            columns: searchDesktopRowColumns(constraints.maxWidth),
+            rows: 2,
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: edge),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = searchTopResultColumns(constraints.maxWidth);
+          final height = MediaQuery.textScalerOf(
+            context,
+          ).scale(searchTopResultHeight);
+          return ExcludeSemantics(
+            child: Column(
+              spacing: searchCoverGap,
+              children: [
+                for (var row = 0; row < 2; row++)
+                  Row(
+                    spacing: searchCoverGap,
+                    children: [
+                      for (var column = 0; column < columns; column++)
+                        Expanded(
+                          child: Container(
+                            height: height,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: fill,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            alignment: AlignmentDirectional.centerStart,
+                            child: const ShimmerLoading(
+                              child: SkeletonBox(
+                                width: 42,
+                                height: 42,
+                                borderRadius: 5,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Crossfades when the child's runtime type changes: used to swap a loading
 /// skeleton for the loaded screen without a single-frame hard cut.
-class SkeletonCrossfade extends StatelessWidget {
+class SkeletonCrossfade extends StatefulWidget {
   final Widget child;
 
   const SkeletonCrossfade({super.key, required this.child});
 
   @override
+  State<SkeletonCrossfade> createState() => _SkeletonCrossfadeState();
+}
+
+class _LoadingLayer {
+  _LoadingLayer(
+    this.child, {
+    this.clock,
+    this.opacity = kAlwaysCompleteAnimation,
+  });
+
+  Widget child;
+  final AnimationController? clock;
+  final Animation<double> opacity;
+  Animation<double>? leaving;
+}
+
+class _SkeletonCrossfadeState extends State<SkeletonCrossfade>
+    with TickerProviderStateMixin {
+  late final _layers = [_LoadingLayer(widget.child)];
+
+  @override
+  void didUpdateWidget(SkeletonCrossfade oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previous = _layers.last;
+    if (Widget.canUpdate(previous.child, widget.child)) {
+      previous.child = widget.child;
+      return;
+    }
+
+    // Use one clock for both pages. A slow first layout must not consume
+    // the dissolve before the first frame with the loaded page can paint.
+    final fade = AppMotion.effects(
+      context,
+      const AppMotionSpec(Duration(milliseconds: 250), Curves.linear),
+    );
+    final clock = AnimationController(
+      vsync: SteadyStartTicks(this),
+      duration: fade.duration,
+    );
+    final opacity = clock.drive(CurveTween(curve: fade.curve));
+    previous.leaving = opacity.drive(
+      Tween<double>(begin: previous.opacity.value, end: 0),
+    );
+    final layer = _LoadingLayer(widget.child, clock: clock, opacity: opacity);
+    _layers.add(layer);
+    clock.forward().then((_) {
+      // A retry can bring another page before this one has finished.
+      // Discard only the layers this arrival covered.
+      if (!mounted) return;
+      final covered = _layers.indexOf(layer);
+      if (covered <= 0) return;
+      for (final old in _layers.take(covered)) {
+        old.clock?.dispose();
+      }
+      setState(() => _layers.removeRange(0, covered));
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final layer in _layers) {
+      layer.clock?.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 250),
-      // Loading and loaded screens may carry the same Hero tag (both render
-      // the header cover); mute the outgoing child's heroes so a pop during
-      // the fade doesn't find duplicate tags.
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: AnimatedBuilder(
-          animation: animation,
-          child: child,
-          builder: (context, child) => HeroMode(
-            enabled:
-                animation.status == AnimationStatus.forward ||
-                animation.status == AnimationStatus.completed,
-            child: child!,
+    // Material keeps the loading page whole underneath the new one. Only
+    // the incoming cover can fly, even when both pages use the same tag.
+    final dissolve = materialRefreshedLayout(context);
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        for (final layer in _layers)
+          FadeTransition(
+            key: ObjectKey(layer),
+            opacity: dissolve ? layer.opacity : layer.leaving ?? layer.opacity,
+            child: HeroMode(enabled: layer == _layers.last, child: layer.child),
           ),
-        ),
-      ),
-      child: child,
+      ],
     );
   }
 }
 
-/// An animated selection indicator that scales in/out and crossfades the
-/// checked/unchecked state.
+/// A grid cell's selection [check], which comes and goes with the mode as
+/// a row's check slides in beside it: in the Material style it pops in and
+/// shrinks away (the glyph swap); elsewhere it is there or not, as before.
+class SelectionCheckSwap extends StatelessWidget {
+  const SelectionCheckSwap({
+    super.key,
+    required this.shown,
+    required this.size,
+    required this.check,
+  });
+
+  final bool shown;
+  final double size;
+  final Widget check;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!materialRefreshedLayout(context)) {
+      return shown ? check : const SizedBox.shrink();
+    }
+    return GlyphSwap(
+      value: shown,
+      kind: GlyphSwapKind.mark,
+      child: shown ? check : SizedBox.square(dimension: size),
+    );
+  }
+}
+
+/// An animated selection indicator that crossfades the checked/unchecked
+/// state.
 class AnimatedSelectionCheckbox extends StatelessWidget {
-  final bool visible;
   final bool selected;
   final ColorScheme colorScheme;
   final double size;
@@ -1304,7 +2453,6 @@ class AnimatedSelectionCheckbox extends StatelessWidget {
 
   const AnimatedSelectionCheckbox({
     super.key,
-    required this.visible,
     required this.selected,
     required this.colorScheme,
     this.size = 20,
@@ -1313,128 +2461,66 @@ class AnimatedSelectionCheckbox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = AppMotion.spatialFast(
-      context,
-      const AppMotionSpec(Duration(milliseconds: 200), Curves.easeOutBack),
-    );
     final fill = AppMotion.effectsFast(
       context,
       const AppMotionSpec(Duration(milliseconds: 200), Curves.linear),
     );
-    return AnimatedScale(
-      scale: visible ? 1.0 : 0.0,
-      duration: scale.duration,
-      curve: scale.curve,
-      child: AnimatedContainer(
-        duration: fill.duration,
-        curve: fill.curve,
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: selected
-              ? colorScheme.primary
-              : unselectedColor ?? Colors.transparent,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? colorScheme.primary : colorScheme.outline,
-            width: 2,
-          ),
+    final tick = AppMotion.effectsFast(
+      context,
+      const AppMotionSpec(Duration(milliseconds: 150), Curves.linear),
+    );
+    return AnimatedContainer(
+      duration: fill.duration,
+      curve: fill.curve,
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: selected
+            ? colorScheme.primary
+            : unselectedColor ?? Colors.transparent,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: selected ? colorScheme.primary : colorScheme.outline,
+          width: 2,
         ),
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 150),
-          child: selected
-              ? Icon(
-                  Icons.check,
-                  key: const ValueKey('checked'),
-                  size: size - 6,
-                  color: colorScheme.onPrimary,
-                )
-              : SizedBox(
-                  key: const ValueKey('unchecked'),
-                  width: size - 6,
-                  height: size - 6,
-                ),
-        ),
+      ),
+      child: AnimatedSwitcher(
+        duration: tick.duration,
+        switchInCurve: tick.curve,
+        switchOutCurve: tick.leaving,
+        child: selected
+            ? Icon(
+                Icons.check,
+                key: const ValueKey('checked'),
+                size: size - 6,
+                color: colorScheme.onPrimary,
+              )
+            : SizedBox(
+                key: const ValueKey('unchecked'),
+                width: size - 6,
+                height: size - 6,
+              ),
       ),
     );
   }
 }
 
-/// A widget that briefly flashes a success color behind its child and shows
-/// an animated checkmark when [showSuccess] transitions to true.
-class DownloadSuccessOverlay extends StatefulWidget {
-  final bool showSuccess;
-  final Widget child;
-
-  const DownloadSuccessOverlay({
-    super.key,
-    required this.showSuccess,
-    required this.child,
-  });
-
-  @override
-  State<DownloadSuccessOverlay> createState() => _DownloadSuccessOverlayState();
-}
-
-class _DownloadSuccessOverlayState extends State<DownloadSuccessOverlay>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _flashAnimation;
-  late bool _wasSuccess;
-
-  @override
-  void initState() {
-    super.initState();
-    _wasSuccess = widget.showSuccess;
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 600),
-    );
-    _flashAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0.0, end: 0.15), weight: 30),
-      TweenSequenceItem(tween: Tween(begin: 0.15, end: 0.0), weight: 70),
-    ]).animate(_controller);
-  }
-
-  @override
-  void didUpdateWidget(DownloadSuccessOverlay oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.showSuccess && !_wasSuccess) {
-      _controller.forward(from: 0);
-    }
-    _wasSuccess = widget.showSuccess;
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          decoration: BoxDecoration(
-            color: Colors.green.withValues(alpha: _flashAnimation.value),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: child,
-        );
-      },
-      child: widget.child,
-    );
-  }
-}
-
-/// Wraps a [Badge] child and plays a brief scale-bump whenever [count] changes.
+/// Wraps a [Badge] child and plays a brief scale-bump whenever [count] grows.
+///
+/// The bump is a push on a spring at rest at scale 1: it rises to about
+/// 1.15 and settles back, on Material's fast spatial spring (which dips
+/// slightly below 1 on the way) or on Mornye's fast spring (which does
+/// not). A count that grows again mid-bump pushes from the scale and speed
+/// on screen instead of starting over. Reduced motion shows the new count
+/// without one.
 class AnimatedBadge extends StatefulWidget {
   final int count;
   final Widget child;
 
   const AnimatedBadge({super.key, required this.count, required this.child});
+
+  /// How far above 1 a bump from rest reaches.
+  static const bumpHeight = 0.15;
 
   @override
   State<AnimatedBadge> createState() => _AnimatedBadgeState();
@@ -1442,29 +2528,57 @@ class AnimatedBadge extends StatefulWidget {
 
 class _AnimatedBadgeState extends State<AnimatedBadge>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
+  static const _materialSpring = Springs.expressiveFastSpatial;
+
+  /// The push of each style's spring, by Animation speed: a slower spring
+  /// reaches the same height on a gentler push.
+  static final _pushes = <(bool mornye, double timeScale), double>{};
+
+  /// The speed, in scale units a second, at which a push from rest on
+  /// [spring] peaks at [AnimatedBadge.bumpHeight].
+  static double _pushFor(SpringDescription spring) {
+    final probe = SpringSimulation(spring, 0, 0, 1);
+    var peak = 0.0;
+    for (var t = 0.0; t < 1; t += 1 / 1000) {
+      peak = math.max(peak, probe.x(t));
+    }
+    return AnimatedBadge.bumpHeight / peak;
+  }
+
+  // The controller holds the scale itself; at rest it is 1.
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+    value: 1,
+  );
   int _previousCount = 0;
 
   @override
   void initState() {
     super.initState();
     _previousCount = widget.count;
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
-    _scaleAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.3), weight: 40),
-      TweenSequenceItem(tween: Tween(begin: 1.3, end: 1.0), weight: 60),
-    ]).animate(_controller);
   }
 
   @override
   void didUpdateWidget(AnimatedBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.count != _previousCount && widget.count > _previousCount) {
-      _controller.forward(from: 0);
+    if (widget.count > _previousCount &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      final mornye = context.isMornye;
+      final spring = mornye
+          ? MornyeMotion.fastSpring
+          : MotionPace.spring(_materialSpring);
+      final push = _pushes[(mornye, MotionPace.timeScale)] ??= _pushFor(spring);
+      // A badge already rising faster than a push keeps its speed.
+      _controller.animateWith(
+        SpringSimulation(
+          spring,
+          _controller.value,
+          1,
+          math.max(_controller.velocity, push),
+          // Rests at exactly 1, so the badge is not left a hair off scale.
+          snapToEnd: true,
+        ),
+      );
     }
     _previousCount = widget.count;
   }
@@ -1477,6 +2591,6 @@ class _AnimatedBadgeState extends State<AnimatedBadge>
 
   @override
   Widget build(BuildContext context) {
-    return ScaleTransition(scale: _scaleAnimation, child: widget.child);
+    return ScaleTransition(scale: _controller, child: widget.child);
   }
 }

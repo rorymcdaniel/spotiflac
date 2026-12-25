@@ -1,23 +1,26 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/recent_access_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/album_screen.dart';
-import 'package:spotiflac/screens/playlist_screen.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/album_detail_header.dart';
-import 'package:spotiflac/widgets/track_list_tile.dart';
-import 'package:spotiflac/widgets/track_detail_actions.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/recent_access_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/album_screen.dart';
+import 'package:mornye/screens/playlist_screen.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/album_detail_header.dart';
+import 'package:mornye/widgets/in_library_badge.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/track_list_tile.dart';
+import 'package:mornye/widgets/track_detail_actions.dart';
 
 import 'support/fixed_settings.dart';
+import 'support/tooltip_finder.dart';
 
 const _track = Track(
   id: 'example-track',
@@ -66,21 +69,16 @@ class _Recent extends RecentAccessNotifier {
   }) {}
 }
 
-Widget _app(
-  ProviderContainer container,
-  Widget child, {
-  bool spotiflac = false,
-}) => UncontrolledProviderScope(
-  container: container,
-  child: MaterialApp(
-    theme: spotiflac
-        ? SpotiFLACTheme.build(Brightness.light)
-        : AppTheme.light(),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(body: child),
-  ),
-);
+Widget _app(ProviderContainer container, Widget child, {bool mornye = false}) =>
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: mornye ? MornyeTheme.build(Brightness.light) : AppTheme.light(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: child),
+      ),
+    );
 
 void main() {
   testWidgets(
@@ -106,7 +104,7 @@ void main() {
           container,
           TrackListTile(
             track: _track,
-            isInHistory: false,
+            history: Provider((_) => false),
             onDownload: ({bool forceQualityPicker = false}) {},
             leading: const Text('1'),
           ),
@@ -154,9 +152,9 @@ void main() {
     },
   );
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     testWidgets(
-      'Love All action keeps its add/remove feedback in SpotiFLAC=$spotiflac',
+      'Love All action keeps its add/remove feedback in Mornye=$mornye',
       (tester) async {
         final collections = _Collections();
         final container = ProviderContainer(
@@ -174,7 +172,7 @@ void main() {
                 child: const Text('Apply'),
               ),
             ),
-            spotiflac: spotiflac,
+            mornye: mornye,
           ),
         );
         await tester.tap(find.text('Apply'));
@@ -183,6 +181,14 @@ void main() {
         expect(
           find.text(context.l10n.snackbarAddedTracksToLoved(1)),
           findsOneWidget,
+        );
+        // The Mornye style shows its glass message, not a plain bar.
+        expect(
+          find.ancestor(
+            of: find.text(context.l10n.snackbarAddedTracksToLoved(1)),
+            matching: find.byType(MornyeGlassPanel),
+          ),
+          mornye ? findsOneWidget : findsNothing,
         );
         ScaffoldMessenger.of(context).removeCurrentSnackBar();
         await tester.pumpAndSettle();
@@ -198,13 +204,15 @@ void main() {
     );
 
     for (final album in [false, true]) {
-      testWidgets('Love All isolates the $album page in SpotiFLAC=$spotiflac', (
-        tester,
-      ) async {
+      Future<ProviderContainer> pumpPage(
+        WidgetTester tester,
+        _Collections collections, {
+        List<Track> tracks = const [_track],
+        Provider<bool>? downloaded,
+      }) async {
         tester.view.physicalSize = const Size(430, 1000);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
-        final collections = _Collections();
         final container = ProviderContainer(
           overrides: [
             settingsProvider.overrideWith(FixedSettingsNotifier.new),
@@ -217,7 +225,10 @@ void main() {
               const DownloadQueueLookup.empty(),
             ),
             downloadHistoryVisibleBatchExistsProvider.overrideWith(
-              (ref, request) => const <String>{},
+              (ref, request) => {
+                if (downloaded != null && ref.watch(downloaded))
+                  request.lookupKeys.first,
+              },
             ),
           ],
         );
@@ -226,19 +237,63 @@ void main() {
           _app(
             container,
             album
-                ? const AlbumScreen(
+                ? AlbumScreen(
                     albumId: 'example-album',
                     albumName: 'Example album',
-                    tracks: [_track],
+                    tracks: tracks,
                   )
-                : const PlaylistScreen(
+                : PlaylistScreen(
                     playlistName: 'Example playlist',
-                    tracks: [_track],
+                    tracks: tracks,
                   ),
-            spotiflac: spotiflac,
+            mornye: mornye,
           ),
         );
         await tester.pumpAndSettle();
+        return container;
+      }
+
+      final page = album ? 'album' : 'playlist';
+      testWidgets('history updates one $page row in Mornye=$mornye', (
+        tester,
+      ) async {
+        var downloaded = false;
+        final snapshot = Provider<bool>((ref) => downloaded);
+        final container = await pumpPage(
+          tester,
+          _Collections(),
+          tracks: [
+            _track,
+            _track.copyWith(id: 'other', name: 'Other'),
+          ],
+          downloaded: snapshot,
+        );
+        expect(find.byType(TrackListTile), findsNWidgets(2));
+        expect(find.byType(InLibraryBadge), findsNothing);
+        var pages = 0;
+        final rebuilt = <String>[];
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previous?.call(element, builtOnce);
+          final widget = element.widget;
+          if (widget is AlbumScreen || widget is PlaylistScreen) pages++;
+          if (widget is TrackListTile) rebuilt.add(widget.track.id);
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previous);
+        downloaded = true;
+        container.invalidate(snapshot);
+        await tester.pumpAndSettle();
+        expect(pages, 0);
+        expect(rebuilt, [_track.id]);
+        expect(find.byType(InLibraryBadge), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('Love All isolates the $page page in Mornye=$mornye', (
+        tester,
+      ) async {
+        final collections = _Collections();
+        await pumpPage(tester, collections);
         var pageBuilds = 0;
         var actionBuilds = 0;
         final previous = debugOnRebuildDirtyWidget;
@@ -261,7 +316,7 @@ void main() {
         expect(actionBuilds, greaterThan(0));
         final context = tester.element(find.byType(HeaderCircleButton).first);
         expect(
-          find.byTooltip(context.l10n.trackOptionRemoveFromLoved),
+          findByTooltip(context.l10n.trackOptionRemoveFromLoved),
           findsWidgets,
         );
         expect(tester.takeException(), isNull);

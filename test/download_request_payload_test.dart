@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/services/download_request_payload.dart';
-import 'package:spotiflac/utils/artist_utils.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/services/download_request_payload.dart';
+import 'package:mornye/utils/artist_utils.dart';
 
 void main() {
   group('DownloadRequestPayload', () {
@@ -22,6 +22,7 @@ void main() {
         filenameFormat: '{artist} - {title}',
         quality: 'HI_RES',
         embedMetadata: false,
+        excludedDownloadTags: ['genre', 'comment'],
         artistTagMode: artistTagModeSplitVorbis,
         embedLyrics: false,
         embedReplayGain: true,
@@ -29,6 +30,10 @@ void main() {
         autoConvertDownloads: true,
         autoConvertFormat: 'opus',
         autoConvertBitrate: '192k',
+        autoConvertMaxBitDepth: 24,
+        autoConvertMaxSampleRate: 48000,
+        autoConvertSmartDither: false,
+        autoConvertSmartDitherHighPass: true,
         trackNumber: 7,
         playlistPosition: 3,
         discNumber: 2,
@@ -82,6 +87,7 @@ void main() {
         'filename_format': '{artist} - {title}',
         'quality': 'HI_RES',
         'embed_metadata': false,
+        'excluded_download_tags': ['genre', 'comment'],
         'artist_tag_mode': artistTagModeSplitVorbis,
         'embed_lyrics': false,
         'embed_replaygain': true,
@@ -89,6 +95,10 @@ void main() {
         'auto_convert_downloads': true,
         'auto_convert_format': 'opus',
         'auto_convert_bitrate': '192k',
+        'auto_convert_max_bit_depth': 24,
+        'auto_convert_max_sample_rate': 48000,
+        'auto_convert_smart_dither': false,
+        'auto_convert_smart_dither_high_pass': true,
         'track_number': 7,
         'playlist_position': 3,
         'disc_number': 2,
@@ -137,13 +147,16 @@ void main() {
         outputDir: '/downloads',
         albumFolderTemplate: '[2024] {album}',
         filenameFormat: '{title}',
+        autoConvertSmartDitherHighPass: true,
         useExtensions: false,
         useFallback: true,
+        durationRetryExclude: ['first-provider'],
       );
 
       final updated = payload.withStrategy(useExtensions: true);
 
       expect(updated.useExtensions, isTrue);
+      expect(updated.toJson()['duration_retry_exclude'], ['first-provider']);
       expect(updated.useFallback, isTrue);
       expect(updated.trackName, payload.trackName);
       expect(updated.albumFolderTemplate, payload.albumFolderTemplate);
@@ -156,6 +169,13 @@ void main() {
       expect(updated.autoConvertDownloads, payload.autoConvertDownloads);
       expect(updated.autoConvertFormat, payload.autoConvertFormat);
       expect(updated.autoConvertBitrate, payload.autoConvertBitrate);
+      expect(updated.autoConvertMaxBitDepth, payload.autoConvertMaxBitDepth);
+      expect(
+        updated.autoConvertMaxSampleRate,
+        payload.autoConvertMaxSampleRate,
+      );
+      expect(updated.autoConvertSmartDither, payload.autoConvertSmartDither);
+      expect(updated.autoConvertSmartDitherHighPass, isTrue);
       expect(updated.explicit, payload.explicit);
       expect(updated.albumType, payload.albumType);
       expect(updated.upc, payload.upc);

@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
 
 import '../test/support/library_collections_benchmark.dart';
 import '../test/support/playlist_deletion_fixture.dart';
@@ -68,7 +68,7 @@ void main() {
             final result = await measureCollectionOperation<int>(() async {
               if (bulk) return notifier.deletePlaylists(ids);
               for (final id in ids) {
-                await notifier.deletePlaylist(id);
+                await notifier.deletePlaylists([id]);
               }
               return count;
             });

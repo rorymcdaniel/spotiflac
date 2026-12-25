@@ -1,17 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
-
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/services/history_maintenance.dart';
-import 'package:spotiflac/services/history_row_mapper.dart';
-import 'package:spotiflac/services/history_schema.dart';
-import 'package:spotiflac/utils/isrc_utils.dart' as isrc;
-import 'package:spotiflac/utils/ios_container_paths.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/path_match_keys.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/services/history_maintenance.dart';
+import 'package:mornye/services/history_row_mapper.dart';
+import 'package:mornye/services/history_schema.dart';
+import 'package:mornye/utils/isrc_utils.dart' as isrc;
+import 'package:mornye/utils/ios_container_paths.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/path_match_keys.dart';
 
 final _log = AppLogger('HistoryDatabase');
 final Future<SharedPreferences> _prefs = SharedPreferences.getInstance();
@@ -23,17 +23,21 @@ class HistoryLookupRequest {
   final String? isrc;
   final String trackName;
   final String artistName;
+  final String? albumName;
 
   const HistoryLookupRequest({
     required this.spotifyId,
     this.isrc,
     required this.trackName,
     required this.artistName,
+    this.albumName,
   });
 
-  String get lookupKey =>
-      '${spotifyId.trim()}|${HistoryDatabase.normalizeIsrc(isrc)}|'
-      '${HistoryDatabase.matchKeyFor(trackName, artistName)}';
+  String get lookupKey => sqlite.albumLookupKey(
+    '${spotifyId.trim()}|${HistoryDatabase.normalizeIsrc(isrc)}|'
+    '${HistoryDatabase.matchKeyFor(trackName, artistName)}',
+    albumName,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -42,10 +46,12 @@ class HistoryLookupRequest {
           spotifyId == other.spotifyId &&
           isrc == other.isrc &&
           trackName == other.trackName &&
-          artistName == other.artistName;
+          artistName == other.artistName &&
+          albumName == other.albumName;
 
   @override
-  int get hashCode => Object.hash(spotifyId, isrc, trackName, artistName);
+  int get hashCode =>
+      Object.hash(spotifyId, isrc, trackName, artistName, albumName);
 }
 
 class HistoryBatchLookupRequest {
@@ -59,6 +65,10 @@ class HistoryBatchLookupRequest {
   factory HistoryBatchLookupRequest.snapshot(
     Iterable<HistoryLookupRequest> tracks,
   ) = _HistoryBatchLookupSnapshot;
+
+  /// The [HistoryLookupRequest.lookupKey] of each track, in order. A
+  /// [HistoryBatchLookupRequest.snapshot] computes them once.
+  List<String> get lookupKeys => [for (final track in tracks) track.lookupKey];
 
   @override
   bool operator ==(Object other) {
@@ -84,6 +94,9 @@ class _HistoryBatchLookupSnapshot extends HistoryBatchLookupRequest {
   late final int _hash = Object.hashAll(tracks);
 
   @override
+  late final List<String> lookupKeys = List.unmodifiable(super.lookupKeys);
+
+  @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is HistoryBatchLookupRequest &&
@@ -99,7 +112,7 @@ class HistoryDatabase {
   // the existing schema migration. The background native writer shares
   // history.db and must accept the same schema contract and
   // user_version without depending on FTS5.
-  static const int schemaVersion = 15;
+  static const int schemaVersion = 20;
   static const String searchFtsTable = 'history_search_fts';
   static final HistoryDatabase instance = HistoryDatabase._init();
   static final sqlite.SingleFlightInitializer<Database> _database =
@@ -110,6 +123,37 @@ class HistoryDatabase {
 
   HistoryDatabase._init();
 
+  /// For lock holders outside the writer queue (plain Library transactions,
+  /// native code): retry BEGIN long enough to outlast them.
+  static const List<Duration> _writeRetryDelays = [
+    Duration(milliseconds: 100),
+    Duration(milliseconds: 200),
+    Duration(milliseconds: 400),
+    Duration(milliseconds: 800),
+    Duration(milliseconds: 1600),
+    Duration(milliseconds: 3200),
+    Duration(milliseconds: 4000),
+  ];
+
+  static Future<T> _writeTransaction<T>(
+    Database db,
+    Future<T> Function(Transaction txn) action,
+  ) => sqlite.transactionWithBusyRetry(
+    db,
+    action,
+    retryDelays: _writeRetryDelays,
+  );
+
+  /// Test seam: uses [db] as the connection; null restores the real opener.
+  @visibleForTesting
+  static void debugReplaceDatabaseForTest(Database? db) {
+    _database.reset();
+    if (db != null) {
+      sqlite.joinWriterQueue(db, sqlite.historyWriterQueue);
+      _database.getOrCreate(() async => db);
+    }
+  }
+
   Future<Database> get database {
     return _database.getOrCreate(() async {
       final db = await sqlite.openAppDatabase(
@@ -119,11 +163,21 @@ class HistoryDatabase {
           _searchFtsAvailable = await HistorySchema.create(db, version);
         },
         onUpgrade: HistorySchema.upgrade,
+        onOpen: (db) async {
+          if (Platform.isWindows) {
+            await sqlite.repairWindowsPathKeysOnOpen(
+              db,
+              'history',
+              'history_path_keys',
+            );
+          }
+        },
       );
       // onCreate normally initializes this derived index. Retry once after
       // opening an existing database in case an earlier setup was
       // interrupted; unsupported SQLite builds remain on the LIKE fallback.
       _searchFtsAvailable ??= await HistorySchema.createSearchFts(db);
+      sqlite.joinWriterQueue(db, sqlite.historyWriterQueue);
       return db;
     });
   }
@@ -274,7 +328,7 @@ class HistoryDatabase {
 
   Future<void> upsert(Map<String, dynamic> json) async {
     final db = await database;
-    await db.transaction((txn) async {
+    await _writeTransaction(db, (txn) async {
       await txn.insert(
         'history',
         HistoryRowMapper.jsonToDbRow(json),
@@ -293,7 +347,7 @@ class HistoryDatabase {
   Future<void> upsertBatch(List<Map<String, dynamic>> items) async {
     if (items.isEmpty) return;
     final db = await database;
-    await db.transaction((txn) async {
+    await _writeTransaction(db, (txn) async {
       final batch = txn.batch();
       for (final json in items) {
         batch.insert(
@@ -311,23 +365,56 @@ class HistoryDatabase {
     });
   }
 
-  Future<void> replaceAll(Stream<Map<String, dynamic>> items) async =>
-      replaceHistoryRows(
-        await database,
-        items.map(HistoryRowMapper.jsonToDbRow),
-      );
-
   Future<Set<String>> updateExistingBatch(
     List<Map<String, dynamic>> items,
   ) async {
     if (items.isEmpty) return const {};
     final db = await database;
-    return db.transaction(
+    return _writeTransaction(
+      db,
       (txn) => updateExistingHistoryRows(
         txn,
         items.map(HistoryRowMapper.jsonToDbRow),
       ),
     );
+  }
+
+  Future<List<Map<String, dynamic>>> artworkPage(String? after) async {
+    final db = await database;
+    final rows = await db.query(
+      'history',
+      where: after == null ? null : 'id > ?',
+      whereArgs: after == null ? null : [after],
+      orderBy: 'id',
+      limit: 128,
+    );
+    return rows.map(_dbRowToJson).toList();
+  }
+
+  /// A file can be removed, replaced or edited while its art is read.
+  Future<Set<String>> fillMissingArtwork(
+    Map<String, ({String file, String cover})> changes,
+  ) async {
+    if (changes.isEmpty) return const {};
+    final db = await database;
+    return _writeTransaction(db, (txn) async {
+      final batch = txn.batch();
+      for (final entry in changes.entries) {
+        batch.update(
+          'history',
+          {'cover_url': entry.value.cover},
+          where:
+              "id = ? AND file_path = ? AND (cover_url IS NULL OR TRIM(cover_url) = '')",
+          whereArgs: [entry.key, entry.value.file],
+        );
+      }
+      final counts = await batch.commit();
+      final ids = changes.keys.toList();
+      return {
+        for (var i = 0; i < counts.length; i++)
+          if (counts[i] == 1) ids[i],
+      };
+    });
   }
 
   Future<List<Map<String, dynamic>>> getAll({int? limit, int? offset}) async {
@@ -339,6 +426,18 @@ class HistoryDatabase {
       offset: offset,
     );
     return rows.map(_dbRowToJson).toList();
+  }
+
+  /// The place each download of an album holds and the totals its tags
+  /// give: `disc`, `track_number`, `total_tracks` and `total_discs`.
+  Future<List<Map<String, Object?>>> getAlbumSlotRows(String albumKey) async {
+    final db = await database;
+    return db.rawQuery(
+      'SELECT COALESCE(NULLIF(disc_number, 0), 1) AS disc, track_number, '
+      'total_tracks, total_discs FROM history '
+      'WHERE album_key = ? AND track_number > 0',
+      [albumKey],
+    );
   }
 
   Future<List<Map<String, dynamic>>> getAlbumTracks(
@@ -358,38 +457,61 @@ class HistoryDatabase {
     return rows.map(_dbRowToJson).toList(growable: false);
   }
 
+  Future<Map<String, dynamic>?> _firstRow(
+    Database db,
+    String where,
+    List<Object?> whereArgs, {
+    List<String>? columns,
+    bool newestFirst = true,
+  }) async {
+    final rows = await db.query(
+      'history',
+      columns: columns,
+      where: where,
+      whereArgs: whereArgs,
+      orderBy: newestFirst ? 'sort_added DESC, id DESC' : null,
+      limit: 1,
+    );
+    return rows.isEmpty ? null : _dbRowToJson(rows.first);
+  }
+
   Future<Map<String, dynamic>?> findByTrackAndArtist(
     String trackName,
     String artistName,
   ) async {
     final key = matchKeyFor(trackName, artistName);
     if (key.isEmpty) return null;
-    final db = await database;
-    final rows = await db.query(
-      'history',
-      where: 'match_key = ?',
-      whereArgs: [key],
-      orderBy: 'sort_added DESC, id DESC',
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    return _dbRowToJson(rows.first);
+    return _firstRow(await database, 'match_key = ?', [key]);
   }
 
-  Future<Map<String, dynamic>?> getById(String id) async {
-    final db = await database;
-    final rows = await db.query(
-      'history',
-      where: 'id = ?',
-      whereArgs: [id],
-      limit: 1,
+  Future<Map<String, dynamic>?> getById(String id) async =>
+      _firstRow(await database, 'id = ?', [id], newestFirst: false);
+
+  /// Rows for [ids], keyed by id; ids no longer in the history are absent.
+  Future<Map<String, Map<String, dynamic>>> getByIds(
+    Iterable<String> ids,
+  ) async {
+    final rows = <String, Map<String, dynamic>>{};
+    await sqlite.loadRowsByColumn(
+      await database,
+      table: 'history',
+      column: 'id',
+      rawValues: ids,
+      destination: rows,
+      mapRow: _dbRowToJson,
     );
-    if (rows.isEmpty) return null;
-    return _dbRowToJson(rows.first);
+    return rows;
   }
 
-  Future<Map<String, dynamic>?> findByFilePath(String filePath) async {
-    final pathKeys = buildPathMatchKeys(filePath).toList(growable: false);
+  Future<Map<String, dynamic>?> findByFilePath(String filePath) =>
+      _findByPathKeys(buildPathMatchKeys(filePath).toList(growable: false));
+
+  Future<Map<String, dynamic>?> findByPhysicalFilePath(String filePath) =>
+      _findByPathKeys(
+        buildPhysicalPathMatchKeys(filePath).toList(growable: false),
+      );
+
+  Future<Map<String, dynamic>?> _findByPathKeys(List<String> pathKeys) async {
     if (pathKeys.isEmpty) return null;
 
     final db = await database;
@@ -406,89 +528,114 @@ class HistoryDatabase {
     return _dbRowToJson(rows.first);
   }
 
+  /// Resolves many file paths in chunked indexed lookups on `history_path_keys`,
+  /// preserving the newest matching history row per input path.
+  Future<Map<String, Map<String, dynamic>>> findByFilePaths(
+    Iterable<String> filePaths,
+  ) async {
+    final paths = filePaths.toSet().toList(growable: false);
+    if (paths.isEmpty) return const {};
+    final keyToPaths = <String, List<String>>{};
+    for (final path in paths) {
+      for (final key in buildPathMatchKeys(path)) {
+        (keyToPaths[key] ??= <String>[]).add(path);
+      }
+    }
+    if (keyToPaths.isEmpty) return const {};
+    final allKeys = keyToPaths.keys.toList(growable: false);
+    final db = await database;
+    final matched = <String, Map<String, dynamic>>{};
+    // One path's keys can fall in two chunks: the newer row still wins.
+    final newest = <String, (int, String)>{};
+    const chunkSize = 450;
+    for (var start = 0; start < allKeys.length; start += chunkSize) {
+      final chunk = allKeys.sublist(
+        start,
+        (start + chunkSize).clamp(0, allKeys.length),
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.rawQuery('''
+        SELECT hpk.path_key AS matched_path_key, h.*
+        FROM history h
+        JOIN history_path_keys hpk ON hpk.item_id = h.id
+        WHERE hpk.path_key IN ($placeholders)
+        ORDER BY h.sort_added DESC, h.id DESC
+      ''', chunk);
+      for (final row in rows) {
+        final key = row['matched_path_key'] as String?;
+        if (key == null) continue;
+        final targets = keyToPaths[key];
+        if (targets == null) continue;
+        final age = ((row['sort_added'] as num?)?.toInt() ?? 0, '${row['id']}');
+        Map<String, dynamic>? decoded;
+        for (final path in targets) {
+          final held = newest[path];
+          if (held != null &&
+              (held.$1 > age.$1 ||
+                  (held.$1 == age.$1 && held.$2.compareTo(age.$2) >= 0))) {
+            continue;
+          }
+          decoded ??= _dbRowToJson(row);
+          matched[path] = decoded;
+          newest[path] = age;
+        }
+      }
+    }
+    return matched;
+  }
+
   Future<List<String>> getPhysicalFileIds(Iterable<String> filePaths) async =>
       sqlite.findPhysicalFileRowIds(await database, 'history', filePaths);
 
-  Future<Map<String, dynamic>?> getBySpotifyId(String spotifyId) async {
-    final db = await database;
-    final rows = await db.query(
-      'history',
-      where: 'spotify_id = ?',
-      whereArgs: [spotifyId],
-      orderBy: 'sort_added DESC, id DESC',
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    return _dbRowToJson(rows.first);
-  }
+  /// Origin aliases are deliberately separate from physical path keys:
+  /// deleting a server file must never delete its independent offline copy.
+  Future<Map<String, dynamic>?> findOfflineCopy(String origin) async =>
+      _firstRow(await database, 'origin_file_path = ?', [origin]);
 
-  Future<Map<String, dynamic>?> getByIsrc(String isrc) async {
-    final db = await database;
-    final rows = await db.query(
-      'history',
-      where: 'isrc = ?',
-      whereArgs: [isrc],
-      orderBy: 'sort_added DESC, id DESC',
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    return _dbRowToJson(rows.first);
-  }
+  Future<Map<String, dynamic>?> getBySpotifyId(String spotifyId) async =>
+      _firstRow(await database, 'spotify_id = ?', [spotifyId]);
+
+  Future<Map<String, dynamic>?> getByIsrc(String isrc) async =>
+      _firstRow(await database, 'isrc = ?', [isrc]);
 
   Future<Map<String, dynamic>?> findExistingTrack(
     HistoryLookupRequest request, {
     List<String>? columns,
   }) async {
     final db = await database;
+    final album = normalizeLookupText(request.albumName);
+    Future<Map<String, dynamic>?> first(String where, List<Object?> args) =>
+        _firstRow(db, album.isEmpty ? where : '($where) AND sort_album = ?', [
+          ...args,
+          if (album.isNotEmpty) album,
+        ], columns: columns);
     final spotifyCandidates = spotifyLookupCandidates(request.spotifyId);
     if (spotifyCandidates.isNotEmpty) {
       final placeholders = List.filled(spotifyCandidates.length, '?').join(',');
       final normalized = spotifyCandidates
           .map(HistoryRowMapper.normalizeSpotifyId)
           .toList();
-      final rows = await db.query(
-        'history',
-        columns: columns,
-        where:
-            'spotify_id IN ($placeholders) OR spotify_id_norm IN ($placeholders)',
-        whereArgs: [...spotifyCandidates, ...normalized],
-        orderBy: 'sort_added DESC, id DESC',
-        limit: 1,
+      final row = await first(
+        'spotify_id IN ($placeholders) OR spotify_id_norm IN ($placeholders)',
+        [...spotifyCandidates, ...normalized],
       );
-      if (rows.isNotEmpty) return _dbRowToJson(rows.first);
+      if (row != null) return row;
     }
 
     final isrcNorm = normalizeIsrc(request.isrc);
     if (isrcNorm.isNotEmpty) {
-      final rows = await db.query(
-        'history',
-        columns: columns,
-        where: 'isrc_norm = ?',
-        whereArgs: [isrcNorm],
-        orderBy: 'sort_added DESC, id DESC',
-        limit: 1,
-      );
-      if (rows.isNotEmpty) return _dbRowToJson(rows.first);
+      final row = await first('isrc_norm = ?', [isrcNorm]);
+      if (row != null) return row;
     }
 
     final matchKey = matchKeyFor(request.trackName, request.artistName);
-    if (matchKey.isNotEmpty) {
-      final rows = await db.query(
-        'history',
-        columns: columns,
-        where: 'match_key = ?',
-        whereArgs: [matchKey],
-        orderBy: 'sort_added DESC, id DESC',
-        limit: 1,
-      );
-      if (rows.isNotEmpty) return _dbRowToJson(rows.first);
-    }
-    return null;
+    if (matchKey.isEmpty) return null;
+    return first('match_key = ?', [matchKey]);
   }
 
   /// Batch variant used by playlist playback and bulk existence checks. A
   /// compact candidates CTE resolves all identifiers in one indexed lookup per
-  /// bounded chunk, returning only the id/path reference those callers need.
+  /// bounded chunk. Offline copies also carry their original song path.
   Future<List<Map<String, dynamic>?>> findExistingTracks(
     List<HistoryLookupRequest> requests,
   ) async {
@@ -555,45 +702,58 @@ class HistoryDatabase {
         );
       }
       if (candidateRows.isEmpty) continue;
+      final albums = [
+        for (final request in chunk) normalizeLookupText(request.albumName),
+      ];
+      final albumColumn = albums.any((album) => album.isNotEmpty)
+          ? ', sort_album'
+          : '';
 
+      // CROSS JOIN keeps the candidates outside: left to choose, SQLite reads
+      // the whole table for a full chunk instead of seeking each value.
       final rows = await db.rawQuery('''
         WITH candidates(request_index, priority, lookup_kind, lookup_value) AS (
           VALUES ${candidateRows.join(', ')}
         ), matches AS (
-          SELECT c.request_index, c.priority, h.id, h.file_path,
-                 h.sort_added
+          SELECT c.request_index, c.priority, h.id, h.file_path, h.origin_file_path,
+                 h.sort_added $albumColumn
           FROM candidates c
-          JOIN history h ON h.spotify_id = c.lookup_value
+          CROSS JOIN history h ON h.spotify_id = c.lookup_value
           WHERE c.lookup_kind = 'spotify_id'
           UNION ALL
-          SELECT c.request_index, c.priority, h.id, h.file_path,
-                 h.sort_added
+          SELECT c.request_index, c.priority, h.id, h.file_path, h.origin_file_path,
+                 h.sort_added $albumColumn
           FROM candidates c
-          JOIN history h ON h.spotify_id_norm = c.lookup_value
+          CROSS JOIN history h ON h.spotify_id_norm = c.lookup_value
           WHERE c.lookup_kind = 'spotify_id_norm'
           UNION ALL
-          SELECT c.request_index, c.priority, h.id, h.file_path,
-                 h.sort_added
+          SELECT c.request_index, c.priority, h.id, h.file_path, h.origin_file_path,
+                 h.sort_added $albumColumn
           FROM candidates c
-          JOIN history h ON h.isrc_norm = c.lookup_value
+          CROSS JOIN history h ON h.isrc_norm = c.lookup_value
           WHERE c.lookup_kind = 'isrc_norm'
           UNION ALL
-          SELECT c.request_index, c.priority, h.id, h.file_path,
-                 h.sort_added
+          SELECT c.request_index, c.priority, h.id, h.file_path, h.origin_file_path,
+                 h.sort_added $albumColumn
           FROM candidates c
-          JOIN history h ON h.match_key = c.lookup_value
+          CROSS JOIN history h ON h.match_key = c.lookup_value
           WHERE c.lookup_kind = 'match_key'
         )
-        SELECT request_index, id, file_path
+        SELECT request_index, id, file_path, origin_file_path $albumColumn
         FROM matches
         ORDER BY request_index, priority, sort_added DESC, id DESC
       ''', args);
       for (final row in rows) {
         final localIndex = (row['request_index'] as num).toInt();
+        if (albums[localIndex].isNotEmpty &&
+            albums[localIndex] != row['sort_album']) {
+          continue;
+        }
         final resultIndex = chunkStart + localIndex;
         results[resultIndex] ??= {
           'id': row['id'],
           'filePath': _normalizeIosPath(row['file_path'] as String?),
+          'originFilePath': ?row['origin_file_path'],
         };
       }
     }
@@ -602,7 +762,7 @@ class HistoryDatabase {
 
   Future<void> clearAll() async {
     final db = await database;
-    await db.transaction((txn) async {
+    await _writeTransaction(db, (txn) async {
       await txn.delete('history_path_keys');
       await txn.delete('history');
     });
@@ -620,34 +780,6 @@ class HistoryDatabase {
     return Sqflite.firstIntValue(result) ?? 0;
   }
 
-  Future<Map<String, dynamic>?> findExisting({
-    String? spotifyId,
-    String? isrc,
-  }) async {
-    if (spotifyId != null && spotifyId.isNotEmpty) {
-      final bySpotify = await getBySpotifyId(spotifyId);
-      if (bySpotify != null) return bySpotify;
-
-      if (spotifyId.startsWith('deezer:')) {
-        final deezerId = spotifyId.substring(7);
-        final db = await database;
-        final rows = await db.query(
-          'history',
-          where: 'spotify_id LIKE ?',
-          whereArgs: ['deezer:$deezerId'],
-          limit: 1,
-        );
-        if (rows.isNotEmpty) return _dbRowToJson(rows.first);
-      }
-    }
-
-    if (isrc != null && isrc.isNotEmpty) {
-      return await getByIsrc(isrc);
-    }
-
-    return null;
-  }
-
   Future<void> close() async {
     final db = await database;
     await db.close();
@@ -658,6 +790,8 @@ class HistoryDatabase {
   Future<bool> updateFilePath(
     String id,
     String newFilePath, {
+    String? newStorageMode,
+    String? newDownloadTreeUri,
     String? newSafFileName,
     String? newSafRelativeDir,
     String? newQuality,
@@ -671,6 +805,10 @@ class HistoryDatabase {
   }) async {
     final db = await database;
     final values = <String, dynamic>{'file_path': newFilePath};
+    if (newStorageMode != null) values['storage_mode'] = newStorageMode;
+    if (newDownloadTreeUri != null) {
+      values['download_tree_uri'] = newDownloadTreeUri;
+    }
     if (newSafFileName != null) {
       values['saf_file_name'] = newSafFileName;
     }
@@ -700,7 +838,7 @@ class HistoryDatabase {
         values['sample_rate'] = newSampleRate;
       }
     }
-    return db.transaction((txn) async {
+    return _writeTransaction(db, (txn) async {
       final changed = await txn.update(
         'history',
         values,
@@ -716,45 +854,6 @@ class HistoryDatabase {
       await batch.commit(noResult: true);
       return true;
     });
-  }
-
-  Future<void> updateAudioMetadata(
-    String id, {
-    String? newQuality,
-    int? newBitDepth,
-    int? newSampleRate,
-    bool? hasLyrics,
-    int? lyricsMetadataScanVersion,
-  }) async {
-    final db = await database;
-    final values = <String, dynamic>{};
-    if (newQuality != null) {
-      values['quality'] = newQuality;
-    }
-    if (newBitDepth != null) {
-      values['bit_depth'] = newBitDepth;
-    }
-    if (newSampleRate != null) {
-      values['sample_rate'] = newSampleRate;
-    }
-    if (hasLyrics != null) {
-      values['has_lyrics'] = hasLyrics ? 1 : 0;
-    }
-    if (lyricsMetadataScanVersion != null) {
-      values['lyrics_metadata_scan_version'] = lyricsMetadataScanVersion;
-    }
-    if (values.isEmpty) {
-      return;
-    }
-    await db.update('history', values, where: 'id = ?', whereArgs: [id]);
-  }
-
-  Future<Set<String>> getAllFilePaths() async {
-    final db = await database;
-    final rows = await db.rawQuery(
-      "SELECT file_path FROM history WHERE file_path IS NOT NULL AND file_path != ''",
-    );
-    return rows.map((r) => r['file_path'] as String).toSet();
   }
 
   Future<List<Map<String, dynamic>>> getEntriesWithPathsPage({
@@ -789,7 +888,7 @@ class HistoryDatabase {
     List<Map<String, dynamic>> entries,
   ) async {
     final db = await database;
-    return db.transaction((txn) async {
+    return _writeTransaction(db, (txn) async {
       final deletedIds = <String>[];
       for (final entry in entries) {
         final id = entry['id'] as String;
@@ -802,12 +901,20 @@ class HistoryDatabase {
           whereArgs: [id, entry['file_path'], ?downloadedAt],
         );
         if (count == 0) continue;
+        deletedIds.add(id);
+      }
+      const chunkSize = 250;
+      for (var start = 0; start < deletedIds.length; start += chunkSize) {
+        final end = start + chunkSize > deletedIds.length
+            ? deletedIds.length
+            : start + chunkSize;
+        final chunk = deletedIds.sublist(start, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
         await txn.delete(
           'history_path_keys',
-          where: 'item_id = ?',
-          whereArgs: [id],
+          where: 'item_id IN ($placeholders)',
+          whereArgs: chunk,
         );
-        deletedIds.add(id);
       }
       return deletedIds;
     });
@@ -817,7 +924,7 @@ class HistoryDatabase {
     if (ids.isEmpty) return 0;
 
     final db = await database;
-    final totalDeleted = await db.transaction((txn) async {
+    final totalDeleted = await _writeTransaction(db, (txn) async {
       var deleted = 0;
       const chunkSize = 500;
       for (var i = 0; i < ids.length; i += chunkSize) {

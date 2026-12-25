@@ -1,6 +1,6 @@
 import 'package:dart_smb2/dart_smb2.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
+import 'package:mornye/services/network_storage_service.dart';
 
 import 'support/smb_listing_benchmark.dart';
 
@@ -51,6 +51,8 @@ void main() {
                 size: size,
                 modified: date,
                 created: date,
+                accessed: date,
+                changed: date,
               ),
             ),
         ],

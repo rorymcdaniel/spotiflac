@@ -2,11 +2,11 @@
 
 use super::matching::{duration_matches, exact_identity, matches_track, strong_identity};
 use crate::manifest::ExtensionManifest;
+use mornye_core::downloads::DownloadRequest;
+use mornye_core::lyrics::matching::{normalize_loose_artist, normalize_title};
+use mornye_core::metadata::reenrich::text;
+use mornye_core::resolver::titles_match;
 use serde_json::Value;
-use spotiflac_core::downloads::DownloadRequest;
-use spotiflac_core::lyrics::matching::{normalize_loose_artist, normalize_title};
-use spotiflac_core::metadata::reenrich::text;
-use spotiflac_core::resolver::titles_match;
 use std::collections::BTreeMap;
 
 pub(super) fn host_track(request: &DownloadRequest) -> Value {
@@ -38,6 +38,7 @@ pub(super) fn host_track(request: &DownloadRequest) -> Value {
     object.insert("id".into(), request.provider_track_id.clone().into());
     object.insert("name".into(), request.track_name.clone().into());
     object.insert("artists".into(), request.artist_name.clone().into());
+    object.insert("provider_id".into(), request.source.clone().into());
     track
 }
 
@@ -67,6 +68,14 @@ pub(super) fn download_metadata_fields(
         ("COMMENT", "comment", &request.comment),
         ("BARCODE", "upc", &request.upc),
     ] {
+        if matches!(
+            field,
+            "genre" | "comment" | "composer" | "label" | "copyright" | "isrc" | "upc"
+        ) && request.excludes_tag(field)
+        {
+            fields.insert(tag.into(), String::new());
+            continue;
+        }
         let value = [text(response, field), fallback.as_str()]
             .into_iter()
             .map(str::trim)
@@ -121,7 +130,7 @@ pub(super) fn download_metadata_fields(
     if !album_type.is_empty() {
         fields.insert(
             "RELEASETYPE".into(),
-            spotiflac_core::matching::lowercase(album_type),
+            mornye_core::matching::lowercase(album_type),
         );
         if album_type.eq_ignore_ascii_case("compilation") {
             fields.insert("COMPILATION".into(), "1".into());
@@ -130,8 +139,34 @@ pub(super) fn download_metadata_fields(
     fields
 }
 
+pub(super) fn different_album(selected: &str, provided: &str) -> bool {
+    let selected = selected.trim();
+    let provided = provided.trim();
+    !selected.is_empty()
+        && !provided.is_empty()
+        && selected.to_lowercase() != provided.to_lowercase()
+}
+
+pub(super) fn release_field(key: &str) -> bool {
+    matches!(
+        key,
+        "album_artist"
+            | "cover_url"
+            | "release_date"
+            | "album_type"
+            | "upc"
+            | "label"
+            | "copyright"
+            | "track_number"
+            | "total_tracks"
+            | "disc_number"
+            | "total_discs"
+    )
+}
+
 pub(super) fn apply_metadata(request: &mut DownloadRequest, track: &Value, source: bool) {
     let mut value = serde_json::to_value(&*request).expect("download request serialization");
+    let other_release = different_album(&request.album_name, text(track, "album_name"));
     for (target, key) in [
         ("track_name", "name"),
         ("artist_name", "artists"),
@@ -152,6 +187,9 @@ pub(super) fn apply_metadata(request: &mut DownloadRequest, track: &Value, sourc
         ("qobuz_id", "qobuz_id"),
         ("deezer_id", "deezer_id"),
     ] {
+        if other_release && release_field(target) {
+            continue;
+        }
         if !source
             && matches!(
                 target,
@@ -184,7 +222,7 @@ pub(super) fn apply_metadata(request: &mut DownloadRequest, track: &Value, sourc
         "disc_number",
         "total_discs",
     ] {
-        if !source && key == "duration_ms" {
+        if (!source && key == "duration_ms") || (other_release && release_field(key)) {
             continue;
         }
         if value[key] == 0 && track[key].as_i64().is_some_and(|number| number > 0) {

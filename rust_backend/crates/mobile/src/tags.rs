@@ -3,13 +3,14 @@
 
 use crate::cancellation::RequestLease;
 use crate::manager::{ExtensionManager, ExtensionManagerError};
-use spotiflac_core::tags;
+use mornye_core::tags;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::sync::Arc;
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
+#[cfg_attr(feature = "uniffi", uniffi(flat_error))]
 pub enum AudioTagsError {
     #[error("{message}")]
     Read { message: String },
@@ -21,7 +22,7 @@ impl From<String> for AudioTagsError {
     }
 }
 
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl ExtensionManager {
     pub fn set_library_cover_cache_directory(
         &self,
@@ -100,7 +101,7 @@ impl ExtensionManager {
         let format = tags::library_extension(&audio_path, &hint);
         let mut metadata = serde_json::json!({"coverPath":cover_path});
         if format == "flac" {
-            if let Ok(quality) = spotiflac_core::media::probe_quality(&mut file, &check) {
+            if let Ok(quality) = mornye_core::media::probe_quality(&mut file, &check) {
                 metadata["bitDepth"] = quality.bit_depth.into();
                 metadata["sampleRate"] = quality.sample_rate.into();
                 if quality.sample_rate > 0 && quality.total_samples > 0 {
@@ -299,7 +300,7 @@ fn decode_fields(json: &str) -> Result<BTreeMap<String, String>, String> {
 /// Complete application metadata. An empty hint is equivalent to the legacy
 /// ReadFileMetadata call. Native callers retain ownership of any platform
 /// descriptor referenced by `path` until this synchronous operation returns.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn read_file_metadata(
     path: String,
     hint: String,

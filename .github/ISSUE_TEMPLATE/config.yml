@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: README
-    url: https://github.com/spotiflac-app/spotiflac#readme
+    url: https://github.com/mornyeapp/Mornye#readme
     about: Check the README for setup instructions and FAQ
   - name: Extension Development Guide
-    url: https://github.com/spotiflac-app/spotiflac/blob/main/CONTRIBUTING.md#an-extension-facing-api
-    about: Documentation for building SpotiFLAC extensions
+    url: https://mornye.com/docs
+    about: Documentation for building Mornye extensions

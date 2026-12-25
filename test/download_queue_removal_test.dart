@@ -1,10 +1,10 @@
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_state.dart';
-import 'package:spotiflac/utils/chunked_list.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_state.dart';
+import 'package:mornye/utils/chunked_list.dart';
 
 DownloadItem _item(int i, {String? requestId}) => DownloadItem(
   id: requestId ?? 'request-$i',
@@ -34,6 +34,7 @@ void _check(DownloadQueueState state) {
   );
   expect(actual.itemIds, expected.itemIds);
   expect(actual.notCompletedItemIds, expected.notCompletedItemIds);
+  expect(actual.activeItemIds, expected.activeItemIds);
   expect(actual.queuedCount, expected.queuedCount);
   expect(actual.completedCount, expected.completedCount);
   expect(actual.failedCount, expected.failedCount);

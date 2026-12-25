@@ -1,4 +1,4 @@
-import 'package:spotiflac/l10n/l10n.dart';
+import 'package:mornye/l10n/l10n.dart';
 
 String? reEnrichLyricsMessage(AppLocalizations l10n, String? status) =>
     switch (status) {
@@ -32,6 +32,22 @@ class ReEnrichLyricsSummary {
     final status = result['lyrics_status'] as String?;
     if (status == null || status == 'not_requested') return;
     _counts.update(status, (count) => count + 1, ifAbsent: () => 1);
+  }
+
+  /// The outcome of a lyrics lookup, one line per kind of result.
+  String findMessage(
+    AppLocalizations l10n, {
+    required int skipped,
+    required int failed,
+  }) {
+    final added = (_counts['updated'] ?? 0) + (_counts['instrumental'] ?? 0);
+    final missing = _counts['not_found'] ?? 0;
+    return [
+      l10n.findLyricsAdded(added),
+      if (missing > 0) l10n.findLyricsNotFound(missing),
+      if (skipped > 0) l10n.findLyricsSkipped(skipped),
+      if (failed > 0) l10n.findLyricsFailed(failed),
+    ].join('\n');
   }
 
   String message(AppLocalizations l10n, int saved, int total) {

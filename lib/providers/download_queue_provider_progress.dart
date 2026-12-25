@@ -12,7 +12,8 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
     // Native progress maps are only read here, so view them without copying
     // the queue map and every item map on each tick.
     final items = rawItems is Map ? rawItems : const <Object?, Object?>{};
-    final lookup = state.lookup;
+    final queue = state;
+    final lookup = queue.lookup;
     _progressTracker.pruneLogs(lookup);
     final queuedCount = lookup.queuedCount;
     final downloadingCount = lookup.activeDownloadsCount;
@@ -21,14 +22,15 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
     bool hasFinalizingItem = lookup.finalizingCount > 0;
     String? finalizingTrackName = firstFinalizing?.track.name;
     String? finalizingArtistName = firstFinalizing?.track.artistName;
-    final replacements = <int, DownloadItem>{};
+    Map<int, DownloadItem>? replacements;
 
     for (final entry in items.entries) {
       final itemId = entry.key.toString();
-      final localItem = lookup.byItemId[itemId];
-      if (localItem == null) {
+      final index = lookup.indexByItemId[itemId];
+      if (index == null) {
         continue;
       }
+      final localItem = queue.items[index];
       if (_isPausePending(itemId)) {
         PlatformBridge.clearItemProgress(itemId).catchError((_) {});
         continue;
@@ -55,7 +57,7 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
       final sample = DownloadProgressSample.fromNative(rawItemProgress);
       final next = sample.applyTo(localItem);
       if (!identical(next, localItem)) {
-        replacements[lookup.indexByItemId[itemId]!] = next;
+        (replacements ??= {})[index] = next;
       }
       if (sample.status == 'finalizing') {
         hasFinalizingItem = true;
@@ -91,8 +93,11 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
       }
     }
 
-    if (replacements.isNotEmpty) {
-      state = state.withItemReplacements(replacements);
+    final checked = queue.withSessionChecks(allProgress['checking_sessions']);
+    if (replacements != null) {
+      state = checked.withItemReplacements(replacements);
+    } else if (!identical(checked, queue)) {
+      state = checked;
     }
 
     if (hasFinalizingItem && finalizingTrackName != null) {
@@ -113,6 +118,7 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
         _notificationService.showDownloadFinalizing(
           trackName: finalizingTrackName,
           artistName: safeArtistName,
+          run: _run,
         );
       }
       return;
@@ -132,12 +138,13 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
             (selectedProgress['bytes_total'] as num?)?.toInt() ?? 0;
         final backendStatus =
             selectedProgress['status'] as String? ?? 'downloading';
+        // Several at once are named by their count, and have no one artist.
         final trackName = downloadingCount == 1
             ? firstDownloading.track.name
-            : '$downloadingCount downloads';
+            : _notificationService.downloadingCountLabel(downloadingCount);
         final artistName = downloadingCount == 1
             ? firstDownloading.track.artistName
-            : 'Downloading...';
+            : '';
 
         int notifProgress = bytesReceived;
         int notifTotal = bytesTotal;
@@ -165,11 +172,18 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
               queueCount: queuedCount,
             )) {
           final safeNotifTotal = notifTotal > 0 ? notifTotal : 1;
+          final pace = downloadPace(state.items);
           _notificationService.showDownloadProgress(
             trackName: trackName,
             artistName: artistName,
             progress: notifProgress,
             total: safeNotifTotal,
+            run: _run,
+            downloads: downloadingCount,
+            firstTrack: firstDownloading.track.name,
+            speedMBps: pace.speedMBps,
+            timeLeft: pace.left,
+            coverUrl: firstDownloading.track.coverUrl ?? '',
           );
         }
 
@@ -186,6 +200,11 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
       }
     }
   }
+
+  DownloadRun get _run => downloadRun(
+    finished: _completedInSession + _failedInSession,
+    items: state.items,
+  );
 
   void _maybeUpdateAndroidDownloadService({
     required String trackName,
@@ -214,11 +233,15 @@ extension _DownloadQueueProgress on DownloadQueueNotifier {
       total: total,
       queueCount: queueCount,
       status: status,
+      run: _run,
     ).catchError((_) {});
   }
 
   void _stopProgressPolling() {
     _progressPoller.stop();
     _progressTracker.reset();
+    if (ref.mounted && state.checkingSessions.isNotEmpty) {
+      state = state.withSessionChecks(null);
+    }
   }
 }

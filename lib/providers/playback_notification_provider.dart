@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:spotiflac/models/theme_settings.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/music_player_provider.dart';
-import 'package:spotiflac/providers/theme_provider.dart';
-import 'package:spotiflac/services/playback_notification.dart';
+import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/services/playback_notification.dart';
 
 /// Kept alive by the app shell so notification favorites share the exact
 /// Library identity and refresh when the same track is starred inside the app.
@@ -19,18 +19,18 @@ final playbackNotificationProvider = Provider.autoDispose
         String shuffleOff,
       })
     >((ref, labels) {
-      final spotiflac = ref.watch(
-        themeProvider.select((theme) => theme.style == AppThemeStyle.spotiflac),
+      final mornye = ref.watch(
+        themeProvider.select((theme) => theme.style == AppThemeStyle.mornye),
       );
-      final item = ref.watch(currentMediaItemProvider).value;
+      final item = ref.watch(localMediaItemProvider).value;
       final track = item == null
           ? null
           : ref.watch(playerCollectionTrackProvider(item)).value;
-      final loved = ref.watch(
-        libraryCollectionsProvider.select(
-          (state) => track != null && state.isLoved(track),
-        ),
-      );
+      final loved =
+          track != null &&
+          ref.watch(
+            libraryCollectionsProvider.select((state) => state.isLoved(track)),
+          );
       // Publishing playback state inside a provider build would synchronously
       // modify the stream provider this binding is observing.
       var active = true;
@@ -40,7 +40,7 @@ final playbackNotificationProvider = Provider.autoDispose
         final runtime = ref.read(musicPlayerRuntimeProvider);
         runtime.configureNotification(
           presentation: PlaybackNotification(
-            spotiflac: spotiflac,
+            mornye: mornye,
             mediaId: item?.id,
             source: item?.extras?['source']?.toString(),
             loved: loved,

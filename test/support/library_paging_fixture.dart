@@ -1,7 +1,7 @@
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/providers/library_browse_provider.dart';
-import 'package:spotiflac/services/library_queue_store.dart';
-import 'package:spotiflac/services/library_schema.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/services/library_queue_store.dart';
+import 'package:mornye/services/library_schema.dart';
 
 /// Real schema17 local rows, two-source album ties, mirrored paths and an
 /// unavailable source. The history read fixture uses the same named columns
@@ -17,7 +17,8 @@ Future<LibraryQueueStore> createLibraryPagingFixture(
     CREATE TABLE history_db.history AS
     SELECT *, track_name_norm AS sort_track, artist_name_norm AS sort_artist,
       album_name_norm AS sort_album, album_artist_norm AS sort_album_artist,
-      NULL AS cover_url, NULL AS downloaded_at, NULL AS service
+      NULL AS cover_url, NULL AS downloaded_at, NULL AS service,
+      NULL AS origin_file_path
     FROM library WHERE 0
   ''');
   await db.execute(

@@ -2,31 +2,32 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/library_browse_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/spotiflac_library_screen.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/mornye_library_screen.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 import '../test/support/fixed_settings.dart';
 import '../test/support/library_paging_fixture.dart';
 import 'performance_probe.dart';
 
-const _request = (
+const LibraryBrowseRequest _request = (
   artists: false,
   artist: null,
   search: '',
   sort: 'a-z',
   limit: 40,
   completeness: null,
+  source: null,
 );
 
 class _History extends DownloadHistoryNotifier {
@@ -56,6 +57,7 @@ class _PrefixBrowse extends LibraryBrowseNotifier {
         sort: request.sort,
         limit: _limit,
         completeness: request.completeness,
+        source: request.source,
       ),
       offset: 0,
       cursor: null,
@@ -159,7 +161,7 @@ void main() {
     }
 
     ProviderContainer container() => ProviderScope.containerOf(
-      tester.element(find.byType(SpotiFLACLibraryScreen)),
+      tester.element(find.byType(MornyeLibraryScreen)),
     );
     LibraryBrowseState? current() =>
         container().read(libraryBrowseProvider(_request)).value;
@@ -207,13 +209,13 @@ void main() {
                   ),
               ],
               child: MaterialApp(
-                theme: SpotiFLACTheme.build(brightness),
+                theme: MornyeTheme.build(brightness),
                 locale: const Locale('en'),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 home: Scaffold(
-                  body: SpotiFLACLibraryScreen(
-                    page: SpotiFLACLibraryPage.albums,
+                  body: MornyeLibraryScreen(
+                    page: MornyeLibraryPage.albums,
                     onOpenSection: (_) {},
                   ),
                 ),
@@ -294,6 +296,7 @@ void main() {
           sort: 'a-z',
           limit: 1000,
           completeness: null,
+          source: null,
         ),
         offset: 0,
         cursor: null,
@@ -334,7 +337,7 @@ void main() {
             'Isolated actual SQLite schema17, 1000 two-source albums/2000 tracks, '
             '50 mirrored tracks and one unavailable source; shared decoded 384px PNG, no network.',
         'baseline':
-            'Previous growing-prefix reads through production SQL; same SpotiFLACLibraryScreen.',
+            'Previous growing-prefix reads through production SQL; same MornyeLibraryScreen.',
         'paging':
             'Production AsyncNotifier and bounded page adapter; same SQL/store and UI.',
         'runs': runCounters,

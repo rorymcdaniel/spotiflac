@@ -1,16 +1,16 @@
 # Package the Windows release folder as a portable zip and a per-user
-# Inno Setup installer (windows\installer\spotiflac.iss).
+# Inno Setup installer (windows\installer\mornye.iss).
 #
 # Usage, from the repository root:
 #   pwsh scripts\package_windows.ps1 -Version v5.3.0
 #   pwsh scripts\package_windows.ps1 -Version v5.3.0 -Arch arm64 -Only installer
 #
 # Outputs, in -OutputDir (default build\desktop):
-#   SpotiFLAC-<version>-windows-<arch>-setup.exe
-#   SpotiFLAC-<version>-windows-<arch>-portable.zip
+#   Mornye-<version>-windows-<arch>-setup.exe
+#   Mornye-<version>-windows-<arch>-portable.zip
 #
-# Inno Setup 6 is used from PATH, its default install folder, or installed
-# with Chocolatey when neither has it.
+# Inno Setup 6 is used from PATH or standard installation folders
+# (Local AppData or Program Files).
 
 [CmdletBinding()]
 param(
@@ -21,8 +21,7 @@ param(
     [string]$BundleDir = '',
     [string]$OutputDir = 'build\desktop',
     [ValidateSet('all', 'portable', 'installer')]
-    [string]$Only = 'all',
-    [switch]$CdEdition
+    [string]$Only = 'all'
 )
 
 Set-StrictMode -Version Latest
@@ -42,18 +41,33 @@ if ($upstream -notmatch '^(\d+)\.(\d+)\.(\d+)([.-][0-9A-Za-z.-]+)?$') {
 }
 $numericVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 
-foreach ($required in 'spotiflac.exe', 'flutter_windows.dll', 'data\app.so') {
+foreach ($required in 'mornye.exe', 'flutter_windows.dll', 'data\app.so') {
     if (-not (Test-Path (Join-Path $BundleDir $required))) {
         throw "Missing $required in $BundleDir"
     }
 }
 
-$baseName = "SpotiFLAC-$Version-windows-$Arch"
+$baseName = "Mornye-$Version-windows-$Arch"
 
 if ($Only -in 'all', 'portable') {
     $zip = Join-Path $OutputDir "$baseName-portable.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
-    Compress-Archive -Path (Join-Path $BundleDir '*') -DestinationPath $zip
+    $sevenZip = Get-Command '7z.exe', '7z' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($sevenZip) {
+        Push-Location $BundleDir
+        try {
+            & $sevenZip.Source a -tzip -mx=9 '-xr!*.pdb' '-xr!*.lib' '-xr!*.exp' '-xr!*.ilk' $zip '*' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+        }
+        finally {
+            Pop-Location
+        }
+    } else {
+        $items = Get-ChildItem -LiteralPath $BundleDir | Where-Object {
+            $_.Extension -notin '.pdb', '.lib', '.exp', '.ilk'
+        }
+        Compress-Archive -Path $items.FullName -DestinationPath $zip -CompressionLevel Optimal
+    }
     Write-Host "Created $zip"
 }
 
@@ -63,26 +77,24 @@ if ($Only -in 'all', 'installer') {
     if ($isccCommand) {
         $iscc = $isccCommand.Source
     } else {
-        $default = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-        if (-not (Test-Path $default)) {
-            choco install innosetup --no-progress -y
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup' }
-        }
-        $iscc = $default
-    }
-
-    $defines = @()
-    if ($CdEdition) {
-        foreach ($file in 'spotiflac_cd.exe', 'connectivity_plus_plugin.dll') {
-            if (-not (Test-Path -LiteralPath (Join-Path $BundleDir $file) -PathType Leaf)) {
-                throw "Missing $file in CD bundle"
+        $candidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+        )
+        foreach ($candidate in $candidates) {
+            if (Test-Path $candidate) {
+                $iscc = $candidate
+                break
             }
         }
-        $defines += '/DCdEdition=1'
-        $baseName = "SpotiFLAC-CD-$Version-windows-$Arch"
+        if (-not $iscc) {
+            throw 'Could not locate Inno Setup 6 compiler (ISCC.exe). Please install Inno Setup 6 manually (e.g. "winget install JRSoftware.InnoSetup" or "choco install innosetup"), or add ISCC.exe to your PATH.'
+        }
     }
-    $script = Join-Path $projectDir 'windows\installer\spotiflac.iss'
-    & $iscc @defines `
+
+    $script = Join-Path $projectDir 'windows\installer\mornye.iss'
+    & $iscc `
         "/DAppVersion=$upstream" `
         "/DNumericVersion=$numericVersion" `
         "/DBundleDir=$BundleDir" `

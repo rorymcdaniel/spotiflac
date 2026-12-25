@@ -1,43 +1,48 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/unified_library_item.dart';
-import 'package:spotiflac/providers/library_search_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/library_search.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/library_search_results.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/providers/library_search_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/library_search_results.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
 
+import 'support/empty_library_lyrics.dart';
 import 'support/re_enrich_settings.dart';
+import 'support/selection_actions.dart';
 
 class _Library extends LocalLibraryNotifier {
   @override
   LocalLibraryState build() => LocalLibraryState();
 
   @override
-  Future<void> scanAllSources({bool forceFullScan = false}) async {}
+  Future<void> scanAllSources({
+    bool forceFullScan = false,
+    bool notify = true,
+  }) async {}
 }
 
 void main() {
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final hosted in [false, true]) {
       testWidgets(
-        'search can re-enrich another song without leaving search ($spotiflac/$hosted)',
+        'search can re-enrich another song without leaving search ($mornye/$hosted)',
         (tester) async {
           SharedPreferences.setMockInitialValues({});
           tester.view.physicalSize = const Size(800, 1600);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);
-          const channel = MethodChannel('com.spotiflac.app/backend');
+          const channel = MethodChannel('com.zarz.mornye/backend');
           final messenger = tester.binding.defaultBinaryMessenger;
           final requests = <Map<String, dynamic>>[];
           messenger.setMockMethodCallHandler(channel, (call) async {
@@ -55,6 +60,14 @@ void main() {
                 : {'method': 'native'};
           });
           addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+          // App storage never answers under fake time, so the undo state is
+          // not saved, as when the storage is unavailable.
+          const storage = MethodChannel('plugins.flutter.io/path_provider');
+          messenger.setMockMethodCallHandler(
+            storage,
+            (call) async => throw PlatformException(code: 'unavailable'),
+          );
+          addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
           const search = Scaffold(
             body: CustomScrollView(
               slivers: [
@@ -67,6 +80,7 @@ void main() {
               overrides: [
                 settingsProvider.overrideWith(ReEnrichTestSettings.new),
                 localLibraryProvider.overrideWith(_Library.new),
+                ...emptyLibraryLyrics,
                 librarySearchProvider.overrideWith(
                   (ref, request) async =>
                       request.kind == LibrarySearchKind.songs
@@ -95,8 +109,8 @@ void main() {
                 ),
               ],
               child: MaterialApp(
-                theme: spotiflac
-                    ? SpotiFLACTheme.build(Brightness.dark)
+                theme: mornye
+                    ? MornyeTheme.build(Brightness.dark)
                     : AppTheme.light(),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
@@ -111,8 +125,7 @@ void main() {
           for (final id in ['a', 'b']) {
             await tester.longPress(find.text('Song $id'));
             await tester.pumpAndSettle();
-            expect(find.text('Re-enrich (1)'), findsOneWidget);
-            await tester.tap(find.text('Re-enrich (1)'));
+            await tapSelectionAction(tester, 'Re-enrich (1)');
             await tester.pumpAndSettle();
             expect(find.byType(SelectionBottomBar), findsNothing);
             await tester.tap(find.text('Fill missing tags'));

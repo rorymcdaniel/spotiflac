@@ -1,26 +1,31 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/providers/download_queue_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/library_browse_provider.dart';
-import 'package:spotiflac/providers/library_collections_provider.dart';
-import 'package:spotiflac/providers/library_search_provider.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/queue_tab.dart';
-import 'package:spotiflac/services/history_database.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/library_search.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/library_search_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/queue_tab.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart' show AppDialogAction;
+import 'package:mornye/widgets/selection_bottom_bar.dart'
+    show SelectionBottomBar;
+
+import 'support/pump_frames.dart';
 
 class _Settings extends SettingsNotifier {
   @override
@@ -101,6 +106,11 @@ class _DownloadExtensions extends ExtensionNotifier {
   );
 }
 
+class _NoDownloadExtensions extends ExtensionNotifier {
+  @override
+  ExtensionState build() => const ExtensionState();
+}
+
 class _BatchQueue extends _Queue {
   _BatchQueue(this._record);
   final void Function(List<DownloadQueueBatch>, String, String?) _record;
@@ -164,6 +174,27 @@ class _SelectionCollections extends LibraryCollectionsNotifier {
   }
 }
 
+/// The playlist bar's download and delete actions. The refreshed Material
+/// bar names its pills plainly, as its title carries the count.
+Finder _downloadPlaylists(AppLocalizations l10n, bool mornye, int count) =>
+    _barAction(
+      mornye ? l10n.bulkDownloadPlaylistsButton(count) : l10n.dialogDownload,
+    );
+
+Finder _deletePlaylists(AppLocalizations l10n, bool mornye, int count) =>
+    _barAction(
+      mornye ? l10n.selectionDeletePlaylistsCount(count) : l10n.dialogDelete,
+    );
+
+Finder _barAction(String label) => find.descendant(
+  of: find.byType(SelectionBottomBar),
+  matching: find.text(label),
+);
+
+/// A confirmation's button, not the bar pill that may share its name.
+Finder _dialogAction(String label) =>
+    find.widgetWithText(AppDialogAction, label);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Local local;
@@ -213,9 +244,9 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(sqlite, null));
   });
 
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     testWidgets(
-      'playlist download confirms one grouped enqueue (SpotiFLAC: $spotiflac)',
+      'playlist download confirms one grouped enqueue (Mornye: $mornye)',
       (tester) async {
         tester.view.physicalSize = const Size(800, 1200);
         tester.view.devicePixelRatio = 1;
@@ -241,8 +272,8 @@ void main() {
               ),
             ],
             child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
+              theme: mornye
+                  ? MornyeTheme.build(Brightness.dark)
                   : AppTheme.light(),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
@@ -258,7 +289,7 @@ void main() {
         await tester.ensureVisible(find.text('Second'));
         await tester.tap(find.text('Second'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(l10n.bulkDownloadPlaylistsButton(2)));
+        await tester.tap(_downloadPlaylists(l10n, mornye, 2));
         await tester.pumpAndSettle();
         expect(
           find.text(l10n.dialogDownloadPlaylistsMessage(3, 2)),
@@ -267,9 +298,9 @@ void main() {
         await tester.tap(find.text(l10n.dialogCancel));
         await tester.pumpAndSettle();
         expect(calls, isEmpty);
-        await tester.tap(find.text(l10n.bulkDownloadPlaylistsButton(2)));
+        await tester.tap(_downloadPlaylists(l10n, mornye, 2));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(l10n.dialogDownload));
+        await tester.tap(_dialogAction(l10n.dialogDownload));
         await tester.pumpAndSettle();
         expect(calls, hasLength(1));
         expect(services, ['example']);
@@ -287,72 +318,179 @@ void main() {
           ],
         );
         expect(find.text(l10n.snackbarAddedTracksToQueue(3)), findsOneWidget);
-        expect(find.text(l10n.bulkDownloadPlaylistsButton(2)), findsNothing);
+        expect(_downloadPlaylists(l10n, mornye, 2), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
 
-    testWidgets(
-      'playlist selection confirms one deletion (SpotiFLAC: $spotiflac)',
-      (tester) async {
-        tester.view.physicalSize = const Size(800, 1200);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        final calls = <List<String>>[];
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              settingsProvider.overrideWith(_Settings.new),
-              downloadHistoryProvider.overrideWith(() => history),
-              localLibraryProvider.overrideWith(() => local),
-              libraryCollectionsProvider.overrideWith(
-                () => _SelectionCollections(calls.add),
-              ),
-              downloadQueueProvider.overrideWith(_Queue.new),
-            ],
-            child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
-                  : AppTheme.light(),
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              home: const Scaffold(body: QueueTab(librarySection: 'playlists')),
+    testWidgets('playlist download without a download extension adds nothing '
+        '(Mornye: $mornye)', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final calls = <List<DownloadQueueBatch>>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(_DownloadSettings.new),
+            extensionProvider.overrideWith(_NoDownloadExtensions.new),
+            downloadHistoryProvider.overrideWith(() => history),
+            localLibraryProvider.overrideWith(() => local),
+            libraryCollectionsProvider.overrideWith(
+              () => _SelectionCollections((_) {}, withTracks: true),
             ),
+            downloadQueueProvider.overrideWith(
+              () => _BatchQueue(
+                (batches, service, quality) => calls.add(batches),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.dark)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: QueueTab(librarySection: 'playlists')),
           ),
-        );
-        await tester.pumpAndSettle();
-        final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
-        await tester.ensureVisible(find.text('First'));
-        await tester.longPress(find.text('First'));
-        await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Second'));
-        await tester.tap(find.text('Second'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(l10n.selectionDeletePlaylistsCount(2)));
-        await tester.pumpAndSettle();
-        expect(
-          find.text(l10n.collectionDeletePlaylistsMessage(2)),
-          findsOneWidget,
-        );
-        await tester.tap(find.text(l10n.dialogCancel));
-        await tester.pumpAndSettle();
-        expect(calls, isEmpty);
-        expect(find.text('First'), findsOneWidget);
-        await tester.tap(find.text(l10n.selectionDeletePlaylistsCount(2)));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(l10n.dialogDelete));
-        await tester.pumpAndSettle();
-        expect(calls, [
-          ['First', 'Second'],
-        ]);
-        expect(find.text('First'), findsNothing);
-        expect(find.text('Second'), findsNothing);
-        expect(find.text('Keep'), findsOneWidget);
-        expect(find.text(l10n.selectionDeletePlaylistsCount(2)), findsNothing);
-        expect(find.text(l10n.collectionPlaylistsDeleted(2)), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      },
-    );
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
+      await tester.ensureVisible(find.text('First'));
+      await tester.longPress(find.text('First'));
+      await tester.pumpAndSettle();
+      await tester.tap(_downloadPlaylists(l10n, mornye, 1));
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogAction(l10n.dialogDownload));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text(l10n.extensionsNoDownloadProvider), findsOneWidget);
+      expect(find.text(l10n.snackbarAddedTracksToQueue(1)), findsNothing);
+      // The selection stays, so the person can try again later.
+      expect(_downloadPlaylists(l10n, mornye, 1), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('playlist selection confirms one deletion (Mornye: $mornye)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final calls = <List<String>>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(_Settings.new),
+            downloadHistoryProvider.overrideWith(() => history),
+            localLibraryProvider.overrideWith(() => local),
+            libraryCollectionsProvider.overrideWith(
+              () => _SelectionCollections(calls.add),
+            ),
+            downloadQueueProvider.overrideWith(_Queue.new),
+          ],
+          child: MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.dark)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: QueueTab(librarySection: 'playlists')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
+      await tester.ensureVisible(find.text('First'));
+      await tester.longPress(find.text('First'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Second'));
+      await tester.tap(find.text('Second'));
+      await tester.pumpAndSettle();
+      await tester.tap(_deletePlaylists(l10n, mornye, 2));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(l10n.collectionDeletePlaylistsMessage(2)),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(l10n.dialogCancel));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text('First'), findsOneWidget);
+      await tester.tap(_deletePlaylists(l10n, mornye, 2));
+      await tester.pumpAndSettle();
+      await tester.tap(_dialogAction(l10n.dialogDelete));
+      await tester.pumpAndSettle();
+      expect(calls, [
+        ['First', 'Second'],
+      ]);
+      expect(find.text('First'), findsNothing);
+      expect(find.text('Second'), findsNothing);
+      expect(find.text('Keep'), findsOneWidget);
+      expect(_deletePlaylists(l10n, mornye, 2), findsNothing);
+      expect(find.text(l10n.collectionPlaylistsDeleted(2)), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Select all in a playlist search deletes only the playlists '
+        'it shows (Mornye: $mornye)', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final calls = <List<String>>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(_Settings.new),
+            downloadHistoryProvider.overrideWith(() => history),
+            localLibraryProvider.overrideWith(() => local),
+            libraryCollectionsProvider.overrideWith(
+              () => _SelectionCollections(calls.add),
+            ),
+            downloadQueueProvider.overrideWith(_Queue.new),
+          ],
+          child: MaterialApp(
+            theme: mornye
+                ? MornyeTheme.build(Brightness.dark)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: QueueTab(librarySection: 'playlists')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
+      await tester.longPress(find.text('Keep'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 's');
+      // The page never settles during a search.
+      await pumpFrames(tester);
+      expect(find.text('Keep'), findsNothing);
+      expect(find.text('First'), findsOneWidget);
+      expect(find.text('Second'), findsOneWidget);
+
+      // The one selected before the search is out of the actions' reach.
+      expect(
+        tester
+            .widget<SelectionBottomBar>(find.byType(SelectionBottomBar))
+            .selectedCount,
+        0,
+      );
+      await tester.tap(_barAction(l10n.actionSelectAll));
+      await pumpFrames(tester);
+      await tester.tap(_deletePlaylists(l10n, mornye, 2));
+      await pumpFrames(tester);
+      expect(
+        find.text(l10n.collectionDeletePlaylistsMessage(2)),
+        findsOneWidget,
+      );
+      await tester.tap(_dialogAction(l10n.dialogDelete));
+      await pumpFrames(tester);
+      expect(calls.single, unorderedEquals(['First', 'Second']));
+      expect(tester.takeException(), isNull);
+    });
   }
 
   test(
@@ -371,6 +509,7 @@ void main() {
         kind: LibrarySearchKind.songs,
         limit: 40,
         offset: 0,
+        source: null,
       ));
       final browse = libraryBrowseProvider((
         artists: false,
@@ -379,6 +518,7 @@ void main() {
         sort: 'latest',
         limit: 40,
         completeness: null,
+        source: null,
       ));
       container.listen(search, (_, _) {});
       container.listen(browse, (_, _) {});

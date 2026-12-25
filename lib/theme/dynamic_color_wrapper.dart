@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:dynamic_color/dynamic_color.dart';
-import 'package:material_ui/material_ui.dart' as material_ui;
-import 'package:spotiflac/providers/theme_provider.dart';
-import 'package:spotiflac/providers/custom_font_provider.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/models/theme_settings.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:mornye/providers/theme_provider.dart';
+import 'package:mornye/providers/custom_font_provider.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/models/theme_settings.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 
 class DynamicColorWrapper extends ConsumerWidget {
   final Widget Function(ThemeData light, ThemeData dark, ThemeMode mode)
@@ -14,70 +14,147 @@ class DynamicColorWrapper extends ConsumerWidget {
 
   const DynamicColorWrapper({super.key, required this.builder});
 
+  static final _materialThemeCache = <Object, (ThemeData, ThemeData)>{};
+  static const int _maxMaterialThemeCache = 12;
+
+  static (ThemeData, ThemeData) _buildMaterialThemes({
+    required bool useDynamicColor,
+    required ColorScheme? lightDynamic,
+    required ColorScheme? darkDynamic,
+    required Color seedColor,
+    required bool useAmoled,
+    required bool softLightBackground,
+    required bool useSystemFont,
+    required String? fontFamily,
+  }) {
+    // Themes bake in the platform, which tests switch within one run.
+    final key = (
+      isDesktopPlatform,
+      defaultTargetPlatform,
+      useDynamicColor,
+      useDynamicColor ? lightDynamic : null,
+      useDynamicColor ? darkDynamic : null,
+      useDynamicColor && lightDynamic != null && darkDynamic != null
+          ? null
+          : seedColor,
+      useAmoled,
+      softLightBackground,
+      useSystemFont,
+      fontFamily,
+    );
+    final cached = _materialThemeCache[key];
+    if (cached != null) return cached;
+
+    ColorScheme lightScheme;
+    ColorScheme darkScheme;
+
+    if (useDynamicColor && lightDynamic != null && darkDynamic != null) {
+      lightScheme = lightDynamic;
+      darkScheme = darkDynamic;
+    } else {
+      lightScheme = ColorScheme.fromSeed(
+        seedColor: seedColor,
+        brightness: Brightness.light,
+      );
+      darkScheme = ColorScheme.fromSeed(
+        seedColor: seedColor,
+        brightness: Brightness.dark,
+      );
+    }
+
+    // The page tone settles before AMOLED, which wins.
+    lightScheme = AppTheme.refreshedScheme(lightScheme);
+    if (softLightBackground) {
+      lightScheme = _softLightScheme(lightScheme);
+    }
+    darkScheme = AppTheme.refreshedScheme(darkScheme);
+    if (useAmoled) {
+      darkScheme = _applyAmoledColors(darkScheme);
+    }
+
+    final built = (
+      AppTheme.light(
+        dynamicScheme: lightScheme,
+        useSystemFont: useSystemFont,
+        fontFamily: fontFamily,
+      ),
+      AppTheme.dark(
+        dynamicScheme: darkScheme,
+        isAmoled: useAmoled,
+        useSystemFont: useSystemFont,
+        fontFamily: fontFamily,
+      ),
+    );
+    if (_materialThemeCache.length >= _maxMaterialThemeCache) {
+      _materialThemeCache.remove(_materialThemeCache.keys.first);
+    }
+    _materialThemeCache[key] = built;
+    return built;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final themeSettings = ref.watch(themeProvider);
-    final fontFamily = ref.watch(customFontFamilyProvider).asData?.value;
+    // Lyrics size and font names live in ThemeSettings but not in ThemeData.
+    final themeSettings = ref.watch(
+      themeProvider.select(
+        (s) => (
+          style: s.style,
+          themeMode: s.themeMode,
+          useDynamicColor: s.useDynamicColor,
+          seedColor: s.seedColor,
+          useAmoled: s.useAmoled,
+          softLightBackground: s.softLightBackground,
+          mornyeAccent: s.mornyeAccent,
+          useSystemFont: s.useSystemFont,
+          mornyeGlassClarity: s.mornyeGlassClarity,
+          mornyeGlassOutlines: s.mornyeGlassOutlines,
+        ),
+      ),
+    );
+    // Only the family: a rebuild while it loads would animate an equal theme.
+    final fontFamily = ref.watch(
+      customFontFamilyProvider.select((font) => font.asData?.value),
+    );
 
-    // Both styles build below the same DynamicColorBuilder. Switching styles
+    // Both styles build below the same _DynamicColorBuilder. Switching styles
     // must update the app in place: a different parent remounted the whole
     // app, losing its state and briefly mounting a second macOS menu bar.
-    return DynamicColorBuilder(
+    return _DynamicColorBuilder(
+      colors: ref.watch(initialDynamicColorsProvider),
+      enabled:
+          themeSettings.style == AppThemeStyle.material &&
+          themeSettings.useDynamicColor,
       builder: (lightDynamic, darkDynamic) {
-        if (themeSettings.style == AppThemeStyle.spotiflac) {
+        if (themeSettings.style == AppThemeStyle.mornye) {
           return builder(
-            SpotiFLACTheme.build(
+            MornyeTheme.build(
               Brightness.light,
-              accent: themeSettings.spotiflacAccent,
+              accent: themeSettings.mornyeAccent,
               useSystemFont: themeSettings.useSystemFont,
               fontFamily: fontFamily,
-              glassClarity: themeSettings.spotiflacGlassClarity,
-              glassOutlines: themeSettings.spotiflacGlassOutlines,
+              glassClarity: themeSettings.mornyeGlassClarity,
+              glassOutlines: themeSettings.mornyeGlassOutlines,
             ),
-            SpotiFLACTheme.build(
+            MornyeTheme.build(
               Brightness.dark,
-              accent: themeSettings.spotiflacAccent,
+              accent: themeSettings.mornyeAccent,
               useSystemFont: themeSettings.useSystemFont,
               fontFamily: fontFamily,
-              glassClarity: themeSettings.spotiflacGlassClarity,
-              glassOutlines: themeSettings.spotiflacGlassOutlines,
+              glassClarity: themeSettings.mornyeGlassClarity,
+              glassOutlines: themeSettings.mornyeGlassOutlines,
+              pureBlack: themeSettings.useAmoled,
             ),
             themeSettings.themeMode,
           );
         }
 
-        ColorScheme lightScheme;
-        ColorScheme darkScheme;
-
-        if (themeSettings.useDynamicColor &&
-            lightDynamic != null &&
-            darkDynamic != null) {
-          lightScheme = _toFlutterColorScheme(lightDynamic);
-          darkScheme = _toFlutterColorScheme(darkDynamic);
-        } else {
-          final seedColor = themeSettings.seedColor;
-          lightScheme = ColorScheme.fromSeed(
-            seedColor: seedColor,
-            brightness: Brightness.light,
-          );
-          darkScheme = ColorScheme.fromSeed(
-            seedColor: seedColor,
-            brightness: Brightness.dark,
-          );
-        }
-
-        if (themeSettings.useAmoled) {
-          darkScheme = _applyAmoledColors(darkScheme);
-        }
-
-        final lightTheme = AppTheme.light(
-          dynamicScheme: lightScheme,
-          useSystemFont: themeSettings.useSystemFont,
-          fontFamily: fontFamily,
-        );
-        final darkTheme = AppTheme.dark(
-          dynamicScheme: darkScheme,
-          isAmoled: themeSettings.useAmoled,
+        final (lightTheme, darkTheme) = _buildMaterialThemes(
+          useDynamicColor: themeSettings.useDynamicColor,
+          lightDynamic: lightDynamic,
+          darkDynamic: darkDynamic,
+          seedColor: themeSettings.seedColor,
+          useAmoled: themeSettings.useAmoled,
+          softLightBackground: themeSettings.softLightBackground,
           useSystemFont: themeSettings.useSystemFont,
           fontFamily: fontFamily,
         );
@@ -87,52 +164,30 @@ class DynamicColorWrapper extends ConsumerWidget {
     );
   }
 
-  ColorScheme _toFlutterColorScheme(material_ui.ColorScheme scheme) {
-    return ColorScheme.fromSeed(
-      seedColor: scheme.primary,
-      brightness: scheme.brightness,
-    ).copyWith(
-      primary: scheme.primary,
-      onPrimary: scheme.onPrimary,
-      primaryContainer: scheme.primaryContainer,
-      onPrimaryContainer: scheme.onPrimaryContainer,
-      secondary: scheme.secondary,
-      onSecondary: scheme.onSecondary,
-      secondaryContainer: scheme.secondaryContainer,
-      onSecondaryContainer: scheme.onSecondaryContainer,
-      tertiary: scheme.tertiary,
-      onTertiary: scheme.onTertiary,
-      tertiaryContainer: scheme.tertiaryContainer,
-      onTertiaryContainer: scheme.onTertiaryContainer,
-      error: scheme.error,
-      onError: scheme.onError,
-      errorContainer: scheme.errorContainer,
-      onErrorContainer: scheme.onErrorContainer,
-      outline: scheme.outline,
-      outlineVariant: scheme.outlineVariant,
-      surface: scheme.surface,
-      onSurface: scheme.onSurface,
-      surfaceContainerLowest: scheme.surfaceContainerLowest,
-      surfaceContainerLow: scheme.surfaceContainerLow,
-      surfaceContainer: scheme.surfaceContainer,
-      surfaceContainerHigh: scheme.surfaceContainerHigh,
-      surfaceContainerHighest: scheme.surfaceContainerHighest,
-      onSurfaceVariant: scheme.onSurfaceVariant,
-      inverseSurface: scheme.inverseSurface,
-      onInverseSurface: scheme.onInverseSurface,
-      inversePrimary: scheme.inversePrimary,
-      shadow: scheme.shadow,
-      surfaceTint: scheme.surfaceTint,
-      scrim: scheme.scrim,
+  /// Lower the light surfaces together so cards still stand apart from the
+  /// page. The tint follows the wallpaper or seed and leaves accents alone.
+  static ColorScheme _softLightScheme(ColorScheme scheme) {
+    final tint = scheme.onSurface.withValues(alpha: 0.05);
+    Color soften(Color surface) => Color.alphaBlend(tint, surface);
+    return scheme.copyWith(
+      surface: soften(scheme.surface),
+      surfaceBright: soften(scheme.surfaceBright),
+      surfaceDim: soften(scheme.surfaceDim),
+      surfaceContainerLowest: soften(scheme.surfaceContainerLowest),
+      surfaceContainerLow: soften(scheme.surfaceContainerLow),
+      surfaceContainer: soften(scheme.surfaceContainer),
+      surfaceContainerHigh: soften(scheme.surfaceContainerHigh),
+      surfaceContainerHighest: soften(scheme.surfaceContainerHighest),
     );
   }
 
   /// Apply AMOLED colors: a pure black page with a neutral container ladder.
+  /// Runs after [AppTheme.refreshedScheme], so its black surfaces win.
   ///
   /// The tiers keep the M3 dark tone steps around the container (low -2,
   /// high +5, highest +10), anchored near tone 7 so the lowest raised tier,
   /// used by menus, still reads against black where shadows do not show.
-  ColorScheme _applyAmoledColors(ColorScheme scheme) {
+  static ColorScheme _applyAmoledColors(ColorScheme scheme) {
     return scheme.copyWith(
       surface: Colors.black,
       onSurface: Colors.white,
@@ -145,4 +200,50 @@ class DynamicColorWrapper extends ConsumerWidget {
       onInverseSurface: Colors.black,
     );
   }
+}
+
+/// Builds with the system's colors. A launch request answered before the
+/// first frame builds it with them, so the theme does not fade into them.
+class _DynamicColorBuilder extends StatefulWidget {
+  const _DynamicColorBuilder({
+    required this.colors,
+    required this.enabled,
+    required this.builder,
+  });
+
+  final DynamicColors? colors;
+  final bool enabled;
+  final Widget Function(ColorScheme? lightDynamic, ColorScheme? darkDynamic)
+  builder;
+
+  @override
+  State<_DynamicColorBuilder> createState() => _DynamicColorBuilderState();
+}
+
+class _DynamicColorBuilderState extends State<_DynamicColorBuilder> {
+  DynamicColorSchemes? _schemes;
+
+  @override
+  void initState() {
+    super.initState();
+    final colors = widget.colors ?? DynamicColors.request();
+    if (colors.isSettled) {
+      _schemes = colors.schemes;
+      return;
+    }
+    colors.future.then<void>((schemes) {
+      if (!mounted || schemes == null) return;
+      // Fixed colors need no second app build. Keep the answer for when
+      // the user switches back to the wallpaper palette.
+      if (widget.enabled) {
+        setState(() => _schemes = schemes);
+      } else {
+        _schemes = schemes;
+      }
+    }, onError: (Object _) {});
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(_schemes?.light, _schemes?.dark);
 }

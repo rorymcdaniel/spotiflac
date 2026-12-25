@@ -1,5 +1,5 @@
 [package]
-name = "spotiflac-desktop"
+name = "mornye-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,17 +7,24 @@ license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "spotiflac_desktop"
+name = "mornye_desktop"
 # cdylib for dart:ffi; rlib so integration tests can call the C ABI in-process.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-spotiflac-mobile = { path = "../mobile" }
+mornye-mobile = { path = "../mobile", default-features = false }
+mornye-link.workspace = true
+mornye-cast.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 notify.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle = "2.6"
+tokio.workspace = true
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]

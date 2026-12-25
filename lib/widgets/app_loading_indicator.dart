@@ -1,7 +1,6 @@
-import 'package:flutter/material.dart';
-import 'package:material_3_expressive/material_3_expressive.dart';
-import 'package:spotiflac/theme/material_expressive.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoActivityIndicator;
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 /// Indeterminate loading only. Downloads/analysis keep their real progress.
 class AppLoadingIndicator extends StatelessWidget {
@@ -17,33 +16,31 @@ class AppLoadingIndicator extends StatelessWidget {
   final Color? color;
   final String? semanticLabel;
 
-  /// Stroke of the SpotiFLAC circular indicator.
+  /// Kept for existing callers. Both solid indicators size from [size].
   final double strokeWidth;
 
   @override
   Widget build(BuildContext context) {
-    final animate =
-        !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.valuesOf(context).enabled;
+    final animate = !MediaQuery.disableAnimationsOf(context);
     return SizedBox.square(
       dimension: size,
-      child: !context.isSpotiFLAC
-          ? MaterialExpressiveScope(
-              child: FittedBox(
-                child: M3ELoadingIndicator(
-                  size: 48,
+      child: !context.isMornye
+          ? TickerMode(
+              // Freeze the morph without announcing a fictitious 0% progress.
+              enabled: animate,
+              child: RepaintBoundary(
+                child: LoadingIndicator(
                   color: color,
-                  rotationTurns: animate ? null : 0,
-                  semanticLabel: semanticLabel,
+                  semanticsLabel: semanticLabel,
                 ),
               ),
             )
-          : TickerMode(
-              enabled: animate,
-              child: CircularProgressIndicator(
+          : Semantics(
+              label: semanticLabel,
+              child: CupertinoActivityIndicator(
+                radius: (size / 2).clamp(5.0, 20.0),
                 color: color,
-                strokeWidth: strokeWidth,
-                semanticsLabel: semanticLabel,
+                animating: animate && TickerMode.valuesOf(context).enabled,
               ),
             ),
     );

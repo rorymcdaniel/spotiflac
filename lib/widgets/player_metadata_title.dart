@@ -1,8 +1,8 @@
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/controllers/player_metadata_controller.dart';
-import 'package:spotiflac/utils/string_utils.dart';
-import 'package:spotiflac/widgets/audio_quality_badges.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/controllers/player_metadata_controller.dart';
+import 'package:mornye/utils/string_utils.dart';
+import 'package:mornye/widgets/audio_quality_badges.dart';
 
 /// File metadata can arrive after playback starts without rebuilding the layout.
 class PlayerMetadataTitle extends StatelessWidget {
@@ -13,7 +13,6 @@ class PlayerMetadataTitle extends StatelessWidget {
     this.style,
     this.textAlign,
     this.maxLines,
-    this.overflow = TextOverflow.clip,
   });
 
   final MediaItem mediaItem;
@@ -21,7 +20,6 @@ class PlayerMetadataTitle extends StatelessWidget {
   final TextStyle? style;
   final TextAlign? textAlign;
   final int? maxLines;
-  final TextOverflow overflow;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -38,7 +36,7 @@ class PlayerMetadataTitle extends StatelessWidget {
         style: style,
         textAlign: textAlign,
         maxLines: maxLines,
-        overflow: overflow,
+        overflow: TextOverflow.ellipsis,
       );
     },
   );

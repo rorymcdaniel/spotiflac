@@ -1,6 +1,7 @@
 //! Installed packages and runtime lifecycle belong to one native owner.
 
 mod downloads;
+mod engine;
 mod info;
 mod install;
 mod lifecycle;
@@ -11,6 +12,7 @@ mod providers;
 mod tests;
 
 pub use downloads::ProviderDownloadRequest;
+pub(crate) use downloads::is_audio_extension;
 pub use metadata::ProviderAvailabilityRequest;
 pub use postprocess::PostProcessInput;
 
@@ -19,11 +21,12 @@ use crate::environment::{
 };
 use crate::manifest::ExtensionManifest;
 use crate::package::{ExtensionPackage, is_package_path};
-use crate::runtime::{LoadMode, lifecycle_result};
+use crate::runtime::{CompiledSource, LoadMode, lifecycle_result};
 use crate::{ExtensionError, ExtensionRuntime, RuntimeLimits};
+use engine::{EngineGuard, EngineLock};
+use mornye_core::cancellation::RequestLease;
+use mornye_core::fs::{DirBuilderPortableExt, OpenOptionsPortableExt};
 use serde_json::{Map, Value, json};
-use spotiflac_core::cancellation::RequestLease;
-use spotiflac_core::fs::{DirBuilderPortableExt, OpenOptionsPortableExt};
 use std::cmp::Ordering as Comparison;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -57,12 +60,34 @@ struct Engine {
 struct Installed {
     manifest: ExtensionManifest,
     manifest_json: String,
+    archive_sha256: Option<String>,
     source: PathBuf,
     status: RwLock<Status>,
-    engine: Mutex<Engine>,
+    // Survives a retired VM so its reload skips the compile. Loads reuse it
+    // only for identical source text; each install or upgrade has its own.
+    compiled: Mutex<Option<Arc<CompiledSource>>>,
+    engine: EngineLock,
     // Pool maintenance must not wait for a primary VM running post-processing.
     // Code needing both locks takes engine before downloads.
     downloads: Mutex<downloads::Pool>,
+}
+
+impl Installed {
+    fn package_source<'a>(&'a self, script: &'a str) -> crate::environment::PackageSource<'a> {
+        crate::environment::PackageSource {
+            manifest: &self.manifest_json,
+            script,
+            archive_sha256: self.archive_sha256.as_deref(),
+        }
+    }
+}
+
+fn archive_digest(path: &Path, manifest: &ExtensionManifest) -> Option<String> {
+    let config = manifest.signed_session.as_ref()?;
+    if !crate::signed_session::protocol::requests_device(config) {
+        return None;
+    }
+    read_source(&path.join(crate::package::ARCHIVE_DIGEST), 64).ok()
 }
 
 struct MetadataChange<'a>(&'a AtomicU64);
@@ -228,10 +253,21 @@ impl ExtensionManager {
     ) -> Result<(), ManagerError> {
         let _metadata = MetadataChange(&self.metadata_revision);
         let _mutation = self.mutation.lock().expect("extension mutation lock");
-        self.get(id)?;
+        let entry = self.get(id)?;
         self.environment
             .replace_settings(id, settings.clone())
             .map_err(error_from_environment)?;
+        // A runtime that is already loaded keeps its session; refresh its grants.
+        if let Some(network) = entry
+            .engine
+            .lock()
+            .expect("extension engine lock")
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.network_session())
+        {
+            network.set_grants(entry.manifest.network_grants(&settings));
+        }
         self.initialize(id, settings)
     }
 
@@ -297,7 +333,7 @@ impl ExtensionManager {
         id: &str,
         method: &str,
         arguments: &str,
-        lease: Option<Arc<spotiflac_core::cancellation::RequestLease>>,
+        lease: Option<Arc<mornye_core::cancellation::RequestLease>>,
         timeout_ms: u64,
     ) -> Result<String, ManagerError> {
         let entry = self.get(id)?;

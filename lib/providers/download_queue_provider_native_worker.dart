@@ -191,7 +191,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             replayGainMetadataScanVersion:
                 lyricsAvailability.replayGainScanVersion,
           ),
+          requestedTrack: context.item.track,
           preserveTrackVariant: context.item.preserveQualityVariant,
+          existingFile: result['already_exists'] == true,
         );
   }
 
@@ -395,7 +397,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     _failedInSession = 0;
     state = state.copyWith(
       isProcessing: snapshot['is_running'] == true,
-      isPaused: snapshot['is_paused'] == true,
+      isPaused:
+          snapshot['is_paused'] == true &&
+          snapshot['verification_only'] != true,
     );
     await _applyAndroidNativeWorkerSnapshot(
       snapshot,
@@ -520,7 +524,11 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           await Future<void>.delayed(const Duration(seconds: 1));
           continue;
         }
-        state = state.copyWith(isPaused: snapshot['is_paused'] == true);
+        state = state.copyWith(
+          isPaused:
+              snapshot['is_paused'] == true &&
+              snapshot['verification_only'] != true,
+        );
         await _rebuildPendingNativeWorkerContexts(
           contexts,
           pendingContextIds,
@@ -858,9 +866,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     DownloadItem item,
     AppSettings settings,
   ) async {
-    if (!_hasActiveDownloadProvider(item.service)) {
-      return null;
-    }
+    final service = _availableQueuedService(item.service);
+    if (service == null) return null;
+    if (service != item.service) item = item.copyWith(service: service);
 
     var quality = item.qualityOverride ?? state.audioQuality;
     if (quality == 'DEFAULT') quality = state.audioQuality;
@@ -888,28 +896,14 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     final rawOutputDir = isSafMode
         ? _buildRelativeOutputDir(
             item.track,
-            settings.folderOrganization,
-            separateSingles: settings.separateSingles,
-            albumFolderStructure: settings.albumFolderStructure,
+            settings,
             customFolderPath: customFolderPath,
-            createPlaylistFolder: settings.createPlaylistFolder,
-            useAlbumArtistForFolders: settings.useAlbumArtistForFolders,
-            usePrimaryArtistOnly: settings.usePrimaryArtistOnly,
-            filterContributingArtistsInAlbumArtist:
-                settings.filterContributingArtistsInAlbumArtist,
             playlistName: item.playlistName,
           )
         : await _buildOutputDir(
             item.track,
-            settings.folderOrganization,
-            separateSingles: settings.separateSingles,
-            albumFolderStructure: settings.albumFolderStructure,
+            settings,
             customFolderPath: customFolderPath,
-            createPlaylistFolder: settings.createPlaylistFolder,
-            useAlbumArtistForFolders: settings.useAlbumArtistForFolders,
-            usePrimaryArtistOnly: settings.usePrimaryArtistOnly,
-            filterContributingArtistsInAlbumArtist:
-                settings.filterContributingArtistsInAlbumArtist,
             playlistName: item.playlistName,
           );
     final outputDir = isSafMode
@@ -925,15 +919,21 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     final baseFilenameFormat = _shouldTreatAsSingleRelease(item.track)
         ? state.singleFilenameFormat
         : state.filenameFormat;
-    final effectiveFilenameFormat = _filenameFormatForItem(
+    final effectiveFilenameFormat = await filenameFormatForItem(
       item,
       baseFilenameFormat,
+      track: item.track,
+      settings: settings,
+      quality: quality,
+      outputDir: outputDir,
+      outputExt: outputExt,
+      saf: isSafMode,
     );
     final qualityVariantCollisionOnly =
         item.preserveQualityVariant &&
         !_explicitQualityFilenameTokenPattern.hasMatch(baseFilenameFormat);
     if (isSafMode) {
-      safFileName = await _buildSafFileNameForItem(
+      safFileName = await _buildOutputFileNameForItem(
         item,
         item.track,
         filenameFormat: effectiveFilenameFormat,
@@ -1018,6 +1018,8 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
     Set<String> reconciledIds,
     AppSettings settings,
   ) async {
+    final checked = state.withSessionChecks(snapshot['checking_sessions']);
+    if (!identical(checked, state)) state = checked;
     final rawItems = snapshot['items'];
     final rawDelta = snapshot['item_delta'];
     final rawDeltas = snapshot['item_deltas'];
@@ -1043,6 +1045,77 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       return;
     }
     final workerRunning = snapshot['is_running'] == true;
+    if (snapshot['verification_paused'] == true) {
+      // Reconcile completed siblings before handing pending work to Flutter.
+      // An intermediate snapshot can still contain active native transfers.
+      final verification = <Map<String, dynamic>>[];
+      itemSnapshots.removeWhere((entry) {
+        final result = entry['result'];
+        if (entry['status'] != 'failed' ||
+            result is! Map ||
+            result['error_type'] != 'verification_required') {
+          return false;
+        }
+        verification.add(entry);
+        return true;
+      });
+      if (snapshot['verification_draining'] != true &&
+          snapshot['verification_only'] != false) {
+        itemSnapshots.addAll(verification);
+      }
+    }
+    final pendingReplacements = <int, DownloadItem>{};
+    final finalizingItems = <DownloadItem>[];
+
+    void flushPendingReplacements() {
+      if (pendingReplacements.isEmpty) return;
+      state = state.withItemReplacements(pendingReplacements);
+      pendingReplacements.clear();
+      if (Platform.isAndroid && finalizingItems.isNotEmpty) {
+        final queueCount = state.lookup.queuedCount;
+        for (final next in finalizingItems) {
+          PlatformBridge.clearItemProgress(next.id).catchError((_) {});
+          _maybeUpdateAndroidDownloadService(
+            trackName: next.track.name,
+            artistName: _notificationService.embeddingMetadataLabel,
+            progress: 100,
+            total: 100,
+            queueCount: queueCount,
+            status: 'finalizing',
+          );
+        }
+        finalizingItems.clear();
+      }
+    }
+
+    void stageItemStatus(
+      String itemId,
+      DownloadStatus nextStatus, {
+      required double progress,
+    }) {
+      final index = state.lookup.indexByItemId[itemId] ?? -1;
+      if (index == -1) return;
+      final current = pendingReplacements[index] ?? state.items[index];
+      // As updateItemStatus does: a live status drops the old path and error.
+      final next = current.copyWith(
+        status: nextStatus,
+        progress: progress,
+        filePath: null,
+        error: null,
+        errorType: null,
+      );
+      if (current.status == next.status &&
+          current.progress == next.progress &&
+          current.filePath == next.filePath &&
+          current.error == next.error &&
+          current.errorType == next.errorType) {
+        return;
+      }
+      pendingReplacements[index] = next;
+      if (nextStatus == DownloadStatus.finalizing) {
+        finalizingItems.add(next);
+      }
+    }
 
     for (final itemSnapshot in itemSnapshots) {
       final itemId = itemSnapshot['item_id']?.toString() ?? '';
@@ -1066,32 +1139,32 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       }
 
       if (status == 'queued') {
-        updateItemStatus(itemId, DownloadStatus.queued, progress: 0.0);
+        stageItemStatus(itemId, DownloadStatus.queued, progress: 0.0);
         continue;
       }
 
       if (status == 'preparing') {
-        updateItemStatus(itemId, DownloadStatus.downloading, progress: 0.0);
+        stageItemStatus(itemId, DownloadStatus.downloading, progress: 0.0);
         continue;
       }
 
       if (status == 'downloading') {
-        updateItemStatus(
-          itemId,
-          DownloadStatus.downloading,
-          progress: progress,
-        );
+        stageItemStatus(itemId, DownloadStatus.downloading, progress: progress);
         continue;
       }
 
       if (status == 'finalizing') {
-        updateItemStatus(
+        stageItemStatus(
           itemId,
           DownloadStatus.finalizing,
           progress: nativeWorkerFinalizingProgress(progress),
         );
         continue;
       }
+
+      // Flush accumulated progress updates before running async terminal
+      // reconciliation so indices and state stay consistent.
+      flushPendingReplacements();
 
       if (status == 'completed') {
         final result = itemSnapshot['result'];
@@ -1165,6 +1238,12 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
           } catch (e) {
             _log.e('Could not recover native-worker storage failure: $e');
           }
+          if (errorType == DownloadErrorType.verificationRequired &&
+              (snapshot['verification_draining'] == true ||
+                  (snapshot['verification_paused'] == true &&
+                      snapshot['verification_only'] == false))) {
+            continue;
+          }
           reconciledIds.add(itemId);
           if (errorType == DownloadErrorType.verificationRequired) {
             _log.i(
@@ -1211,10 +1290,17 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             );
             continue;
           }
-          _recordFailedDownload(itemId, error: errorMsg, errorType: errorType);
+          _recordFailedDownload(
+            itemId,
+            error: errorMsg,
+            errorType: errorType,
+            providersTried: readPositiveInt(resultMap?['providers_tried']),
+            service: resultMap?['service']?.toString(),
+          );
         }
       }
     }
+    flushPendingReplacements();
 
     final releasableIds = contexts.keys
         .where(reconciledIds.contains)
@@ -1271,7 +1357,17 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
 
     if (result.nativeFinalized) {
       final nativeFinalizedFilePath = filePath;
-      await _saveDownloadedMotionArtwork(ref, item, item.track, result);
+      await _saveDownloadedAlbumFiles(
+        ref,
+        item,
+        item.track,
+        result,
+        settings: settings,
+        quality: context.quality,
+        filePath: nativeFinalizedFilePath,
+        treeUri: context.storageMode == 'saf' ? context.downloadTreeUri : null,
+        relativeDir: context.safRelativeDir,
+      );
       await persistBeforePublishingDownloadCompletion(
         persist: () async {
           if (!settings.saveDownloadHistory) return;
@@ -1280,9 +1376,11 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
             result: result,
             adopt: (json) => history.adoptNativeHistoryItem(
               DownloadHistoryItem.fromJson(json),
+              requestedTrack: item.track,
               preserveTrackVariant: item.preserveQualityVariant,
+              existingFile: result.alreadyExists,
             ),
-            reload: history.reloadFromStorage,
+            reload: history.reloadAfterNativeWrite,
             persistFallback: () => _persistNativeFinalizedHistoryFallback(
               context,
               result,
@@ -1409,10 +1507,10 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       result.fileName = autoConvertOutcome.fileName;
     }
     if (autoConvertOutcome.converted) {
-      actualBitDepth = null;
-      actualSampleRate = null;
+      actualBitDepth = result.actualBitDepth;
+      actualSampleRate = result.actualSampleRate;
       actualFormat = normalizeAutoConvertFormat(settings.autoConvertFormat);
-      actualBitrate = autoConvertBitrateKbps(settings.autoConvertBitrate);
+      actualBitrate = result.bitrateKbps;
     } else if (settings.embedMetadata &&
         _isMp4Container(result['file_name']?.toString() ?? filePath)) {
       // Native lossy containers still need tags and lyrics even though their
@@ -1461,6 +1559,32 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
       filePath: filePath,
     );
 
+    // A restored worker result can still need conversion and finalization here.
+    final audio = await resolveDownloadCompletionAudio(
+      result: result,
+      filePath: filePath,
+      fileName: result.fileName ?? context.safFileName,
+      quality: actualQuality,
+      readMetadata: PlatformBridge.readFileMetadata,
+      debug: _log.d,
+    );
+    if (!result.alreadyExists) {
+      try {
+        checkDownloadDuration(item.track.duration, audio.metadata);
+      } on DownloadDurationMismatch catch (error) {
+        _purgeAlbumRgEntry(trackToDownload);
+        _recordFailedDownload(
+          item.id,
+          error: error.toString(),
+          errorType: DownloadErrorType.notFound,
+          service: result.service,
+        );
+        return;
+      }
+    }
+    final duration = measuredAudioDuration(audio.metadata);
+    if (duration != null) result['actual_duration'] = duration;
+
     if (item.preserveQualityVariant) {
       final variantOutcome = await _finalizeQualityVariantFilename(
         item: item,
@@ -1470,6 +1594,7 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
         downloadTreeUri: context.downloadTreeUri,
         safRelativeDir: context.safRelativeDir,
         fileName: result['file_name'] as String? ?? context.safFileName,
+        metadata: audio.metadata,
         collisionOnly: context.qualityVariantCollisionOnly,
       );
       filePath = variantOutcome.filePath;
@@ -1535,10 +1660,22 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
         lowerFilePath.endsWith('.ogg');
 
     final completedFilePath = filePath;
-    await _saveDownloadedMotionArtwork(ref, item, trackToDownload, result);
+    await _saveDownloadedAlbumFiles(
+      ref,
+      item,
+      trackToDownload,
+      result,
+      settings: settings,
+      quality: context.quality,
+      filePath: completedFilePath,
+      treeUri: context.storageMode == 'saf' ? context.downloadTreeUri : null,
+      relativeDir: context.safRelativeDir,
+      folderTrack: item.track,
+    );
     final lyricsAvailability = await _resolveFinalLyricsAvailability(
       filePath: completedFilePath,
       externalLrcWritten: externalLrcWritten,
+      probedMetadata: audio.metadata,
     );
     await persistBeforePublishingDownloadCompletion(
       persist: () async {
@@ -1574,7 +1711,9 @@ extension _DownloadQueueNativeWorker on DownloadQueueNotifier {
                 replayGainMetadataScanVersion:
                     lyricsAvailability.replayGainScanVersion,
               ),
+              requestedTrack: item.track,
               preserveTrackVariant: item.preserveQualityVariant,
+              existingFile: result.alreadyExists,
             );
       },
       publish: () {

@@ -30,7 +30,7 @@ extension NetworkStorageUpload on NetworkStorageService {
     void Function()? checkpoint,
     void Function(int)? progress,
   }) async {
-    final client = _client();
+    final client = _client(c);
     try {
       final response = await _request(
         client,
@@ -53,7 +53,30 @@ extension NetworkStorageUpload on NetworkStorageService {
     }
   }
 
-  Future<void> _makeUploadFolder(NetworkConnection c, String path) async {
+  Future<void> _moveWebDavFile(
+    NetworkConnection connection,
+    String from,
+    String to,
+  ) {
+    final target = networkTarget(connection, to);
+    // IIS rejects raw apostrophes and commas in Destination. Query encoding
+    // escapes both and turns spaces into +, which paths need written as %20.
+    final path = target.pathSegments
+        .map(Uri.encodeQueryComponent)
+        .join('/')
+        .replaceAll('+', '%20');
+    return _uploadCommand(
+      connection,
+      'MOVE',
+      from,
+      headers: {'Destination': '${target.origin}/$path', 'Overwrite': 'F'},
+    );
+  }
+
+  Future<List<NetworkEntry>> _makeUploadFolder(
+    NetworkConnection c,
+    String path,
+  ) async {
     if (c.protocol == NetworkProtocol.webdav) {
       await _uploadCommand(c, 'MKCOL', path, accepted: {201, 405});
     } else {
@@ -72,11 +95,63 @@ extension NetworkStorageUpload on NetworkStorageService {
       }
     }
     // An existing file or a forbidden collection must not pass as a folder.
-    await list(c, path);
+    return list(c, path);
   }
 
   /// Choose a non-colliding name before transfer and persist it in the journal.
   Future<String> prepareUpload(
+    String folder,
+    String relativeDir,
+    String filename,
+  ) async {
+    final target = await _prepareUploadFolder(folder, relativeDir, filename);
+    final name = target.name;
+    final names = target.names;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final suffix = dot > 0 ? name.substring(dot) : '';
+    var candidate = name;
+    bool occupied(String value) =>
+        names.contains(value.toLowerCase()) ||
+        names.contains(
+          '${value.substring(0, value.length - suffix.length)}.lrc'
+              .toLowerCase(),
+        );
+    for (var i = 2; occupied(candidate); i++) {
+      candidate = '$stem ($i)$suffix';
+    }
+    return NetworkStorageService.source(
+      target.connection.id,
+      '${target.parent}$candidate',
+    );
+  }
+
+  /// [filename] under [folder]/[relativeDir], creating missing folders, or
+  /// null when that folder already holds a file of the name. Unlike
+  /// [prepareUpload] it never picks a numbered name: a Library song copied
+  /// again is already there.
+  Future<String?> prepareNewUpload(
+    String folder,
+    String relativeDir,
+    String filename,
+  ) async {
+    final target = await _prepareUploadFolder(folder, relativeDir, filename);
+    if (target.names.contains(target.name.toLowerCase())) return null;
+    return NetworkStorageService.source(
+      target.connection.id,
+      '${target.parent}${target.name}',
+    );
+  }
+
+  Future<
+    ({
+      NetworkConnection connection,
+      String parent,
+      String name,
+      Set<String> names,
+    })
+  >
+  _prepareUploadFolder(
     String folder,
     String relativeDir,
     String filename,
@@ -91,29 +166,19 @@ extension NetworkStorageUpload on NetworkStorageService {
     if (name.isEmpty || name.contains('/')) {
       throw const FormatException('Invalid filename');
     }
-    await list(c, parent);
+    var entries = await list(c, parent);
     for (final segment in networkPath(
       relativeDir,
     ).split('/').where((s) => s.isNotEmpty)) {
       parent += '$segment/';
-      await _makeUploadFolder(c, parent);
+      entries = await _makeUploadFolder(c, parent);
     }
-    final entries = await list(c, parent);
-    final names = entries.map((e) => e.name.toLowerCase()).toSet();
-    final dot = name.lastIndexOf('.');
-    final stem = dot > 0 ? name.substring(0, dot) : name;
-    final suffix = dot > 0 ? name.substring(dot) : '';
-    var candidate = name;
-    bool occupied(String value) =>
-        names.contains(value.toLowerCase()) ||
-        names.contains(
-          '${value.substring(0, value.length - suffix.length)}.lrc'
-              .toLowerCase(),
-        );
-    for (var i = 2; occupied(candidate); i++) {
-      candidate = '$stem ($i)$suffix';
-    }
-    return NetworkStorageService.source(c.id, '$parent$candidate');
+    return (
+      connection: c,
+      parent: parent,
+      name: name,
+      names: entries.map((e) => e.name.toLowerCase()).toSet(),
+    );
   }
 
   Future<bool> _matchesUpload(
@@ -217,8 +282,12 @@ extension NetworkStorageUpload on NetworkStorageService {
     }
   }
 
-  /// Publish using a hidden temporary name and a non-overwriting rename.
-  /// A lost rename response is reconciled by content, never length alone.
+  /// Publish using a temporary name and a non-overwriting rename. A lost
+  /// rename response is reconciled by content, never length alone.
+  ///
+  /// The temporary name has no leading dot: Samba-based servers store the
+  /// hidden attribute a dot name gets at creation, and the rename keeps it,
+  /// which left every uploaded or edited song hidden.
   Future<void> publishUpload(
     String source,
     File file,
@@ -240,7 +309,8 @@ extension NetworkStorageUpload on NetworkStorageService {
       throw StateError('Network destination already contains a different file');
     }
     final token = sha256.convert(utf8.encode(transferId)).toString();
-    final temporary = '$parent.spotiflac-$token.part';
+    // Nextcloud reserves .part for its own unfinished uploads.
+    final temporary = '${parent}mornye-$token.mornye-tmp';
     if (c.protocol == NetworkProtocol.webdav) {
       try {
         await _uploadCommand(
@@ -255,18 +325,23 @@ extension NetworkStorageUpload on NetworkStorageService {
         final uploaded = (await list(c, parent))
             .where((e) => e.name == temporary.substring(parent.length))
             .firstOrNull;
-        if (uploaded?.size != length) {
-          throw StateError('Network upload size mismatch');
+        // A directory listing can omit temporary files or lag behind PUT.
+        // Verify the uploaded bytes before trusting a different listed size.
+        if (uploaded?.size != length &&
+            !await _matchesUpload(
+              NetworkStorageService.source(c.id, temporary),
+              file,
+              length,
+              checkpoint,
+            )) {
+          throw StateError(
+            'Network upload size mismatch '
+            '(WebDAV: expected $length bytes, '
+            'reported ${uploaded?.size ?? 'unknown'} bytes)',
+          );
         }
-        await _uploadCommand(
-          c,
-          'MOVE',
-          temporary,
-          headers: {
-            'Destination': networkTarget(c, path).toString(),
-            'Overwrite': 'F',
-          },
-        );
+        checkpoint();
+        await _moveWebDavFile(c, temporary, path);
       } catch (_) {
         try {
           await _uploadCommand(
@@ -324,7 +399,7 @@ extension NetworkStorageUpload on NetworkStorageService {
       'network-write-probe-',
     );
     final path =
-        '${location.path}.spotiflac-probe-${NetworkStorageService.newId()}';
+        '${location.path}.mornye-probe-${NetworkStorageService.newId()}';
     try {
       final file = await File('${temporary.path}/probe').writeAsBytes([0]);
       if (location.connection.protocol == NetworkProtocol.webdav) {

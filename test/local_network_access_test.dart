@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/local_network_access.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
+import 'package:mornye/services/local_network_access.dart';
+import 'package:mornye/services/network_storage_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/local_network');
+  const channel = MethodChannel('com.zarz.mornye/local_network');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   HttpOverrides.global = null;
@@ -95,8 +95,71 @@ void main() {
   test('other platforms do not call the Android permission channel', () async {
     final access = LocalNetworkAccess(isAndroid: false);
     await access.ensureAccess(Uri.parse('smb://nas.local/music/'));
+    await access.ensureGranted();
+    expect(await access.isGranted(), isTrue);
     expect(checks, 0);
     expect(requests, 0);
+  });
+
+  test('hasAccess checks without ever requesting', () async {
+    final access = LocalNetworkAccess(
+      isAndroid: true,
+      lookup: (_) async => [InternetAddress('8.8.8.8')],
+    );
+    expect(await access.hasAccess(Uri.parse('https://192.168.1.2/')), isFalse);
+    expect(await access.hasAccess(Uri.parse('https://nas.local/')), isFalse);
+    expect(await access.hasAccess(Uri.parse('https://example.test/')), isTrue);
+    granted = true;
+    expect(await access.hasAccess(Uri.parse('https://192.168.1.2/')), isTrue);
+    expect(requests, 0);
+  });
+
+  test('isGranted reports the Android grant without requesting', () async {
+    final access = LocalNetworkAccess(isAndroid: true);
+    expect(await access.isGranted(), isFalse);
+    granted = true;
+    expect(await access.isGranted(), isTrue);
+    expect(checks, 2);
+    expect(requests, 0);
+  });
+
+  test(
+    'concurrent grant checks share one call and later calls recheck',
+    () async {
+      granted = true;
+      final access = LocalNetworkAccess(isAndroid: true);
+      await Future.wait([
+        for (var i = 0; i < 100; i++)
+          access.ensureAccess(Uri.parse('smb://nas.local/music/')),
+      ]);
+      expect(checks, 1);
+      granted = false;
+      allowRequest = false;
+      await expectLater(
+        access.ensureGranted(),
+        throwsA(isA<LocalNetworkPermissionException>()),
+      );
+      expect(checks, 2);
+    },
+  );
+
+  test('ensureGranted requests without a target and reports denial', () async {
+    final access = LocalNetworkAccess(
+      isAndroid: true,
+      lookup: (_) async => fail('No target to resolve'),
+    );
+    await access.ensureGranted();
+    expect(requests, 1);
+    granted = true;
+    await access.ensureGranted();
+    expect(requests, 1);
+    granted = false;
+    allowRequest = false;
+    await expectLater(
+      access.ensureGranted(),
+      throwsA(isA<LocalNetworkPermissionException>()),
+    );
+    expect(requests, 2);
   });
 
   for (final local in [false, true]) {

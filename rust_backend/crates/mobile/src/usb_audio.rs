@@ -1,17 +1,23 @@
 //! Android-owned USB permission and a bounded, mixer-free USB audio transport.
-//! No resampling or gain processing occurs at this boundary.
+//! No resampling or gain processing occurs at this boundary: a song whose
+//! rate the DAC refuses passes through [`UsbResampler`] before it gets here.
 
 #[cfg(any(test, target_os = "android"))]
 mod descriptors;
 #[cfg(any(test, target_os = "android"))]
 mod framing;
+#[cfg(any(test, target_os = "android"))]
+mod losses;
+mod resample;
+#[cfg(any(test, target_os = "android"))]
+mod settle;
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // libusb ownership is confined to this worker module.
 mod transport;
 #[cfg(any(test, target_os = "android"))]
 mod volume;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -42,6 +48,8 @@ pub struct UsbHardwareVolume {
     pub min_db: f64,
     pub max_db: f64,
     pub current_db: f64,
+    /// Uniform, aligned resolution of every controlled channel, when known.
+    pub step_db: Option<f64>,
     /// Quietest channel before startup attenuation; restoring a previous UI
     /// setting must respect a DAC volume knob that was lowered externally.
     pub restore_limit_db: f64,
@@ -135,6 +143,24 @@ impl UsbDirectOutput {
         unreachable!("Android-only constructor")
     }
 
+    /// Counts transfers the host skipped or failed in part since opening,
+    /// each heard as a short gap.
+    pub fn lost_transfers(&self) -> u64 {
+        #[cfg(target_os = "android")]
+        return self.output.lost_transfers();
+        #[cfg(not(target_os = "android"))]
+        unreachable!("Android-only constructor")
+    }
+
+    /// Counts refills where all transfers had completed despite queued music.
+    /// This indicates scheduling pressure even when no packet failed.
+    pub fn queue_drains(&self) -> u64 {
+        #[cfg(target_os = "android")]
+        return self.output.queue_drains();
+        #[cfg(not(target_os = "android"))]
+        unreachable!("Android-only constructor")
+    }
+
     pub fn shutdown(&self) {
         #[cfg(target_os = "android")]
         self.output.close();
@@ -155,5 +181,59 @@ impl UsbDirectOutput {
             let _ = db;
             unreachable!("Android-only constructor")
         }
+    }
+}
+
+/// Converts PCM to a rate the DAC accepts when it refuses the song's own.
+/// Samples are little-endian and left-justified in `subslot` bytes, `bits`
+/// of them valid, exactly as [`UsbDirectOutput::write`] takes them.
+#[derive(uniffi::Object)]
+pub struct UsbResampler {
+    resampler: Mutex<resample::Resampler>,
+}
+
+#[uniffi::export]
+impl UsbResampler {
+    #[uniffi::constructor]
+    pub fn create(
+        source_rate: u32,
+        output_rate: u32,
+        channels: u8,
+        subslot: u8,
+        bits: u8,
+        high_pass_dither: bool,
+    ) -> Result<Arc<Self>, UsbAudioError> {
+        let resampler = resample::Resampler::new(
+            source_rate,
+            output_rate,
+            channels,
+            subslot,
+            bits,
+            high_pass_dither,
+        )?;
+        Ok(Arc::new(Self {
+            resampler: Mutex::new(resampler),
+        }))
+    }
+
+    /// Takes whole frames; returns the output frames they complete.
+    pub fn process(&self, data: Vec<u8>) -> Result<Vec<u8>, UsbAudioError> {
+        self.lock().process(&data).map_err(Into::into)
+    }
+
+    /// The frames still inside the filter once the source has ended.
+    pub fn finish(&self) -> Vec<u8> {
+        self.lock().finish()
+    }
+
+    /// Forgets the audio heard so far, as after a seek.
+    pub fn reset(&self) {
+        self.lock().reset();
+    }
+}
+
+impl UsbResampler {
+    fn lock(&self) -> std::sync::MutexGuard<'_, resample::Resampler> {
+        self.resampler.lock().expect("USB resampler")
     }
 }

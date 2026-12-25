@@ -1,22 +1,29 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/services/app_navigation_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/extension_session_callback.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/app_loading_indicator.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/download_verification_retry_guard.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/services/app_navigation_service.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/extension_session_callback.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/expressive_button.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 final _log = AppLogger('ExtensionAuthLauncher');
 
 const extensionVerificationGrantTimeout = Duration(minutes: 3);
+
+final _browserWaits = DownloadVerificationWaitCoordinator();
+int _nextBrowserWait = 0;
 
 bool isExtensionVerificationRequired(Object error) {
   final message = error.toString().toLowerCase();
@@ -88,6 +95,7 @@ Future<bool> openPendingExtensionVerification(
   String browserMode = 'in_app_first',
   void Function(Uri authUri)? onAuthUri,
   Future<void>? cancellationSignal,
+  Map<String, dynamic>? pendingChallenge,
 }) async {
   final normalizedExtensionId = extensionId.trim();
   if (normalizedExtensionId.isEmpty) return false;
@@ -97,11 +105,14 @@ Future<bool> openPendingExtensionVerification(
     unawaited(cancellationSignal.then((_) => cancelled = true));
   }
   try {
-    final pending = await _awaitVerificationStepOrCancellation(
-      PlatformBridge.getExtensionPendingAuth(normalizedExtensionId),
-      cancellationSignal,
-    );
+    final pending =
+        pendingChallenge ??
+        await _awaitVerificationStepOrCancellation<Map<String, dynamic>?>(
+          PlatformBridge.getExtensionPendingAuth(normalizedExtensionId),
+          cancellationSignal,
+        );
     if (cancelled) return false;
+    if (pending?['authenticated'] == true) return true;
     final authUrl = pending?['auth_url']?.toString().trim() ?? '';
     if (authUrl.isEmpty) {
       _log.w('No pending verification challenge for $normalizedExtensionId');
@@ -139,23 +150,45 @@ Future<bool> openPendingExtensionVerification(
       );
     }
     return launched;
-  } catch (e) {
-    _log.w(
-      'Failed to open verification challenge for $normalizedExtensionId: $e',
-    );
+  } catch (_) {
+    _log.w('Failed to open verification challenge for $normalizedExtensionId');
     if (!cancelled) showExtensionVerificationUnavailable(normalizedExtensionId);
     return false;
   }
 }
 
+/// The name [extensionId] shows in the app, or the id while it is unknown.
+String extensionVerificationName(String extensionId, [BuildContext? context]) {
+  final id = extensionId.trim();
+  final scope = context ?? AppNavigationService.rootNavigatorKey.currentContext;
+  if (scope == null || !scope.mounted) return id;
+  try {
+    final extensions = ProviderScope.containerOf(
+      scope,
+      listen: false,
+    ).read(extensionProvider).extensions;
+    for (final extension in extensions) {
+      if (extension.id != id) continue;
+      final name = extension.displayName.trim();
+      return name.isEmpty ? id : name;
+    }
+  } on StateError {
+    // No provider scope above this context.
+  }
+  return id;
+}
+
 void showExtensionVerificationUnavailable(String extensionId) {
   final context = AppNavigationService.rootNavigatorKey.currentContext;
   if (context == null || !context.mounted) return;
-  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-    SnackBar(
-      content: Text(context.l10n.extensionVerificationUnavailable(extensionId)),
-      duration: const Duration(seconds: 8),
+  showAppSnackBar(
+    context,
+    content: Text(
+      context.l10n.extensionVerificationUnavailable(
+        extensionVerificationName(extensionId, context),
+      ),
     ),
+    duration: const Duration(seconds: 8),
   );
 }
 
@@ -187,8 +220,8 @@ Timer? scheduleExtensionVerificationHelpDialog(
 /// [cancellationSignal] completes, all local waiting resources are released
 /// and the method returns false without waiting for the timeout.
 ///
-/// [awaitForeground], if given, is awaited first — passed the trimmed
-/// [extensionId] — before opening the challenge; used by callers that must
+/// [awaitForeground], if given, is awaited first (passed the trimmed
+/// [extensionId]) before opening the challenge; used by callers that must
 /// defer verification until the app is foregrounded (launching a browser
 /// from the background is blocked by the OS).
 Future<bool> openVerificationAndAwaitGrant(
@@ -208,6 +241,46 @@ Future<bool> openVerificationAndAwaitGrant(
     if (reachedForeground != true) return false;
   }
 
+  var owner = normalizedExtensionId;
+  var shared = false;
+  Map<String, dynamic>? pending;
+  try {
+    pending = await _awaitVerificationStepOrCancellation<Map<String, dynamic>?>(
+      PlatformBridge.getExtensionPendingAuth(
+        owner,
+      ).timeout(extensionVerificationGrantTimeout),
+      cancellationSignal,
+    );
+    if (pending == null) return false;
+    if (pending['authenticated'] == true) return true;
+    final requestedOwner = pending['verification_owner'];
+    if (requestedOwner is String && requestedOwner.trim().isNotEmpty) {
+      owner = requestedOwner;
+      shared = true;
+    }
+  } catch (_) {
+    _log.w('Unable to check verification state');
+    return false;
+  }
+  final waiter = 'browser-${++_nextBrowserWait}';
+  if (cancellationSignal != null) {
+    unawaited(cancellationSignal.then((_) => _browserWaits.cancelItem(waiter)));
+  }
+  return _browserWaits.waitForGrant(
+    itemId: waiter,
+    service: owner,
+    serializeBrowser: shared,
+    startFlow: (stop) =>
+        _awaitProviderGrant(owner, browserMode, stop, shared ? null : pending),
+  );
+}
+
+Future<bool> _awaitProviderGrant(
+  String normalizedExtensionId,
+  String browserMode,
+  Future<void> cancellationSignal,
+  Map<String, dynamic>? pending,
+) async {
   final grantCompleter = Completer<ExtensionSessionGrantEvent>();
   late final StreamSubscription<ExtensionSessionGrantEvent> grantSub;
   grantSub = PlatformBridge.extensionSessionGrantEvents()
@@ -225,9 +298,7 @@ Future<bool> openVerificationAndAwaitGrant(
     if (!stopped.isCompleted) stopped.complete();
   }
 
-  if (cancellationSignal != null) {
-    unawaited(cancellationSignal.then((_) => stop()));
-  }
+  unawaited(cancellationSignal.then((_) => stop()));
   // The browser or manual-help dialog may never return. Bound the complete
   // foreground flow, not only the grant wait reached after opening the page.
   final deadline = Timer(extensionVerificationGrantTimeout, () {
@@ -239,6 +310,7 @@ Future<bool> openVerificationAndAwaitGrant(
     final opened = await _awaitVerificationStepOrCancellation(
       openPendingExtensionVerification(
         normalizedExtensionId,
+        pendingChallenge: pending,
         browserMode: browserMode,
         onAuthUri: (uri) => authUri = uri,
         cancellationSignal: stopped.future,
@@ -246,6 +318,7 @@ Future<bool> openVerificationAndAwaitGrant(
       stopped.future,
     );
     if (opened != true) return false;
+    if (authUri == null) return true;
 
     helpDialogTimer = scheduleExtensionVerificationHelpDialog(
       normalizedExtensionId,
@@ -308,6 +381,9 @@ Future<bool> showExtensionVerificationHelpDialog(
       ? l10n.extensionVerificationHelpMessageManual
       : l10n.extensionVerificationHelpMessageWaiting;
   final normalizedExtensionId = extensionId.trim();
+  final requestedBy = l10n.extensionVerificationRequestedBy(
+    extensionVerificationName(normalizedExtensionId, context),
+  );
   BuildContext? activeDialogContext;
   var closeRequested = false;
   void closeDialog() {
@@ -329,6 +405,9 @@ Future<bool> showExtensionVerificationHelpDialog(
     unawaited(cancellationSignal.then((_) => closeDialog()));
   }
   var clipboardGrantInFlight = false;
+  // Results show in the dialog: a page message would sit behind its barrier.
+  String? notice;
+  var noticeIsError = false;
   late final StreamSubscription<ExtensionSessionGrantEvent> grantSub;
   grantSub = PlatformBridge.extensionSessionGrantEvents()
       .where(
@@ -355,29 +434,52 @@ Future<bool> showExtensionVerificationHelpDialog(
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) => AppAlertDialog(
             title: Text(title),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(message),
-                const SizedBox(height: 16),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Theme.of(
-                      dialogContext,
-                    ).colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(8),
+            // The content scrolls on a short screen; the result stays on top.
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (notice case final notice?) ...[
+                    Text(
+                      notice,
+                      key: const ValueKey('extension-verification-notice'),
+                      style: Theme.of(dialogContext).textTheme.bodyMedium
+                          ?.copyWith(
+                            color: noticeIsError
+                                ? Theme.of(dialogContext).colorScheme.error
+                                : Theme.of(
+                                    dialogContext,
+                                  ).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  Text(
+                    requestedBy,
+                    style: Theme.of(dialogContext).textTheme.labelLarge,
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: SelectableText(
-                      authUri.toString(),
-                      maxLines: 4,
-                      minLines: 1,
+                  const SizedBox(height: 8),
+                  Text(message),
+                  const SizedBox(height: 16),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Theme.of(
+                        dialogContext,
+                      ).colorScheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: SelectableText(
+                        authUri.toString(),
+                        maxLines: 4,
+                        minLines: 1,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             actions: [
               ExpressiveButton(
@@ -396,13 +498,10 @@ Future<bool> showExtensionVerificationHelpDialog(
                         Clipboard.setData(
                           ClipboardData(text: authUri.toString()),
                         );
-                        ScaffoldMessenger.maybeOf(dialogContext)?.showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              dialogL10n.extensionVerificationLinkCopied,
-                            ),
-                          ),
-                        );
+                        setDialogState(() {
+                          notice = dialogL10n.extensionVerificationLinkCopied;
+                          noticeIsError = false;
+                        });
                       },
                 child: Text(dialogL10n.extensionVerificationCopyLink),
               ),
@@ -414,14 +513,21 @@ Future<bool> showExtensionVerificationHelpDialog(
                 onPressed: clipboardGrantInFlight
                     ? null
                     : () async {
-                        setDialogState(() => clipboardGrantInFlight = true);
-                        await _completeSessionGrantFromClipboard(
+                        setDialogState(() {
+                          clipboardGrantInFlight = true;
+                          notice = null;
+                        });
+                        final error = await _completeSessionGrantFromClipboard(
                           dialogContext,
                           extensionId,
                           authUri,
                         );
                         if (dialogContext.mounted) {
-                          setDialogState(() => clipboardGrantInFlight = false);
+                          setDialogState(() {
+                            clipboardGrantInFlight = false;
+                            notice = error;
+                            noticeIsError = true;
+                          });
                         }
                       },
                 child: Text(dialogL10n.extensionVerificationPasteCallback),
@@ -453,64 +559,49 @@ Future<bool> showExtensionVerificationHelpDialog(
   return true;
 }
 
-Future<void> _completeSessionGrantFromClipboard(
+/// Completes the grant from a pasted callback. Returns why it did not, for
+/// the help dialog that stays open; success closes it and shows on the page.
+Future<String?> _completeSessionGrantFromClipboard(
   BuildContext context,
   String extensionId,
   Uri verificationUri,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
+  final l10n = context.l10n;
   try {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim() ?? '';
     final parsed = parseExtensionSessionGrantCallback(text);
-    if (parsed == null) {
-      messenger?.showSnackBar(
-        const SnackBar(content: Text('No verification callback found')),
-      );
-      return;
-    }
+    if (parsed == null) return l10n.extensionVerificationNoCallback;
 
     final expectedState = extensionCallbackStateFromVerificationUri(
       verificationUri,
     );
     if (expectedState == null || parsed.state != expectedState) {
-      messenger?.showSnackBar(
-        const SnackBar(
-          content: Text('This callback does not match the active verification'),
-        ),
-      );
-      return;
+      return l10n.extensionVerificationCallbackMismatch;
     }
 
     final success = await PlatformBridge.completeExtensionSessionGrant(
       extensionId.trim(),
       parsed.grant,
     );
-    if (!context.mounted) return;
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(
-          success ? 'Verification completed' : 'Verification failed',
-        ),
-      ),
-    );
+    if (!success) return l10n.extensionVerificationFailed;
+    if (context.mounted) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text(l10n.extensionVerificationCompleted)),
+      );
+    }
+    return null;
   } catch (e) {
-    if (!context.mounted) return;
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(
-          'Verification callback failed: ${context.friendlyError(e)}',
-        ),
-      ),
-    );
+    if (!context.mounted) return null;
+    return l10n.extensionVerificationCallbackError(context.friendlyError(e));
   }
 }
 
-/// Opens an extension auth/verification page. On iOS this prefers an
-/// ASWebAuthenticationSession, which captures the spotiflac:// callback
-/// in-process — required for environments where the app's URL scheme is not
-/// registered with the OS (sideload containers like LiveContainer) and nicer
-/// everywhere else (the sheet closes itself once the challenge completes).
+/// Opens an extension auth/verification page using the browser preference.
+/// In-app HTTPS verification on iOS uses ASWebAuthenticationSession to capture
+/// the mornye:// callback even when the app's URL scheme is not registered
+/// with the OS (sideload containers like LiveContainer).
 Future<bool> launchExtensionAuthUrl(Uri uri, {required String browserMode}) {
   return _launchVerificationUrl(uri, browserMode);
 }
@@ -520,23 +611,18 @@ Future<bool> _launchVerificationUrl(
   String browserMode, {
   Future<void>? cancellationSignal,
 }) async {
+  // The address comes from an extension. Anything but a web page could open
+  // a local file or another app.
+  if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+    _log.w('Refused a verification address that is not a secure web page');
+    return false;
+  }
   var cancelled = false;
   if (cancellationSignal != null) {
     unawaited(cancellationSignal.then((_) => cancelled = true));
   }
-  if (Platform.isIOS && uri.scheme == 'https') {
-    try {
-      if (await PlatformBridge.startIosWebAuthSession(uri.toString())) {
-        return true;
-      }
-      _log.w('Web auth session did not start, falling back to browser');
-    } catch (e) {
-      _log.w('Web auth session failed, falling back to browser: $e');
-    }
-  }
-
   // Desktop has no in-app browser or web auth session: the system browser
-  // opens the page and returns through the registered spotiflac:// scheme
+  // opens the page and returns through the registered mornye:// scheme
   // (DesktopDeepLinks hands the callback to the backend).
   if (isDesktopPlatform) {
     if (cancelled) return false;
@@ -558,6 +644,18 @@ Future<bool> _launchVerificationUrl(
 
   for (final mode in [firstMode, fallbackMode]) {
     if (cancelled) return false;
+    if (mode == LaunchMode.inAppBrowserView &&
+        defaultTargetPlatform == TargetPlatform.iOS) {
+      try {
+        if (await PlatformBridge.startIosWebAuthSession(uri.toString())) {
+          return true;
+        }
+        _log.w('Web auth session did not start, falling back to browser');
+      } catch (e) {
+        _log.w('Web auth session failed, falling back to browser');
+      }
+      if (cancelled) return false;
+    }
     try {
       if (await launchUrl(uri, mode: mode)) return true;
     } on PlatformException catch (error) {

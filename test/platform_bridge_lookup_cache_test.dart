@@ -5,11 +5,11 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
@@ -38,7 +38,7 @@ void main() {
       count,
       (index) => {
         'id': 'track-$index',
-        'name': 'Lagu $index — 日本語',
+        'name': 'Song $index · 日本語',
         'external_links': {'example': 'https://example.invalid/track/$index'},
       },
     ),

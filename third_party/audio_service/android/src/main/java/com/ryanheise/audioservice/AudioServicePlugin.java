@@ -1,6 +1,7 @@
 package com.ryanheise.audioservice;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -27,6 +28,7 @@ import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,6 +71,69 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
             throw new IllegalStateException("Flutter engine arguments must be set before engine creation");
         }
         flutterEngineArguments = arguments.clone();
+    }
+
+    /** Configures each shared engine after it is created and before Dart starts. */
+    public interface FlutterEngineConfigurator {
+        void configure(Context applicationContext, FlutterEngine engine);
+    }
+
+    private static FlutterEngineConfigurator flutterEngineConfigurator;
+
+    /** Maps the host's notification icon names to resource IDs kept by its shrinker. */
+    public interface ResourceResolver {
+        int resolve(String resource);
+    }
+
+    private static ResourceResolver resourceResolver;
+
+    public static void setResourceResolver(ResourceResolver resolver) {
+        resourceResolver = resolver;
+    }
+
+    /**
+     * Maps a queue item's artwork URI to one other apps can load, or answers
+     * null to keep it. Only the session queue's descriptions use the result;
+     * the item's metadata keeps its own artwork.
+     */
+    public interface QueueArtResolver {
+        Uri resolve(Uri artUri);
+    }
+
+    private static volatile QueueArtResolver queueArtResolver;
+
+    public static void setQueueArtResolver(QueueArtResolver resolver) {
+        queueArtResolver = resolver;
+    }
+
+    static int resolveResourceId(Context context, String resource) {
+        if (resource == null) return 0;
+        if (resourceResolver != null) {
+            int id = resourceResolver.resolve(resource);
+            if (id != 0) return id;
+        }
+        switch (resource) {
+        case "drawable/audio_service_stop": return R.drawable.audio_service_stop;
+        case "drawable/audio_service_pause": return R.drawable.audio_service_pause;
+        case "drawable/audio_service_play_arrow": return R.drawable.audio_service_play_arrow;
+        case "drawable/audio_service_fast_rewind": return R.drawable.audio_service_fast_rewind;
+        case "drawable/audio_service_skip_next": return R.drawable.audio_service_skip_next;
+        case "drawable/audio_service_skip_previous": return R.drawable.audio_service_skip_previous;
+        case "drawable/audio_service_fast_forward": return R.drawable.audio_service_fast_forward;
+        case "mipmap/ic_launcher": return context.getApplicationInfo().icon;
+        default: return 0;
+        }
+    }
+
+    /**
+     * Registers app channels on the shared engine whichever component creates
+     * it. A media browser can start the engine without an Activity.
+     */
+    public static synchronized void setFlutterEngineConfigurator(FlutterEngineConfigurator configurator) {
+        if (FlutterEngineCache.getInstance().get(flutterEngineId) != null) {
+            throw new IllegalStateException("The Flutter engine configurator must be set before engine creation");
+        }
+        flutterEngineConfigurator = configurator;
     }
 
     /** Must be called BEFORE any FlutterEngine is created. e.g. in Application class. */
@@ -118,6 +183,9 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                 initialRoute = "/";
             }
             flutterEngine.getNavigationChannel().setInitialRoute(initialRoute);
+            if (flutterEngineConfigurator != null) {
+                flutterEngineConfigurator.configure(context.getApplicationContext(), flutterEngine);
+            }
             flutterEngine.getDartExecutor().executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault());
             FlutterEngineCache.getInstance().put(flutterEngineId, flutterEngine);
         }
@@ -126,7 +194,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
     public static synchronized void disposeFlutterEngine() {
         for (ClientInterface clientInterface : clientInterfaces) {
-            if (clientInterface.activity != null) {
+            if (clientInterface.getActivity() != null) {
                 // Don't destroy the engine if a new activity started and
                 // bound to the service in the time since the previous activity
                 // unbound from it.
@@ -142,6 +210,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
     private static final String CHANNEL_CLIENT = "com.ryanheise.audio_service.client.methods";
     private static final String CHANNEL_HANDLER = "com.ryanheise.audio_service.handler.methods";
+    private static final String CHANNEL_BROWSER_START = "com.ryanheise.audio_service.browser.start";
     private static final String DESCRIPTION_METADATA = "com.ryanheise.audio_service.metadata";
 
     private static final Set<ClientInterface> clientInterfaces = new HashSet<>();
@@ -228,7 +297,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
             try {
                 MediaSessionCompat.Token token = mediaBrowser.getSessionToken();
                 mediaController = new MediaControllerCompat(applicationContext, token);
-                Activity activity = mainClientInterface != null ? mainClientInterface.activity : null;
+                Activity activity = mainClientInterface != null ? mainClientInterface.getActivity() : null;
                 if (activity != null) {
                     MediaControllerCompat.setMediaController(activity, mediaController);
                 }
@@ -301,6 +370,8 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
             disconnect();
         }
         clientInterfaces.remove(clientInterface);
+        if (mainClientInterface == clientInterface) mainClientInterface = null;
+        clientInterface.setActivity(null);
         clientInterface.setContext(null);
         clientInterface = null;
         applicationContext = null;
@@ -309,6 +380,10 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
             System.out.println("### destroying audio handler interface");
             audioHandlerInterface.destroy();
             audioHandlerInterface = null;
+            flutterReady = false;
+            // The listener belongs to this engine. A service can be recreated
+            // while its Activity keeps the engine and handler alive.
+            AudioService.init(null);
         }
         flutterPluginBinding = null;
     }
@@ -328,13 +403,13 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         mainClientInterface = clientInterface;
         registerOnNewIntentListener();
         if (mediaController != null) {
-            MediaControllerCompat.setMediaController(mainClientInterface.activity, mediaController);
+            MediaControllerCompat.setMediaController(binding.getActivity(), mediaController);
         }
         if (mediaBrowser == null) {
             connect();
         }
 
-        Activity activity = mainClientInterface.activity;
+        Activity activity = binding.getActivity();
         if (clientInterface.wasLaunchedFromRecents()) {
             // We do this to avoid using the old intent.
             activity.setIntent(new Intent(Intent.ACTION_MAIN));
@@ -386,7 +461,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
     }
 
     private void disconnect() {
-        Activity activity = mainClientInterface != null ? mainClientInterface.activity : null;
+        Activity activity = mainClientInterface != null ? mainClientInterface.getActivity() : null;
         if (activity != null) {
             // Since the activity enters paused state, we set the intent with ACTION_MAIN.
             activity.setIntent(new Intent(Intent.ACTION_MAIN));
@@ -404,23 +479,25 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
     private void registerOnNewIntentListener() {
         activityPluginBinding.addOnNewIntentListener(newIntentListener = (intent) -> {
-            clientInterface.activity.setIntent(intent);
+            Activity activity = clientInterface.getActivity();
+            if (activity == null) return false;
+            activity.setIntent(intent);
             sendNotificationClicked();
             return true;
         });
     }
 
     private void sendNotificationClicked() {
-        Activity activity = clientInterface.activity;
-        if (audioHandlerInterface != null && activity.getIntent().getAction() != null) {
+        Activity activity = clientInterface.getActivity();
+        if (activity != null && audioHandlerInterface != null && activity.getIntent().getAction() != null) {
             boolean clicked = activity.getIntent().getAction().equals(AudioService.NOTIFICATION_CLICK_ACTION);
             audioHandlerInterface.invokeMethod("onNotificationClicked", mapOf("clicked", clicked));
         }
     }
 
     private static class ClientInterface implements MethodCallHandler {
-        private Context context;
-        private Activity activity;
+        private Application context;
+        private WeakReference<Activity> activity = new WeakReference<>(null);
         public final BinaryMessenger messenger;
         private final MethodChannel channel;
         private boolean wrongEngineDetected;
@@ -445,11 +522,15 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         }
 
         private void setContext(Context context) {
-            this.context = context;
+            this.context = context == null ? null : (Application) context.getApplicationContext();
         }
 
         private void setActivity(Activity activity) {
-            this.activity = activity;
+            this.activity = new WeakReference<>(activity);
+        }
+
+        private Activity getActivity() {
+            return activity.get();
         }
 
         public void setWrongEngineDetected(boolean value) {
@@ -462,7 +543,8 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
         // See: https://stackoverflow.com/questions/13135545/android-activity-is-using-old-intent-if-launching-app-from-recent-task
         protected boolean wasLaunchedFromRecents() {
-            return (activity.getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY;
+            Activity activity = getActivity();
+            return activity != null && (activity.getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY;
         }
 
         @Override
@@ -493,6 +575,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                     config.artDownscaleWidth = configMap.get("artDownscaleWidth") != null ? (Integer)configMap.get("artDownscaleWidth") : -1;
                     config.artDownscaleHeight = configMap.get("artDownscaleHeight") != null ? (Integer)configMap.get("artDownscaleHeight") : -1;
                     config.setBrowsableRootExtras((Map<?,?>)configMap.get("androidBrowsableRootExtras"));
+                    Activity activity = getActivity();
                     if (activity != null) {
                         config.activityClassName = activity.getClass().getName();
                     }
@@ -534,6 +617,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         private final Handler handler = new Handler(Looper.getMainLooper());
         private final ExecutorService mediaWorker = Executors.newSingleThreadExecutor();
         private volatile boolean destroyed;
+        private boolean browserStartPending;
         private List<MethodInvocation> methodInvocationQueue = new LinkedList<MethodInvocation>();
 
         public AudioHandlerInterface(BinaryMessenger messenger) {
@@ -558,34 +642,73 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
         @Override
         public void onLoadChildren(final String parentMediaId, final MediaBrowserServiceCompat.Result<List<MediaBrowserCompat.MediaItem>> result, Bundle options) {
-            if (audioHandlerInterface != null) {
-                Map<String, Object> args = new HashMap<>();
-                args.put("parentMediaId", parentMediaId);
-                args.put("options", bundleToMap(options));
-                audioHandlerInterface.invokeMethod("getChildren", args, new MethodChannel.Result() {
+            if (destroyed) {
+                result.sendResult(null);
+                return;
+            }
+            Map<String, Object> args = new HashMap<>();
+            args.put("parentMediaId", parentMediaId);
+            args.put("options", bundleToMap(options));
+            result.detach();
+            invokeMethod("getChildren", args, new MethodChannel.Result() {
+                @Override
+                public void error(String errorCode, String errorMessage, Object errorDetails) {
+                    Log.w("AudioService", "Could not load browser children: " + errorCode + " " + errorMessage);
+                    result.sendResult(null);
+                }
+
+                @Override
+                public void notImplemented() {
+                    result.sendResult(null);
+                }
+
+                @Override
+                public void success(Object obj) {
+                    List<MediaBrowserCompat.MediaItem> mediaItems = new ArrayList<>();
+                    try {
+                        Map<?, ?> response = (Map<?, ?>)obj;
+                        @SuppressWarnings("unchecked") List<Map<?, ?>> rawMediaItems = (List<Map<?, ?>>)response.get("children");
+                        for (Map<?, ?> rawMediaItem : rawMediaItems) {
+                            mediaItems.add(rawToMediaItem(rawMediaItem));
+                        }
+                    } catch (RuntimeException e) {
+                        Log.w("AudioService", "Could not build browser children", e);
+                        result.sendResult(null);
+                        return;
+                    }
+                    result.sendResult(mediaItems);
+                }
+            });
+            if (!flutterReady && !browserStartPending) {
+                // The phone can already be open with no restored queue. In
+                // that case Dart initializes playback only when it is needed.
+                browserStartPending = true;
+                new MethodChannel(messenger, CHANNEL_BROWSER_START).invokeMethod("start", null, new Result() {
                     @Override
-                    public void error(String errorCode, String errorMessage, Object errorDetails) {
-                        result.sendError(new Bundle());
+                    public void success(Object value) {
+                        browserStartPending = false;
+                    }
+
+                    @Override
+                    public void error(String code, String message, Object details) {
+                        browserStartPending = false;
+                        failPendingBrowses();
                     }
 
                     @Override
                     public void notImplemented() {
-                        result.sendError(new Bundle());
-                    }
-
-                    @Override
-                    public void success(Object obj) {
-                        Map<?, ?> response = (Map<?, ?>)obj;
-                        @SuppressWarnings("unchecked") List<Map<?, ?>> rawMediaItems = (List<Map<?, ?>>)response.get("children");
-                        List<MediaBrowserCompat.MediaItem> mediaItems = new ArrayList<>();
-                        for (Map<?, ?> rawMediaItem : rawMediaItems) {
-                            mediaItems.add(rawToMediaItem(rawMediaItem));
-                        }
-                        result.sendResult(mediaItems);
+                        error("unavailable", null, null);
                     }
                 });
             }
-            result.detach();
+        }
+
+        private void failPendingBrowses() {
+            methodInvocationQueue.removeIf(call -> {
+                if (!"getChildren".equals(call.method)) return false;
+                call.result.error("unavailable", "Playback service unavailable", null);
+                return true;
+            });
         }
 
         @Override
@@ -732,7 +855,9 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
         @Override
         public void onAddQueueItemAt(MediaDescriptionCompat description, int index) {
-            invokeMediaItemMethod("insertQueueItem", description, index);
+            AudioService service = AudioService.instance;
+            invokeMediaItemMethod("insertQueueItem", description,
+                    service == null ? index : service.queueIndexForPosition(index));
         }
 
         @Override
@@ -743,7 +868,12 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         private void invokeMediaItemMethod(String method, MediaDescriptionCompat description, Integer index) {
             MediaMetadataCompat metadata = AudioService.getMediaMetadata(description.getMediaId());
             if (metadata == null && description.getExtras() != null) {
-                metadata = description.getExtras().getParcelable(DESCRIPTION_METADATA);
+                Object stored = description.getExtras().getParcelable(DESCRIPTION_METADATA);
+                if (stored instanceof android.media.MediaMetadata) {
+                    metadata = MediaMetadataCompat.fromMediaMetadata(stored);
+                } else if (stored instanceof MediaMetadataCompat) {
+                    metadata = (MediaMetadataCompat)stored;
+                }
             }
             if (metadata != null) {
                 sendMediaItemMethod(method, mediaMetadata2raw(metadata), index);
@@ -772,7 +902,9 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
         @Override
         public void onRemoveQueueItemAt(int index) {
-            invokeMethod("removeQueueItemAt", mapOf("index", index));
+            AudioService service = AudioService.instance;
+            invokeMethod("removeQueueItemAt", mapOf("index",
+                    service == null ? index : service.queueIndexForPosition(index)));
         }
 
         @Override
@@ -1068,6 +1200,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
 
         private void destroy() {
             destroyed = true;
+            failPendingBrowses();
             channel.setMethodCallHandler(null);
             mediaWorker.shutdown();
             if (silenceAudioTrack != null)
@@ -1182,10 +1315,6 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         return raw;
     }
 
-    private static MediaMetadataCompat createMediaMetadata(Map<?, ?> rawMediaItem) {
-        return createMediaMetadata(rawMediaItem, AudioService.instance);
-    }
-
     private static MediaMetadataCompat createMediaMetadata(Map<?, ?> rawMediaItem, AudioService service) {
        //noinspection unchecked
        return service.createMediaMetadata(
@@ -1235,13 +1364,18 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
     }
 
     private static MediaBrowserCompat.MediaItem rawToMediaItem(Map<?, ?> rawMediaItem) {
-        MediaMetadataCompat mediaMetadata = createMediaMetadata(rawMediaItem);
+        return rawToMediaItem(rawMediaItem, AudioService.instance);
+    }
+
+    static MediaBrowserCompat.MediaItem rawToMediaItem(Map<?, ?> rawMediaItem, AudioService service) {
+        MediaMetadataCompat mediaMetadata = createMediaMetadata(rawMediaItem, service);
         MediaDescriptionCompat description = addExtrasToMediaDescription(mediaMetadata.getDescription(), (Map<?, ?>)rawMediaItem.get("extras"));
         // Browser descriptions can outlive the bounded server cache. Keep their
         // metadata with the returned item instead of retaining every browsed ID.
         Bundle extras = new Bundle();
         if (description.getExtras() != null) extras.putAll(description.getExtras());
-        extras.putParcelable(DESCRIPTION_METADATA, mediaMetadata);
+        // Other processes can only be expected to load framework parcelables.
+        extras.putParcelable(DESCRIPTION_METADATA, (android.media.MediaMetadata)mediaMetadata.getMediaMetadata());
         description = new MediaDescriptionCompat.Builder()
                 .setMediaId(description.getMediaId())
                 .setTitle(description.getTitle())
@@ -1262,11 +1396,37 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         for (Map<?, ?> rawMediaItem : rawQueue) {
             MediaMetadataCompat mediaMetadata = createMediaMetadata(rawMediaItem, service);
             metadata.put(mediaMetadata.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID), mediaMetadata);
-            MediaDescriptionCompat description = addExtrasToMediaDescription(mediaMetadata.getDescription(), (Map<?, ?>)rawMediaItem.get("extras"));
-            queue.add(new MediaSessionCompat.QueueItem(description, i));
+            Map<?, ?> extras = (Map<?, ?>)rawMediaItem.get("extras");
+            MediaDescriptionCompat description = addExtrasToMediaDescription(mediaMetadata.getDescription(), extras);
+            queue.add(new MediaSessionCompat.QueueItem(withQueueArt(description), QueueItemIndex.fromExtras(extras, i)));
             i++;
         }
         return queue;
+    }
+
+    /** A copy of a queue description with the artwork the queue art resolver maps it to. */
+    private static MediaDescriptionCompat withQueueArt(MediaDescriptionCompat description) {
+        QueueArtResolver resolver = queueArtResolver;
+        Uri art = description.getIconUri();
+        if (resolver == null || art == null) return description;
+        Uri shared;
+        try {
+            shared = resolver.resolve(art);
+        } catch (RuntimeException e) {
+            Log.w("AudioServicePlugin", "Queue artwork kept as it is", e);
+            return description;
+        }
+        if (shared == null || shared.equals(art)) return description;
+        return new MediaDescriptionCompat.Builder()
+                .setMediaId(description.getMediaId())
+                .setTitle(description.getTitle())
+                .setSubtitle(description.getSubtitle())
+                .setDescription(description.getDescription())
+                .setIconBitmap(description.getIconBitmap())
+                .setIconUri(shared)
+                .setMediaUri(description.getMediaUri())
+                .setExtras(description.getExtras())
+                .build();
     }
 
     public static Long getLong(Object o) {

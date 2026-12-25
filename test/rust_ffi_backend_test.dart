@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/services/backend/ffi_backend_transport.dart';
-import 'package:spotiflac/services/backend/native_backend_transport.dart';
-import 'package:spotiflac/services/backend/rust_ffi_backend.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/services/backend/ffi_backend_transport.dart';
+import 'package:mornye/services/backend/native_backend_transport.dart';
+import 'package:mornye/services/backend/rust_ffi_backend.dart';
 
 class _Call {
   _Call(this.id, this.method, this.args, this.bytes);
@@ -372,19 +373,51 @@ void main() {
     );
   });
 
+  test('starts again after a failed start', () async {
+    var attempts = 0;
+    final retrying = RustFfiBackend(
+      openTransport: () => transport,
+      loadConfig: () async {
+        if (++attempts == 1) throw StateError('folder unavailable');
+        return _config;
+      },
+    );
+    transport.responder = (call) =>
+        transport.sendJson(call.id, NativeMessageKind.result, 'ok');
+    await expectLater(
+      retrying.invokeMethod<String>('first'),
+      throwsA(isA<StateError>()),
+    );
+    expect(await retrying.invokeMethod<String>('second'), 'ok');
+    expect(attempts, 2);
+    expect(transport.configs, hasLength(1));
+  });
+
+  test('config falls back to app support without a Documents folder', () async {
+    final config = await DesktopBackendConfig.resolve(
+      ffmpegPath: '/bin/ffmpeg',
+      ffprobePath: '/bin/ffprobe',
+      supportDirectory: () async => Directory('/support'),
+      documentsDirectory: () async =>
+          throw const FileSystemException('Unable to get documents directory'),
+      temporaryDirectory: () async => Directory('/tmp'),
+    );
+    expect(config.appSupportDir, '/support');
+    expect(config.documentsDir, '/support');
+    expect(config.tempDir, '/tmp');
+  });
+
   group('library location', () {
     test('prefers the environment override', () {
       expect(
         desktopBackendLibraryCandidates(
-          environment: {
-            'SPOTIFLAC_DESKTOP_LIB': '/dev/libspotiflac_desktop.dylib',
-          },
+          environment: {'MORNYE_DESKTOP_LIB': '/dev/libmornye_desktop.dylib'},
           operatingSystem: 'macos',
-          executable: '/Applications/SpotiFLAC.app/Contents/MacOS/SpotiFLAC',
+          executable: '/Applications/Mornye.app/Contents/MacOS/Mornye',
         ),
         [
-          '/dev/libspotiflac_desktop.dylib',
-          '/Applications/SpotiFLAC.app/Contents/Frameworks/libspotiflac_desktop.dylib',
+          '/dev/libmornye_desktop.dylib',
+          '/Applications/Mornye.app/Contents/Frameworks/libmornye_desktop.dylib',
         ],
       );
     });
@@ -394,17 +427,17 @@ void main() {
         desktopBackendLibraryCandidates(
           environment: const {},
           operatingSystem: 'windows',
-          executable: r'C:\Program Files\SpotiFLAC\spotiflac.exe',
+          executable: r'C:\Program Files\Mornye\mornye.exe',
         ),
-        [r'C:\Program Files\SpotiFLAC\spotiflac_desktop.dll'],
+        [r'C:\Program Files\Mornye\mornye_desktop.dll'],
       );
       expect(
         desktopBackendLibraryCandidates(
           environment: const {},
           operatingSystem: 'linux',
-          executable: '/opt/spotiflac/spotiflac',
+          executable: '/opt/mornye/mornye',
         ),
-        ['/opt/spotiflac/lib/libspotiflac_desktop.so'],
+        ['/opt/mornye/lib/libmornye_desktop.so'],
       );
     });
   });

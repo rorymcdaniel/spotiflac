@@ -1,7 +1,7 @@
 part of 'listening_rewind_screen.dart';
 
 /// Colors of one slide. Material cycles through the tonal containers;
-/// SpotiFLAC stays dark over blurred artwork.
+/// Mornye stays dark over blurred artwork.
 class _RewindPalette {
   const _RewindPalette(this.background, this.foreground, this.accent);
 
@@ -10,7 +10,7 @@ class _RewindPalette {
     int index,
     ListeningRewind rewind,
   ) {
-    if (context.isSpotiFLAC) {
+    if (context.isMornye) {
       return _RewindPalette(
         Colors.black,
         Colors.white,
@@ -412,7 +412,7 @@ class _RewindSlide extends StatelessWidget {
   }
 }
 
-/// Artwork the SpotiFLAC backdrop shows behind [slide].
+/// Artwork the Mornye backdrop shows behind [slide].
 String? _slideArtwork(_Slide slide, ListeningRewind rewind) => switch (slide) {
   _Slide.topArtist ||
   _Slide.artists ||
@@ -429,37 +429,60 @@ String? _slideArtwork(_Slide slide, ListeningRewind rewind) => switch (slide) {
 /// One background behind every slide, so colors blend while swiping.
 ///
 /// Material floats large expressive shapes that drift, turn and follow the
-/// swipe. SpotiFLAC cross-fades the slides' blurred artwork while it slowly
+/// swipe. Mornye cross-fades the slides' blurred artwork while it slowly
 /// zooms. Reduced motion keeps the shapes and artwork still.
+///
+/// The drift advances on the 30 Hz decorative clock. Each artwork blurs once
+/// into a quarter-resolution image that the zoom and cross-fade then move;
+/// [capturing] blurs it live so a shared image keeps the full blur.
 class _RewindBackdrop extends StatefulWidget {
   const _RewindBackdrop({
     required this.pages,
     required this.palettes,
     required this.artworks,
+    this.capturing = false,
   });
 
   final PageController pages;
   final List<_RewindPalette> palettes;
   final List<String?> artworks;
+  final bool capturing;
 
   @override
   State<_RewindBackdrop> createState() => _RewindBackdropState();
 }
 
-class _RewindBackdropState extends State<_RewindBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final _ambient = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 24),
-  );
+class _RewindBackdropState extends State<_RewindBackdrop> {
+  final _ambient = DecorativePhase(const Duration(seconds: 24));
+  late Listenable _backdropListenable = Listenable.merge([
+    widget.pages,
+    _ambient,
+  ]);
+  // One instance per artwork keeps its settled blur across the drift ticks.
+  final _artwork = <String, Widget>{};
+  ColorScheme? _artworkColors;
+
+  @override
+  void didUpdateWidget(covariant _RewindBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.pages, widget.pages)) {
+      _backdropListenable = Listenable.merge([widget.pages, _ambient]);
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
       _ambient.stop();
-    } else if (!_ambient.isAnimating) {
-      _ambient.repeat();
+    } else {
+      _ambient.start();
+    }
+    final colors = Theme.of(context).colorScheme;
+    if (colors != _artworkColors) {
+      _artworkColors = colors;
+      _artwork.clear();
     }
   }
 
@@ -481,7 +504,7 @@ class _RewindBackdropState extends State<_RewindBackdrop>
   Widget build(BuildContext context) => ExcludeSemantics(
     child: RepaintBoundary(
       child: AnimatedBuilder(
-        animation: Listenable.merge([widget.pages, _ambient]),
+        animation: _backdropListenable,
         builder: (context, _) {
           final last = widget.palettes.length - 1;
           final page = _page.clamp(0.0, last.toDouble());
@@ -489,8 +512,8 @@ class _RewindBackdropState extends State<_RewindBackdrop>
           final to = math.min(from + 1, last);
           final blend = page - from;
           final t = _ambient.value * 2 * math.pi;
-          return context.isSpotiFLAC
-              ? _spotiflac(from, to, blend, t)
+          return context.isMornye
+              ? _mornye(from, to, blend, t)
               : _material(from, to, blend, page, t);
         },
       ),
@@ -505,7 +528,7 @@ class _RewindBackdropState extends State<_RewindBackdrop>
     // Each shape drifts on its own orbit, turns slowly, and leans into the
     // swipe so the background feels continuous across slides.
     Widget shape({
-      required M3EShapeKind kind,
+      required AppShapes kind,
       required double size,
       required Alignment alignment,
       required Offset orbit,
@@ -579,17 +602,19 @@ class _RewindBackdropState extends State<_RewindBackdrop>
     );
   }
 
-  Widget _spotiflac(int from, int to, double blend, double t) {
+  Widget _mornye(int from, int to, double blend, double t) {
     Widget artwork(String? uri, double opacity) => uri == null || opacity <= 0
         ? const SizedBox.shrink()
         : Opacity(
+            key: ValueKey(uri),
             opacity: opacity,
             child: Transform.scale(
               // A slow Ken Burns drift.
               scale: 1.15 + 0.06 * math.sin(t),
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 48, sigmaY: 48),
-                child: PlayerArtwork(
+              child: SettledBlur(
+                sigma: 48,
+                resolution: widget.capturing ? 1 : 0.25,
+                child: _artwork[uri] ??= PlayerArtwork(
                   artUri: uri,
                   colorScheme: Theme.of(context).colorScheme,
                   cacheWidth: 200,

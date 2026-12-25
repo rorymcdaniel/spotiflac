@@ -5,7 +5,7 @@ use std::collections::HashSet;
 pub const DEFAULT_PROVIDERS: &[&str] = &[
     "apple_music",
     "lrcred",
-    "spotiflac_lyrics",
+    "mornye_lyrics",
     "lyricsplus",
     "lrclib",
 ];
@@ -14,7 +14,7 @@ pub const BUILTIN_PROVIDERS: &[&str] = &[
     "netease",
     "musixmatch",
     "apple_music",
-    "spotiflac_lyrics",
+    "mornye_lyrics",
     "qqmusic",
     "spotify",
     "deezer",
@@ -34,6 +34,10 @@ pub struct FetchOptions {
     pub apple_elrc_word_sync: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub musixmatch_language: String,
+    /// Choose the provider result with the best timing (word, then line,
+    /// then plain) instead of the first provider that has lyrics. Provider
+    /// order still breaks ties.
+    pub prefer_best_timing: bool,
 }
 
 crate::json::lenient_deserialize!(FetchOptions {
@@ -42,6 +46,7 @@ crate::json::lenient_deserialize!(FetchOptions {
     "multi_person_word_by_word" => multi_person_word_by_word,
     "apple_elrc_word_sync" => apple_elrc_word_sync,
     "musixmatch_language" => musixmatch_language,
+    "prefer_best_timing" => prefer_best_timing,
 });
 
 impl Default for FetchOptions {
@@ -52,6 +57,7 @@ impl Default for FetchOptions {
             multi_person_word_by_word: true,
             apple_elrc_word_sync: false,
             musixmatch_language: String::new(),
+            prefer_best_timing: true,
         }
     }
 }
@@ -115,7 +121,7 @@ pub fn available_providers() -> Vec<AvailableProvider> {
             "Apple Music synced lyrics via Paxsenix",
         ),
         (
-            "spotiflac_lyrics",
+            "mornye_lyrics",
             "Zarz-LRC",
             false,
             "Word-by-word Apple Music lyrics from Zarz-LRC",
@@ -181,7 +187,7 @@ pub fn normalize_provider_order(providers: &[String]) -> Vec<String> {
         .map(|name| lowercase(name.trim()))
         .map(|name| {
             if name == "spotiflac_lyrics" {
-                "spotiflac_lyrics".into()
+                "mornye_lyrics".into()
             } else {
                 name
             }
@@ -205,7 +211,7 @@ pub fn resolve_order(configured: &[String], extensions: &[String]) -> Vec<String
         .iter()
         .map(|name| {
             if name == "spotiflac_lyrics" {
-                "spotiflac_lyrics"
+                "mornye_lyrics"
             } else {
                 name.as_str()
             }
@@ -227,7 +233,7 @@ pub fn cache_key(
     let mut extensions: Vec<_> = extensions.iter().map(|id| lowercase(id.trim())).collect();
     extensions.sort();
     format!(
-        "{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}|{}",
         spotify_id.trim(),
         lowercase(artist.trim()),
         lowercase(track.trim()),
@@ -238,7 +244,10 @@ pub fn cache_key(
         options.include_romanization_netease,
         options.multi_person_word_by_word,
         options.apple_elrc_word_sync,
-        options.musixmatch_language
+        options.musixmatch_language,
+        // The timing choice can pick another provider's result. The extra
+        // field also retires results cached before the choice existed.
+        options.prefer_best_timing
     )
 }
 
@@ -250,21 +259,40 @@ mod tests {
     fn legacy_lyrics_provider_id_resolves_to_current_id_without_duplicates() {
         let configured = vec![
             " SPOTIFLAC_LYRICS ".into(),
-            "spotiflac_lyrics".into(),
+            "mornye_lyrics".into(),
             "lrclib".into(),
         ];
         assert_eq!(
             normalize_provider_order(&configured),
-            ["spotiflac_lyrics", "lrclib"]
+            ["mornye_lyrics", "lrclib"]
         );
         assert_eq!(
             resolve_order(&["spotiflac_lyrics".into()], &[]),
-            ["spotiflac_lyrics"]
+            ["mornye_lyrics"]
         );
         assert!(
             available_providers()
                 .iter()
-                .any(|p| p.id == "spotiflac_lyrics")
+                .any(|p| p.id == "mornye_lyrics")
         );
+    }
+
+    #[test]
+    fn best_timing_is_the_default_and_changes_the_cache_key() {
+        let mut options = FetchOptions::default();
+        assert!(options.prefer_best_timing);
+        let key =
+            |options: &FetchOptions| cache_key("", "Song", "Artist", 180.0, &[], &[], options);
+        let best = key(&options);
+        options
+            .update_json(r#"{"prefer_best_timing":false}"#)
+            .unwrap();
+        assert!(!options.prefer_best_timing);
+        assert_ne!(key(&options), best);
+        // A partial update of another option keeps the choice.
+        options
+            .update_json(r#"{"musixmatch_language":"id"}"#)
+            .unwrap();
+        assert!(!options.prefer_best_timing);
     }
 }

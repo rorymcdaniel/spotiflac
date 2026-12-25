@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/services/library_search.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/services/library_search.dart';
 
 typedef PlaylistSearchEntry = ({
   String id,
@@ -30,7 +30,7 @@ Future<List<LibrarySearchHit>> searchLibraryPlaylists({
         (
           id: playlist.id,
           name: playlist.name,
-          cover: playlist.coverImagePath ?? playlist.previewCover,
+          cover: playlist.coverImagePath ?? playlist.firstSongCover,
           trackCount: playlist.trackCount,
         ),
     ],

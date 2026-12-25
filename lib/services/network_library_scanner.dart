@@ -6,14 +6,15 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/services/library_database_models.dart';
-import 'package:spotiflac/services/network_metadata_service.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/lyrics_metadata_helper.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/services/network_metadata_service.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/lyrics_metadata_helper.dart';
+import 'package:mornye/utils/logger.dart';
 
 part 'network_library_scanner_subsonic.dart';
+part 'network_library_scanner_virtual.dart';
 
 final _log = AppLogger('LocalLibrary');
 
@@ -51,12 +52,42 @@ class NetworkLibraryScanner {
   SubsonicClient? _activeSubsonic;
   bool _running = false;
   bool _cancelled = false;
+  Completer<List<NetworkEntry>>? _pendingListing;
 
   /// Stop scan-owned native reads even while scan() is awaiting their result.
   Future<void> cancelPending() async {
     _cancelled = true;
+    final listing = _pendingListing;
+    if (listing != null && !listing.isCompleted) {
+      listing.completeError(StateError('Network library scan cancelled'));
+    }
     _activeSubsonic?.close();
     await _activeMetadata?.cancelPending();
+  }
+
+  Future<List<NetworkEntry>> _list(
+    NetworkConnection connection,
+    String path,
+  ) async {
+    if (_cancelled) throw StateError('Network library scan cancelled');
+    final listing = _pendingListing = Completer<List<NetworkEntry>>();
+    // A directory read has its own transport timeout. Stop waiting on it
+    // immediately when cancelled, and consume any late result or error.
+    unawaited(
+      Future.sync(() => _storage.list(connection, path)).then<void>(
+        (entries) {
+          if (!listing.isCompleted) listing.complete(entries);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!listing.isCompleted) listing.completeError(error, stack);
+        },
+      ),
+    );
+    try {
+      return await listing.future;
+    } finally {
+      if (identical(_pendingListing, listing)) _pendingListing = null;
+    }
   }
 
   Future<LibraryScanNDJSONFile> scan(
@@ -101,6 +132,17 @@ class NetworkLibraryScanner {
         uri.userInfo.isNotEmpty) {
       throw const FormatException('Invalid network library source');
     }
+    if (_storage.virtualFor(uri.host) case final virtual?) {
+      if (uri.pathSegments.any((segment) => segment.isNotEmpty)) {
+        throw const FormatException('Expected a library root');
+      }
+      return _scanVirtual(
+        virtual,
+        uri.host,
+        checkpoint: checkpoint,
+        onProgress: onProgress,
+      );
+    }
     final connection = await _storage.connection(uri.host);
     if (connection.protocol == NetworkProtocol.subsonic) {
       if (uri.pathSegments.any((segment) => segment.isNotEmpty)) {
@@ -122,7 +164,7 @@ class NetworkLibraryScanner {
     }
     await checkpoint();
     // Fail before creating scan output if the root cannot be listed.
-    List<NetworkEntry>? first = await _storage.list(connection, root);
+    List<NetworkEntry>? first = await _list(connection, root);
     await checkpoint();
     List<String>? preserveMissingPaths = [];
     void preserve(String path) {
@@ -192,13 +234,12 @@ class NetworkLibraryScanner {
         }
         List<NetworkEntry>? entries;
         try {
-          entries = folder == root
-              ? first!
-              : await _storage.list(connection, folder);
+          entries = folder == root ? first! : await _list(connection, folder);
           // The first listing can be very large. Release it before descending
           // into children instead of retaining it for the entire scan.
           first = null;
         } catch (error) {
+          await checkpoint();
           errors++;
           preserve(folder);
           _log.e('Network folder listing failed [$folder]', error);
@@ -269,10 +310,11 @@ class NetworkLibraryScanner {
             // first read is still running. Consume results in listing order.
             final result =
                 Future.sync(() async {
+                  final cover = cached?['coverPath'] as String?;
                   if (candidate.version != null &&
-                      cached?['networkFileVersion'] == candidate.version &&
+                      cached?['networkFileVersion'] ==
+                          _coverVersion(candidate.version, cover) &&
                       cached?['filePath'] == trackSource) {
-                    final cover = cached!['coverPath'] as String?;
                     if (cover == null ||
                         cover.isEmpty ||
                         await File(cover).exists()) {
@@ -310,7 +352,7 @@ class NetworkLibraryScanner {
             if (cached != null) {
               encodedRow = '${jsonEncode(cached)}\n';
               reused++;
-            } else {
+            } else if (result.tags?['isVideo'] != true) {
               final tags = result.tags!;
               if (tags['error'] != null ||
                   tags['metadataFromFilename'] == true) {
@@ -318,46 +360,34 @@ class NetworkLibraryScanner {
                   tags['error']?.toString() ?? 'Network tags unavailable',
                 );
               }
-              final id = 'network_${sha256.convert(utf8.encode(trackSource))}';
-              String? coverPath;
-              final cover = tags['cover_path']?.toString();
-              if (cover != null &&
-                  cover.isNotEmpty &&
-                  await File(cover).exists()) {
-                // Identical embedded artwork shares an immutable file, including
-                // across albums/sources. Cleanup retains all DB cover references.
-                try {
+              if (!_hasUnsupportedDsdChannels(tags)) {
+                final id =
+                    'network_${sha256.convert(utf8.encode(trackSource))}';
+                String? coverPath;
+                final cover = tags['cover_path']?.toString();
+                if (cover != null &&
+                    cover.isNotEmpty &&
+                    await File(cover).exists()) {
+                  // Identical embedded artwork shares an immutable file,
+                  // including across albums/sources. Cleanup retains all DB
+                  // cover references.
                   try {
-                    if (!PlatformBridge.supportsCoreBackend) {
-                      coverPath = await _promoteCoverInBackground(
-                        cover,
-                        covers.path,
-                      );
-                    } else {
-                      final promoted = await PlatformBridge.runNativeDataJob({
-                        'operation': 'promote_network_cover',
-                        'path': cover,
-                        'directory': covers.path,
-                      });
-                      coverPath = promoted['cover_path'] as String;
-                    }
-                  } on MissingPluginException {
-                    coverPath = await _promoteCoverInBackground(
+                    coverPath = await promoteNetworkLibraryCover(
                       cover,
                       covers.path,
                     );
-                  }
-                } catch (_) {}
+                  } catch (_) {}
+                }
+                await checkpoint();
+                final row = networkLibraryRow(trackSource, entry, tags)
+                  ..['id'] = id
+                  ..['coverPath'] = coverPath
+                  ..['networkFileVersion'] =
+                      cover != null && cover.isNotEmpty && coverPath == null
+                      ? null
+                      : _coverVersion(next.candidate.version, coverPath);
+                encodedRow = '${jsonEncode(row)}\n';
               }
-              await checkpoint();
-              final row = networkLibraryRow(trackSource, entry, tags)
-                ..['id'] = id
-                ..['coverPath'] = coverPath
-                ..['networkFileVersion'] =
-                    cover != null && cover.isNotEmpty && coverPath == null
-                    ? null
-                    : next.candidate.version;
-              encodedRow = '${jsonEncode(row)}\n';
             }
           } catch (error) {
             // Cancellation must abort the whole staging operation.
@@ -441,6 +471,13 @@ typedef _PendingNetworkTrack = ({
   Future<_NetworkTags> result,
 });
 
+// Older scans skipped artwork above 4 MiB. Retry only rows without a cover
+// once, then reuse even a genuine absence until the file changes.
+String? _coverVersion(String? version, String? coverPath) =>
+    version != null && (coverPath == null || coverPath.isEmpty)
+    ? 'cover16:$version'
+    : version;
+
 String? _networkFileVersion(NetworkConnection connection, NetworkEntry entry) {
   final etag = entry.etag?.trim();
   final strongEtag =
@@ -480,6 +517,27 @@ String? _networkFileVersion(NetworkConnection connection, NetworkEntry entry) {
 Future<String?> _promoteCoverInBackground(String cover, String directory) =>
     Isolate.run(() => _promoteCover(cover, directory));
 
+/// Retains edited and scanned NAS artwork beyond the bounded metadata cache.
+Future<String?> promoteNetworkLibraryCover(
+  String cover,
+  String directory,
+) async {
+  await Directory(directory).create(recursive: true);
+  try {
+    if (PlatformBridge.supportsCoreBackend) {
+      final promoted = await PlatformBridge.runNativeDataJob({
+        'operation': 'promote_network_cover',
+        'path': cover,
+        'directory': directory,
+      });
+      return promoted['cover_path'] as String;
+    }
+  } on MissingPluginException {
+    // Unsupported hosts retain the same content-addressed Dart fallback.
+  }
+  return _promoteCoverInBackground(cover, directory);
+}
+
 Future<String?> _promoteCover(String cover, String directory) async {
   final digest = await sha256.bind(File(cover).openRead()).first;
   final target = File('$directory/network_cover_$digest.image');
@@ -494,6 +552,13 @@ Future<String?> _promoteCover(String cover, String directory) async {
     if (await staged.exists()) await staged.delete();
   }
 }
+
+/// The DSD player currently accepts one or two channels. Other DSF/DFF files
+/// can be listed by a server, but they cannot become playable library rows.
+bool _hasUnsupportedDsdChannels(Map<String, dynamic> tags) => switch (tags) {
+  {'format': 'dsf' || 'dff', 'channels': num channels} => channels > 2,
+  _ => false,
+};
 
 Map<String, dynamic> networkLibraryRow(
   String source,

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/utils/file_access.dart';
+import 'package:mornye/utils/file_access.dart';
 
 void main() {
   group('validateIosPath', () {
@@ -7,27 +7,27 @@ void main() {
         '/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Music';
 
     test('a Files grant takes precedence over the legacy path restriction', () {
-      expect(validateIosPath(cloud).isValid, isFalse);
+      expect(validateIosPath(cloud), IosFolderProblem.iCloudDrive);
       expect(
-        validateIosPath(cloud, bookmark: 'native-access-bookmark').isValid,
-        isTrue,
+        validateIosPath(cloud, bookmark: 'native-access-bookmark'),
+        isNull,
       );
-      expect(validateIosPath(cloud, bookmark: '   ').isValid, isFalse);
+      expect(validateIosPath(cloud, bookmark: '   '), isNotNull);
     });
 
     test('a bookmark still requires an absolute nonempty path', () {
       for (final path in ['', 'relative/Music']) {
         expect(
-          validateIosPath(path, bookmark: 'native-access-bookmark').isValid,
-          isFalse,
+          validateIosPath(path, bookmark: 'native-access-bookmark'),
+          IosFolderProblem.notAFolder,
         );
       }
     });
 
     test('unbookmarked local folders retain their path validation', () {
       const container = '/private/var/mobile/Containers/Data/Application/ABC';
-      expect(validateIosPath(container).isValid, isFalse);
-      expect(validateIosPath('$container/Documents/Music').isValid, isTrue);
+      expect(validateIosPath(container), IosFolderProblem.appFolder);
+      expect(validateIosPath('$container/Documents/Music'), isNull);
     });
   });
 
@@ -38,7 +38,7 @@ void main() {
           isIOS: true,
           isSafMode: false,
           outputDir:
-              '/private/var/mobile/Containers/Data/Application/ABC/Documents/SpotiFLAC',
+              '/private/var/mobile/Containers/Data/Application/ABC/Documents/Mornye',
           downloadDirectoryBookmark: '',
         ),
         isTrue,
@@ -71,7 +71,7 @@ void main() {
         shouldValidateIosOutputDir(
           isIOS: false,
           isSafMode: false,
-          outputDir: '/data/user/0/com.spotiflac.app/files/SpotiFLAC',
+          outputDir: '/data/user/0/com.zarz.mornye/files/Mornye',
           downloadDirectoryBookmark: '',
         ),
         isFalse,

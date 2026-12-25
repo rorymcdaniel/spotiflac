@@ -4,20 +4,156 @@ class _AudioInfoCard extends StatelessWidget {
   final AudioAnalysisData data;
   final VoidCallback? onRescan;
 
-  const _AudioInfoCard({required this.data, this.onRescan});
+  /// Opens the null test against another file; null hides the action.
+  final VoidCallback? onCompare;
+
+  const _AudioInfoCard({required this.data, this.onRescan, this.onCompare});
+
+  /// The info window's group: labeled rows for the format, then the levels,
+  /// then each channel, with Rescan as a glyph by the title. No card.
+  Widget _buildDesktop(BuildContext context) {
+    final l10n = context.l10n;
+    final note = desktopInfoNoteStyle(context);
+    final nyquist = data.sampleRate / 2;
+    DesktopInfoRow row(String label, String value) =>
+        DesktopInfoRow(label: label, value: value);
+    Widget subheading(String title) => Padding(
+      padding: const EdgeInsetsDirectional.only(
+        start: desktopInfoLabelWidth + desktopInfoLabelGap,
+        top: 12,
+        bottom: 4,
+      ),
+      child: Text(
+        title,
+        style: desktopInfoValueStyle(
+          context,
+        ).copyWith(fontWeight: FontWeight.w600),
+      ),
+    );
+    Widget aside(String text) => Padding(
+      padding: const EdgeInsetsDirectional.only(
+        start: desktopInfoLabelWidth + desktopInfoLabelGap,
+        top: 2,
+        bottom: 2,
+      ),
+      child: Text(text, style: note),
+    );
+    return DesktopInfoSection(
+      title: l10n.audioAnalysisTitle,
+      trailing: onRescan == null
+          ? null
+          : DesktopGlyphButton(
+              icon: CupertinoIcons.refresh,
+              label: l10n.audioAnalysisRescan,
+              size: 22,
+              onPressed: onRescan,
+            ),
+      children: [
+        if (data.codec.isNotEmpty) row(l10n.audioAnalysisCodec, data.codec),
+        if (data.container.isNotEmpty)
+          row(l10n.audioAnalysisContainer, data.container),
+        row(
+          l10n.audioAnalysisSampleRate,
+          '${(data.sampleRate / 1000).toStringAsFixed(1)} kHz',
+        ),
+        // Lossy formats store no bit depth.
+        if (data.bitsPerSample > 0)
+          row(l10n.audioAnalysisBitDepth, data.bitDepth),
+        if (data.decodedSampleFormat.isNotEmpty)
+          row(l10n.audioAnalysisDecodedFormat, data.decodedSampleFormat),
+        if (data.bitrate > 0) ...[
+          row(
+            data.bitrateIsFileAverage
+                ? l10n.audioAnalysisFileBitrate
+                : l10n.trackConvertBitrate,
+            formatAudioAnalysisBitrate(data.bitrate),
+          ),
+          if (data.bitrateIsFileAverage)
+            aside(l10n.audioAnalysisFileBitrateHint),
+        ],
+        row(l10n.audioAnalysisChannels, _formatChannels(context, data)),
+        row(l10n.audioAnalysisDuration, formatClock(data.duration)),
+        row(
+          l10n.audioAnalysisNyquist,
+          '${(nyquist / 1000).toStringAsFixed(1)} kHz',
+        ),
+        if (data.fileSize > 0)
+          row(l10n.audioAnalysisFileSize, formatBytes(data.fileSize)),
+        const SizedBox(height: 12),
+        row(
+          l10n.audioAnalysisDynamicRange,
+          '${data.dynamicRange.toStringAsFixed(2)} dB',
+        ),
+        row(
+          l10n.audioAnalysisPeak,
+          '${data.peakAmplitude.toStringAsFixed(2)} dB',
+        ),
+        row(l10n.audioAnalysisRms, '${data.rmsLevel.toStringAsFixed(2)} dB'),
+        if (data.integratedLufs != null)
+          row(
+            l10n.audioAnalysisLufs,
+            '${data.integratedLufs!.toStringAsFixed(1)} LUFS',
+          ),
+        if (data.truePeakDb != null)
+          row(
+            l10n.audioAnalysisTruePeak,
+            '${data.truePeakDb!.toStringAsFixed(2)} dBTP',
+          ),
+        row(
+          l10n.audioAnalysisClipping,
+          _formatClipping(context, data.clippingSamples),
+        ),
+        row(
+          l10n.audioAnalysisSpectralCutoff,
+          formatAudioAnalysisSpectralCutoff(
+            data.spectralCutoffHz,
+            notDetectedLabel: l10n.audioAnalysisCutoffNotDetected,
+          ),
+        ),
+        row(l10n.audioAnalysisSamples, _formatNumber(data.totalSamples)),
+        if (data.channelStats.length > 1) ...[
+          subheading(l10n.audioAnalysisChannelStats),
+          for (final stats in data.channelStats)
+            row(
+              l10n.audioAnalysisChannelNumber(stats.channel),
+              _formatChannelStats(stats),
+            ),
+        ],
+        if (onCompare != null) ...[
+          Padding(
+            padding: const EdgeInsetsDirectional.only(
+              start: desktopInfoLabelWidth + desktopInfoLabelGap,
+              top: 12,
+              bottom: 4,
+            ),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SettingsFormPushButton(
+                key: const ValueKey('audio-analysis-compare'),
+                title: l10n.audioCompareAction,
+                onPressed: onCompare,
+              ),
+            ),
+          ),
+          aside(l10n.audioCompareActionHint),
+        ] else if (!audioCompareAvailable) ...[
+          const SizedBox(height: 8),
+          aside(l10n.audioCompareUnavailable),
+        ],
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (desktopInfoLayout(context)) return _buildDesktop(context);
     final cs = Theme.of(context).colorScheme;
     final nyquist = data.sampleRate / 2;
 
     return AppContentCard(
       elevation: 0,
       color: settingsGroupColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -75,12 +211,14 @@ class _AudioInfoCard extends StatelessWidget {
                   value: '${(data.sampleRate / 1000).toStringAsFixed(1)} kHz',
                   cs: cs,
                 ),
-                _MetricChip(
-                  icon: Icons.audio_file,
-                  label: context.l10n.audioAnalysisBitDepth,
-                  value: data.bitDepth,
-                  cs: cs,
-                ),
+                // Lossy formats store no bit depth.
+                if (data.bitsPerSample > 0)
+                  _MetricChip(
+                    icon: Icons.audio_file,
+                    label: context.l10n.audioAnalysisBitDepth,
+                    value: data.bitDepth,
+                    cs: cs,
+                  ),
                 if (data.decodedSampleFormat.isNotEmpty)
                   _MetricChip(
                     icon: Icons.data_object,
@@ -91,8 +229,10 @@ class _AudioInfoCard extends StatelessWidget {
                 if (data.bitrate > 0)
                   _MetricChip(
                     icon: Icons.speed,
-                    label: context.l10n.trackConvertBitrate,
-                    value: _formatBitrate(data.bitrate),
+                    label: data.bitrateIsFileAverage
+                        ? context.l10n.audioAnalysisFileBitrate
+                        : context.l10n.trackConvertBitrate,
+                    value: formatAudioAnalysisBitrate(data.bitrate),
                     cs: cs,
                   ),
                 _MetricChip(
@@ -122,6 +262,13 @@ class _AudioInfoCard extends StatelessWidget {
                   ),
               ],
             ),
+            if (data.bitrate > 0 && data.bitrateIsFileAverage) ...[
+              const SizedBox(height: 8),
+              Text(
+                context.l10n.audioAnalysisFileBitrateHint,
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+              ),
+            ],
             const SizedBox(height: 8),
             Divider(color: cs.outlineVariant),
             const SizedBox(height: 8),
@@ -204,11 +351,46 @@ class _AudioInfoCard extends StatelessWidget {
                 children: data.channelStats.map((stats) {
                   return _MetricChip(
                     icon: Icons.surround_sound,
-                    label: 'Ch ${stats.channel}',
+                    label: context.l10n.audioAnalysisChannelNumber(
+                      stats.channel,
+                    ),
                     value: _formatChannelStats(stats),
                     cs: cs,
                   );
                 }).toList(),
+              ),
+            ],
+            if (onCompare != null) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: context.isMornye
+                    ? AppActionButton(
+                        key: const ValueKey('audio-analysis-compare'),
+                        outlined: true,
+                        tonal: true,
+                        onPressed: onCompare,
+                        icon: const Icon(Icons.compare_arrows),
+                        label: Text(context.l10n.audioCompareAction),
+                      )
+                    : ExpressiveButton(
+                        key: const ValueKey('audio-analysis-compare'),
+                        tonal: true,
+                        onPressed: onCompare,
+                        icon: const Icon(Icons.compare_arrows, size: 20),
+                        child: Text(context.l10n.audioCompareAction),
+                      ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                context.l10n.audioCompareActionHint,
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+              ),
+            ] else if (!audioCompareAvailable) ...[
+              const SizedBox(height: 16),
+              Text(
+                context.l10n.audioCompareUnavailable,
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
               ),
             ],
           ],
@@ -225,13 +407,6 @@ class _AudioInfoCard extends StatelessWidget {
     if (data.channels == 2) return context.l10n.audioAnalysisStereo;
     if (data.channels == 1) return context.l10n.audioAnalysisMono;
     return data.channels > 0 ? '${data.channels}' : 'N/A';
-  }
-
-  String _formatBitrate(int bitsPerSecond) {
-    if (bitsPerSecond >= 1000000) {
-      return '${(bitsPerSecond / 1000000).toStringAsFixed(2)} Mbps';
-    }
-    return '${(bitsPerSecond / 1000).round()} kbps';
   }
 
   String _formatClipping(BuildContext context, int samples) {
@@ -261,6 +436,14 @@ class _AudioInfoCard extends StatelessWidget {
     if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
     return n.toString();
   }
+}
+
+/// Match file metadata's whole-kbps precision without rounding it up by 1 kbps.
+String formatAudioAnalysisBitrate(int bitsPerSecond) {
+  if (bitsPerSecond >= 1000000) {
+    return '${(bitsPerSecond / 1000000).toStringAsFixed(2)} Mbps';
+  }
+  return '${bitsPerSecond ~/ 1000} kbps';
 }
 
 class _MetricChip extends StatelessWidget {

@@ -1,11 +1,20 @@
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/models/download_history.dart';
-import 'package:spotiflac/models/library_database_models.dart';
-import 'package:spotiflac/utils/audio_quality_badge_policy.dart';
-import 'package:spotiflac/utils/string_utils.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/models/download_history.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/utils/audio_quality_badge_policy.dart';
+import 'package:mornye/utils/string_utils.dart';
 
-enum LibraryItemSource { downloaded, local }
+enum LibraryItemSource {
+  downloaded,
+  local;
+
+  /// Scanned and downloaded rows can share the same database ID.
+  String qualifyId(String id) => switch (this) {
+    downloaded => 'dl_$id',
+    local => 'local_$id',
+  };
+}
 
 /// A library track backed by either a download-history record or a
 /// local-library scan record, unified for shared list and batch handling.
@@ -40,29 +49,21 @@ class UnifiedLibraryItem {
   });
 
   factory UnifiedLibraryItem.fromDownloadHistory(DownloadHistoryItem item) {
-    String? quality;
-    if (item.bitrate != null && item.bitrate! > 0) {
-      quality = buildDisplayAudioQuality(
-        bitrateKbps: item.bitrate,
-        format: item.format,
-      );
-    } else if (item.bitDepth != null &&
-        item.bitDepth! > 0 &&
-        item.sampleRate != null) {
-      quality = buildDisplayAudioQuality(
-        bitDepth: item.bitDepth,
-        sampleRate: item.sampleRate,
-      );
-    }
-    quality ??= item.quality;
     return UnifiedLibraryItem(
-      id: 'dl_${item.id}',
+      id: LibraryItemSource.downloaded.qualifyId(item.id),
       trackName: item.trackName,
       artistName: item.artistName,
       albumName: item.albumName,
       coverUrl: item.coverUrl,
       filePath: item.filePath,
-      quality: quality,
+      quality:
+          buildDisplayAudioQuality(
+            bitDepth: item.bitDepth,
+            sampleRate: item.sampleRate,
+            bitrateKbps: item.bitrate,
+            format: item.format,
+          ) ??
+          item.quality,
       addedAt: item.downloadedAt,
       source: LibraryItemSource.downloaded,
       historyItem: item,
@@ -70,29 +71,20 @@ class UnifiedLibraryItem {
   }
 
   factory UnifiedLibraryItem.fromLocalLibrary(LocalLibraryItem item) {
-    String? quality;
-    if (item.bitrate != null && item.bitrate! > 0) {
-      quality = buildDisplayAudioQuality(
-        bitrateKbps: item.bitrate,
-        format: item.format,
-      );
-    } else if (item.bitDepth != null &&
-        item.bitDepth! > 0 &&
-        item.sampleRate != null) {
-      quality = buildDisplayAudioQuality(
-        bitDepth: item.bitDepth,
-        sampleRate: item.sampleRate,
-      );
-    }
     return UnifiedLibraryItem(
-      id: 'local_${item.id}',
+      id: LibraryItemSource.local.qualifyId(item.id),
       trackName: item.trackName,
       artistName: item.artistName,
       albumName: item.albumName,
       coverUrl: null,
       localCoverPath: item.coverPath,
       filePath: item.filePath,
-      quality: quality,
+      quality: buildDisplayAudioQuality(
+        bitDepth: item.bitDepth,
+        sampleRate: item.sampleRate,
+        bitrateKbps: item.bitrate,
+        format: item.format,
+      ),
       addedAt: item.fileModTime != null
           ? DateTime.fromMillisecondsSinceEpoch(item.fileModTime!)
           : item.scannedAt,
@@ -101,9 +93,20 @@ class UnifiedLibraryItem {
     );
   }
 
-  bool get hasCover =>
-      coverUrl != null ||
-      (localCoverPath != null && localCoverPath!.isNotEmpty);
+  /// Queue pages already contain typed JSON maps. Read them in place so
+  /// paging through the Library does not copy every track's metadata.
+  static UnifiedLibraryItem? fromQueueRow(Map<String, dynamic> row) {
+    final json = row['item'] as Map<String, dynamic>;
+    return switch (row['source']) {
+      'local' => UnifiedLibraryItem.fromLocalLibrary(
+        LocalLibraryItem.fromJson(json),
+      ),
+      'downloaded' => UnifiedLibraryItem.fromDownloadHistory(
+        DownloadHistoryItem.fromJson(json),
+      ),
+      _ => null,
+    };
+  }
 
   String? qualityForMode(String mode) {
     final history = historyItem;
@@ -136,32 +139,13 @@ class UnifiedLibraryItem {
     return quality;
   }
 
-  String? get albumArtist => historyItem?.albumArtist ?? localItem?.albumArtist;
-
-  String? get releaseDate => historyItem?.releaseDate ?? localItem?.releaseDate;
-
-  String? get genre => historyItem?.genre ?? localItem?.genre;
-
-  int? get trackNumber => historyItem?.trackNumber ?? localItem?.trackNumber;
-
-  int? get discNumber => historyItem?.discNumber ?? localItem?.discNumber;
-
-  String? get isrc => historyItem?.isrc ?? localItem?.isrc;
-
-  String? get label => historyItem?.label ?? localItem?.label;
-
-  String get searchKey =>
-      '${trackName.toLowerCase()}|${artistName.toLowerCase()}|${albumName.toLowerCase()}';
-  String get albumKey =>
-      '${albumName.toLowerCase()}|${artistName.toLowerCase()}';
-
   /// Returns the collection key used to match this item against playlist
   /// entries: prefer ISRC, fall back to source:id.
   String get collectionKey {
     if (historyItem != null) {
       return libraryTrackCollectionKey(
-        id: historyItem!.id,
-        source: historyItem!.service,
+        id: historyItem!.collectionTrackId,
+        source: historyItem!.collectionTrackSource,
         isrc: historyItem!.isrc,
       );
     }
@@ -179,7 +163,7 @@ class UnifiedLibraryItem {
     if (historyItem != null) {
       final h = historyItem!;
       return Track(
-        id: h.id,
+        id: h.collectionTrackId,
         name: h.trackName,
         artistName: h.artistName,
         albumName: h.albumName,
@@ -190,7 +174,7 @@ class UnifiedLibraryItem {
         trackNumber: h.trackNumber,
         discNumber: h.discNumber,
         releaseDate: h.releaseDate,
-        source: h.service,
+        source: h.collectionTrackSource,
       );
     }
     if (localItem != null) {

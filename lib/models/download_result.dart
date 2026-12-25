@@ -1,10 +1,10 @@
 import 'dart:collection';
 
-import 'package:spotiflac/models/download_item.dart';
-import 'package:spotiflac/models/ffmpeg_models.dart';
-import 'package:spotiflac/utils/audio_format_utils.dart';
-import 'package:spotiflac/utils/download_error_type.dart';
-import 'package:spotiflac/utils/int_utils.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/ffmpeg_models.dart';
+import 'package:mornye/utils/audio_format_utils.dart';
+import 'package:mornye/utils/download_error_type.dart';
+import 'package:mornye/utils/int_utils.dart';
 
 /// Typed access to the download protocol, retaining extension-specific fields.
 /// Wraps the original map so metadata helpers and native reconciliation observe
@@ -48,15 +48,27 @@ class DownloadResult extends MapBase<String, dynamic> {
     required String path,
     required String? name,
     required String format,
-    required int bitrateKbps,
+    required int? bitrateKbps,
+    int? bitDepth,
+    int? sampleRate,
   }) {
     filePath = path;
     fileName = name;
     _values['audio_codec'] = format;
     _values['format'] = format;
-    _values['bitrate'] = bitrateKbps;
-    _values.remove('actual_bit_depth');
-    _values.remove('actual_sample_rate');
+    _values.remove('actual_bitrate');
+    for (final entry in {
+      'bitrate': bitrateKbps,
+      'actual_bit_depth': bitDepth,
+      'actual_sample_rate': sampleRate,
+    }.entries) {
+      if (entry.value == null) {
+        _values.remove(entry.key);
+      } else {
+        _values[entry.key] = entry.value;
+      }
+    }
+    if (format == 'flac') markFlacContainer();
   }
 
   void markFlacContainer({String? path, String? name}) {
@@ -127,13 +139,27 @@ class DownloadFailure {
     : message = result['error'] as String? ?? 'Download failed',
       backendType = result['error_type'] as String? ?? 'unknown',
       retryAfterSeconds = readPositiveInt(result['retry_after_seconds']),
+      providersTried = readPositiveInt(result['providers_tried']),
       service = result.service;
 
   final String message;
   final String backendType;
   final int? retryAfterSeconds;
+
+  /// How many providers the backend asked; null when it did not say.
+  final int? providersTried;
   final String? service;
   bool get cancelled => backendType == 'cancelled';
+  // Native retries already consumed the operation budget. Requeuing would
+  // create a new ticket and bypass the gateway's requested waiting period.
+  bool get allowsQueueRetry =>
+      !const {
+        'clock_skew',
+        'server_busy',
+        'transfer_pending',
+        'rate_limited',
+      }.contains(backendType.trim().toLowerCase()) &&
+      (retryAfterSeconds == null || retryAfterSeconds! <= 300);
   DownloadErrorType? get type => downloadErrorTypeFromBackend(backendType);
   String get retryMessage => retryAfterSeconds == null
       ? message

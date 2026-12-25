@@ -4,19 +4,18 @@ mod index;
 
 use crate::auth::{AuthRegistry, ExtensionAuth, PendingAuthRequest};
 use crate::manifest::{ExtensionManifest, ManifestError};
-use crate::runtime::LoadMode;
+use crate::runtime::{CompiledSource, LoadMode};
 use crate::signed_session::SignedRegistry;
 use crate::storage::{
     ExtensionStore, StorageError, StorageMasterKey, StoreKind, valid_extension_id,
 };
 use crate::{ExtensionError, ExtensionRuntime, ExtensionServices, RuntimeLimits};
+use mornye_core::app_version::AppVersion;
+use mornye_core::cancellation::{CancellationDomain, CancellationRegistry};
+use mornye_core::downloads::DownloadState;
+use mornye_network::{NetworkService, policy::NetworkPermissions};
+use mornye_providers::lyrics::{CallGraph, CallNode, LyricsService};
 use serde_json::{Map, Value};
-use spotiflac_core::app_version::AppVersion;
-use spotiflac_core::cancellation::{CancellationDomain, CancellationRegistry};
-use spotiflac_core::downloads::DownloadState;
-use spotiflac_core::progress::ProgressRegistry;
-use spotiflac_network::{NetworkService, policy::NetworkPermissions};
-use spotiflac_providers::lyrics::{CallGraph, CallNode, LyricsService};
 use std::cmp::Ordering as Comparison;
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,6 +39,7 @@ pub(crate) static SUPPORTED_RUNTIME_FEATURES: LazyLock<BTreeMap<String, isize>> 
             ("accountForms", 1),
             ("accountDownloadMode", 1),
             ("directMedia", 1),
+            ("deferredPreview", 1),
         ]
         .into_iter()
         .map(|(name, version)| (name.to_owned(), version))
@@ -74,12 +74,19 @@ struct State {
     lyrics_nodes: BTreeMap<String, CallNode>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PackageSource<'a> {
+    pub manifest: &'a str,
+    pub script: &'a str,
+    pub archive_sha256: Option<&'a str>,
+}
+
 /// The master key comes from the native Keychain/Keystore adapter. The directory
 /// must belong to this backend, which is the only owner of the live data.
 pub struct ExtensionEnvironment {
     logs: Arc<crate::logging::LogBuffer>,
     ffmpeg: Arc<crate::ffmpeg::CommandRegistry>,
-    downloads: Arc<spotiflac_core::downloads::DownloadState>,
+    downloads: Arc<mornye_core::downloads::DownloadState>,
     data_directory: PathBuf,
     data_directory_alias: PathBuf,
     master_key: Arc<StorageMasterKey>,
@@ -88,7 +95,7 @@ pub struct ExtensionEnvironment {
     auth: Arc<AuthRegistry>,
     sessions: Arc<SignedRegistry>,
     files: Arc<crate::files::FileRegistry>,
-    isrc: Arc<spotiflac_core::isrc::IndexCache>,
+    isrc: Arc<mornye_core::isrc::IndexCache>,
     closed: Arc<AtomicBool>,
     state: Mutex<State>,
     idle: Condvar,
@@ -136,12 +143,18 @@ impl ExtensionEnvironment {
             crate::files::clean(&std::path::absolute(data_directory).map_err(StorageError::from)?);
         let data_directory = fs::canonicalize(data_directory).map_err(StorageError::from)?;
         let auth = Arc::new(AuthRegistry::persistent(&data_directory, &master_key));
-        let sessions = SignedRegistry::new(&data_directory, Arc::clone(&auth));
+        let logs = Arc::new(crate::logging::LogBuffer::default());
+        let sessions = SignedRegistry::with_host(
+            &data_directory,
+            Arc::clone(&auth),
+            Some(Arc::clone(&master_key)),
+            Arc::clone(&logs),
+        );
         Ok(Self {
-            logs: Arc::new(crate::logging::LogBuffer::default()),
+            logs,
             ffmpeg: Arc::new(crate::ffmpeg::CommandRegistry::default()),
             downloads: Arc::new(DownloadState {
-                progress: Arc::new(ProgressRegistry::new()),
+                progress: Arc::clone(&sessions.progress),
                 cancellation: Arc::new(CancellationRegistry::with_waker(
                     CancellationDomain::Download,
                     network.cancellation_waker(),
@@ -155,7 +168,7 @@ impl ExtensionEnvironment {
             auth,
             sessions,
             files: Arc::new(crate::files::FileRegistry::default()),
-            isrc: Arc::new(spotiflac_core::isrc::IndexCache::default()),
+            isrc: Arc::new(mornye_core::isrc::IndexCache::default()),
             closed: Arc::new(AtomicBool::new(false)),
             state: Mutex::default(),
             idle: Condvar::new(),
@@ -282,10 +295,14 @@ impl ExtensionEnvironment {
             ));
         }
         self.load_internal(
-            manifest_json,
-            source,
+            PackageSource {
+                manifest: manifest_json,
+                script: source,
+                archive_sha256: None,
+            },
             limits,
             LoadMode::Initialize,
+            None,
             None,
             None,
         )
@@ -293,42 +310,44 @@ impl ExtensionEnvironment {
 
     pub(crate) fn load_registered_with_lease(
         &self,
-        manifest_json: &str,
-        source: &str,
+        package: PackageSource<'_>,
         limits: RuntimeLimits,
         mode: LoadMode,
-        lease: Option<Arc<spotiflac_core::cancellation::RequestLease>>,
+        lease: Option<Arc<mornye_core::cancellation::RequestLease>>,
+        compiled: Option<Arc<CompiledSource>>,
     ) -> Result<Arc<ExtensionRuntime>, EnvironmentError> {
-        self.load_internal(manifest_json, source, limits, mode, None, lease)
+        self.load_internal(package, limits, mode, None, lease, compiled)
     }
 
     pub(crate) fn load_isolated(
         &self,
-        manifest_json: &str,
-        source: &str,
+        package: PackageSource<'_>,
         limits: RuntimeLimits,
         primary: &ExtensionRuntime,
     ) -> Result<Arc<ExtensionRuntime>, EnvironmentError> {
         self.load_internal(
-            manifest_json,
-            source,
+            package,
             limits,
             LoadMode::Register,
             Some(primary),
             None,
+            None,
         )
     }
 
+    // A compiled source is used only when its text matches `source`.
     fn load_internal(
         &self,
-        manifest_json: &str,
-        source: &str,
+        package: PackageSource<'_>,
         limits: RuntimeLimits,
         load_mode: LoadMode,
         primary: Option<&ExtensionRuntime>,
-        startup_lease: Option<Arc<spotiflac_core::cancellation::RequestLease>>,
+        startup_lease: Option<Arc<mornye_core::cancellation::RequestLease>>,
+        compiled: Option<Arc<CompiledSource>>,
     ) -> Result<Arc<ExtensionRuntime>, EnvironmentError> {
         let _operation = self.enter()?;
+        let manifest_json = package.manifest;
+        let source = package.script;
         if manifest_json.len() > 1024 * 1024 {
             return Err(EnvironmentError::Gate(
                 "invalid extension package: manifest.json is too large".to_owned(),
@@ -345,7 +364,9 @@ impl ExtensionEnvironment {
         let mut settings = store.all(StoreKind::Settings)?;
         settings.retain(|key, _| !key.starts_with('_'));
         let isolated = primary.is_some();
-        let compiled_source = primary.map(|runtime| Arc::clone(&runtime.compiled_source));
+        let compiled_source = primary
+            .map(|runtime| Arc::clone(&runtime.compiled_source))
+            .or(compiled);
         let network = primary
             .and_then(ExtensionRuntime::network_session)
             .unwrap_or_else(|| {
@@ -357,6 +378,7 @@ impl ExtensionEnvironment {
                     network_timeout(manifest.capabilities.get("networkTimeoutSeconds")),
                 )
             });
+        network.set_grants(manifest.network_grants(&settings));
         // Legacy metadata helpers do not require the general file permission.
         // They receive read access to this sandbox and native-granted roots.
         let legacy_files = self
@@ -400,8 +422,13 @@ impl ExtensionEnvironment {
                 .signed_session
                 .clone()
                 .map(|config| {
-                    self.sessions
-                        .session(&manifest.name, config, Arc::clone(&network))
+                    self.sessions.session_for_source(
+                        &manifest.name,
+                        config,
+                        Arc::clone(&network),
+                        &manifest.version,
+                        package,
+                    )
                 })
                 .transpose()
                 .map_err(EnvironmentError::Auth)?,
@@ -588,7 +615,7 @@ impl ExtensionEnvironment {
         Arc::clone(&self.ffmpeg)
     }
 
-    pub fn download_state(&self) -> Arc<spotiflac_core::downloads::DownloadState> {
+    pub fn download_state(&self) -> Arc<mornye_core::downloads::DownloadState> {
         Arc::clone(&self.downloads)
     }
 
@@ -726,5 +753,26 @@ pub fn compare_versions(first: &str, second: &str) -> Comparison {
         if !result.is_eq() {
             return result;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_preview_extensions_require_this_app_build() {
+        let manifest = ExtensionManifest::parse(
+            &serde_json::json!({
+                "name":"generic-media","version":"1.0.0","description":"Generic fixture",
+                "type":["metadata_provider"],"minAppVersion":"5.3.0",
+                "requiredRuntimeFeatures":["deferredPreview@1"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(validate_gates(&manifest, "5.3.0", &SUPPORTED_RUNTIME_FEATURES).is_ok());
+        let without = BTreeMap::new();
+        assert!(validate_gates(&manifest, "5.3.0", &without).is_err());
     }
 }

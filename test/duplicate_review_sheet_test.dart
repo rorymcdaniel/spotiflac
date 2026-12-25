@@ -1,14 +1,21 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/duplicate_review_sheet.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/song_leftovers_provider.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/audio_quality_badges.dart';
+import 'package:mornye/widgets/desktop/desktop_page_controls.dart';
+import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
+import 'package:mornye/widgets/duplicate_review_sheet.dart';
+import 'package:mornye/widgets/expressive_button.dart';
+import 'package:mornye/widgets/settings_group.dart';
 
 import 'support/fixed_settings.dart';
 
@@ -17,7 +24,269 @@ class _Library extends LocalLibraryNotifier {
   LocalLibraryState build() => LocalLibraryState();
 }
 
+/// Fails every delete, as a file the app may not remove does.
+class _StuckLeftovers implements SongLeftovers {
+  @override
+  Future<bool> deleteDuplicate(
+    String source,
+    Future<bool> Function() verify,
+  ) async => false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  for (final mornye in [false, true]) {
+    testWidgets('copies that stay say so inside the sheet ($mornye)', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(FixedSettingsNotifier.new),
+            localLibraryProvider.overrideWith(_Library.new),
+            songLeftoversProvider.overrideWithValue(_StuckLeftovers()),
+            duplicateReviewGroupsLoaderProvider.overrideWithValue(
+              () async => _groups(TargetPlatform.linux, count: 2),
+            ),
+          ],
+          child: MaterialApp(
+            theme: mornye ? MornyeTheme.build(Brightness.dark) : null,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => DuplicateReviewSheet.show(context),
+                  child: const Text('Review'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep best for all'));
+      // The button spins while the question is open.
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('Deletion is permanent'), findsOneWidget);
+      final preview = find.descendant(
+        of: find.byType(AppAlertDialog),
+        matching: find.byType(ListView),
+      );
+      await tester.drag(preview, const Offset(0, -210));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Keep'), findsWidgets);
+      for (final copy in [0, 1]) {
+        expect(
+          find.descendant(
+            of: preview,
+            matching: find.textContaining('100% Hits/$copy/Track 0.flac'),
+          ),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.text('Delete').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('2 copies could not be deleted').hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final computer in [true, false]) {
+    testWidgets(
+      computer
+          ? 'a Mornye computer lists copies as plain rows'
+          : 'a Mornye phone keeps its grouped cards',
+      (tester) async {
+        debugDesktopPlatformOverride = computer;
+        addTearDown(() => debugDesktopPlatformOverride = null);
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsProvider.overrideWith(FixedSettingsNotifier.new),
+              localLibraryProvider.overrideWith(_Library.new),
+              duplicateReviewGroupsLoaderProvider.overrideWithValue(
+                () async => _groups(TargetPlatform.macOS, count: 2),
+              ),
+            ],
+            child: MaterialApp(
+              theme: MornyeTheme.build(Brightness.light),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => DuplicateReviewSheet.show(context),
+                    child: const Text('Review'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Review'));
+        await tester.pumpAndSettle();
+        final desktop = find.byKey(const ValueKey('duplicate-review-desktop'));
+        if (!computer) {
+          expect(desktop, findsNothing);
+          expect(find.byType(SettingsGroup), findsNWidgets(2));
+          return;
+        }
+        expect(desktop, findsOneWidget);
+        expect(find.byType(SettingsGroup), findsNothing);
+        expect(find.byType(ExpressiveButton), findsNothing);
+        expect(find.byType(AudioQualityBadge), findsNothing);
+        final keepAll = tester.widget<DesktopPushButton>(
+          find.widgetWithText(DesktopPushButton, 'Keep best for all'),
+        );
+        expect(keepAll.destructive, isTrue);
+        expect(keepAll.accent, isFalse);
+        expect(
+          tester
+              .widget<DesktopPushButton>(
+                find.widgetWithText(DesktopPushButton, 'Done'),
+              )
+              .accent,
+          isTrue,
+        );
+        expect(tester.widget<Text>(find.text('Track 0')).style?.fontSize, 13);
+        expect(
+          tester.widget<Text>(find.text('16/44.1 FLAC').first).style?.fontSize,
+          13,
+        );
+        // One delete glyph per copy, and a Keep best per song.
+        expect(find.byType(DesktopGlyphButton), findsNWidgets(4));
+        expect(
+          find.widgetWithText(DesktopTextAction, 'Keep best'),
+          findsNWidgets(2),
+        );
+
+        await tester.tap(find.text('Keep best for all'));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.textContaining('2 tracks'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Done'));
+        await tester.pumpAndSettle();
+        expect(desktop, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('copies without tags leave no empty badge or lone dot', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(FixedSettingsNotifier.new),
+          localLibraryProvider.overrideWith(_Library.new),
+          duplicateReviewGroupsLoaderProvider.overrideWithValue(
+            () async => const [
+              IsrcDuplicateGroup(
+                isrc: 'ISRC0',
+                entries: [
+                  IsrcDuplicateEntry(
+                    id: 'a',
+                    source: 'local',
+                    trackName: 'Track',
+                    artistName: '',
+                    filePath: '/music/a',
+                  ),
+                  IsrcDuplicateEntry(
+                    id: 'b',
+                    source: 'local',
+                    trackName: 'Track',
+                    artistName: '',
+                    filePath: '/music/b.mp3',
+                    bitrate: 320,
+                    format: 'mp3',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => DuplicateReviewSheet.show(context),
+                child: const Text('Review'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(find.text('ISRC0'), findsOneWidget);
+    // The library stores kbps, so this is not "0k".
+    expect(
+      tester.widget<AudioQualityBadge>(find.byType(AudioQualityBadge)).label,
+      '320k MP3',
+    );
+  });
+
+  testWidgets('a Material phone keeps Keep best for all quiet', (tester) async {
+    tester.view
+      ..physicalSize = const Size(390, 844)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(FixedSettingsNotifier.new),
+          localLibraryProvider.overrideWith(_Library.new),
+          duplicateReviewGroupsLoaderProvider.overrideWithValue(
+            () async => _groups(TargetPlatform.android, count: 2),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => DuplicateReviewSheet.show(context),
+                child: const Text('Review'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final colors = Theme.of(tester.element(sheet)).colorScheme;
+    // The sheet's own colour, so the boxed groups show on it.
+    expect(
+      tester.widget<BottomSheet>(sheet).backgroundColor,
+      colors.surfaceContainerLow,
+    );
+    // The action that deletes copies is an outline, not a red slab.
+    final keepAll = tester.widget<ExpressiveButton>(
+      find.widgetWithText(ExpressiveButton, 'Keep best for all'),
+    );
+    expect(keepAll.outlined, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final platform in [TargetPlatform.windows, TargetPlatform.linux]) {
     testWidgets('duplicate query can retry on $platform', (tester) async {
       debugDesktopPlatformOverride = true;
@@ -61,18 +330,18 @@ void main() {
       debugPrint = previousDebugPrint;
     });
 
-    for (final spotiflac in [false, true]) {
+    for (final mornye in [false, true]) {
       for (final brightness in Brightness.values) {
         testWidgets(
-          'duplicate rows render on $platform ($spotiflac, $brightness)',
+          'duplicate rows with percent paths render on $platform ($mornye, $brightness)',
           (tester) async {
             debugDesktopPlatformOverride = true;
             addTearDown(() => debugDesktopPlatformOverride = null);
             tester.view.physicalSize = const Size(1280, 720);
             tester.view.devicePixelRatio = 1;
             addTearDown(tester.view.reset);
-            final theme = spotiflac
-                ? SpotiFLACTheme.build(brightness)
+            final theme = mornye
+                ? MornyeTheme.build(brightness)
                 : brightness == Brightness.dark
                 ? AppTheme.dark()
                 : AppTheme.light();
@@ -147,11 +416,10 @@ List<IsrcDuplicateGroup> _groups(TargetPlatform platform, {int count = 10}) => [
             source: 'local',
             trackName: 'Track $group',
             artistName: 'Artist',
-            albumName: 'Album',
             filePath: platform == TargetPlatform.windows
-                ? r'C:\Music\Albums\Artist\Album'
+                ? r'C:\Music\Albums\Artist\100% Hits'
                       '\\$copy\\Track $group.flac'
-                : '/music/Albums/Artist/Album/$copy/Track $group.flac',
+                : '/music/Albums/Artist/100% Hits/$copy/Track $group.flac',
             bitDepth: 16,
             sampleRate: 44100,
             format: 'flac',

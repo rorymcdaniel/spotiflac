@@ -1,15 +1,14 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/local_library_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/network_storage_screen.dart';
-import 'package:spotiflac/services/library_database.dart';
-import 'package:spotiflac/services/network_storage_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_action_button.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/network_storage_screen.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 
 class _Storage extends NetworkStorageService {
   @override
@@ -54,16 +53,18 @@ class _Library extends LocalLibraryNotifier {
   Future<void> startSourceScan(
     String sourceId, {
     bool forceFullScan = false,
+    bool notify = true,
+    bool waitForCurrentScan = false,
   }) async {
     _events.add('scan:$sourceId');
   }
 }
 
 void main() {
-  for (final spotiflac in [false, true]) {
+  for (final mornye in [false, true]) {
     for (final protocol in [NetworkProtocol.smb, NetworkProtocol.webdav]) {
       testWidgets(
-        'adds selected folder and starts Library scan ($spotiflac, $protocol)',
+        'adds selected folder and starts Library scan ($mornye, $protocol)',
         (tester) async {
           final events = <String>[];
           final connection = NetworkConnection(
@@ -81,8 +82,8 @@ void main() {
                 settingsProvider.overrideWith(_Settings.new),
               ],
               child: MaterialApp(
-                theme: spotiflac
-                    ? SpotiFLACTheme.build(Brightness.dark)
+                theme: mornye
+                    ? MornyeTheme.build(Brightness.dark)
                     : ThemeData(),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
@@ -95,9 +96,8 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await tester.tap(
-            find.widgetWithText(AppActionButton, 'Add folder to Library'),
-          );
+          // A button on Mornye, a row of the actions' group on Material.
+          await tester.tap(find.text('Add folder to Library'));
           await tester.pumpAndSettle();
           expect(events, ['network://nas/Albums/', 'scan:nas-folder']);
           expect(find.text('Folder added to Library'), findsOneWidget);

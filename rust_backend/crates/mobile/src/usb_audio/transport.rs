@@ -3,6 +3,9 @@
 use super::{
     UsbHardwareVolume, UsbOutputFormat,
     descriptors::{self, Alternate, Endpoint, PacketClock},
+    framing::{BASE_TRANSFERS, MAX_PACKETS, TransferWindow},
+    losses::{self, Losses, Outcome},
+    settle,
     volume::{self, Volume},
 };
 use libusb1_sys as usb;
@@ -22,6 +25,8 @@ struct State {
     frames: u64,
     flush: u64,
     flushed: u64,
+    lost: u64,
+    queue_drains: u64,
     error: Option<String>,
     volume: UsbHardwareVolume,
     volume_requests: VecDeque<VolumeRequest>,
@@ -55,13 +60,13 @@ impl Output {
             return Err("Invalid USB device/configuration".into());
         }
         if candidates.is_empty() {
-            return Err("No compatible USB format".into());
+            return Err(descriptors::mismatch(&device, rate, channels, bits, dsd));
         }
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let state = shared.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
-            .name("SpotiFLAC-USB-iso".into())
+            .name("Mornye-USB-iso".into())
             .spawn(move || {
                 // Best effort; failure changes scheduling only, never audio data.
                 unsafe {
@@ -103,6 +108,14 @@ impl Output {
             }
         }
     }
+    /// Bytes the queue holds: 1.5 s at any rate, so a stalled source thread
+    /// does not cut a high-rate song sooner than a CD-rate one.
+    fn capacity(&self) -> usize {
+        descriptors::queue_bytes(
+            self.format.sample_rate,
+            self.format.subslot as usize * self.format.channels as usize,
+        )
+    }
     pub fn write(&self, data: Vec<u8>) -> Result<u32, String> {
         let frame = self.format.subslot as usize * self.format.channels as usize;
         if data.len() > 256 * 1024 || !data.len().is_multiple_of(frame) {
@@ -115,8 +128,11 @@ impl Output {
         if s.closed {
             return Err("USB output closed".into());
         }
-        let capacity = (self.format.sample_rate as usize * frame / 5).max(256 * 1024);
-        let n = data.len().min(capacity.saturating_sub(s.bytes.len())) / frame * frame;
+        let n = data
+            .len()
+            .min(self.capacity().saturating_sub(s.bytes.len()))
+            / frame
+            * frame;
         s.bytes.extend(&data[..n]);
         self.shared.1.notify_all();
         Ok(n as u32)
@@ -130,8 +146,7 @@ impl Output {
         if s.closed {
             return Err("USB output closed".into());
         }
-        let capacity = (self.format.sample_rate as usize * frame / 5).max(256 * 1024);
-        Ok((capacity.saturating_sub(s.bytes.len()) / frame * frame) as u32)
+        Ok((self.capacity().saturating_sub(s.bytes.len()) / frame * frame) as u32)
     }
     pub fn start(&self) -> Result<(), String> {
         let mut s = self.shared.0.lock().unwrap();
@@ -171,6 +186,12 @@ impl Output {
             return Err(e.clone());
         }
         Ok(s.frames)
+    }
+    pub fn lost_transfers(&self) -> u64 {
+        self.shared.0.lock().unwrap().lost
+    }
+    pub fn queue_drains(&self) -> u64 {
+        self.shared.0.lock().unwrap().queue_drains
     }
     pub fn close(&self) {
         {
@@ -213,9 +234,13 @@ impl Drop for Output {
     }
 }
 
+fn usb_error(code: i32) -> String {
+    format!("USB error {code}")
+}
+
 fn check(code: i32) -> Result<(), String> {
     if code < 0 {
-        Err(format!("USB error {code}"))
+        Err(usb_error(code))
     } else {
         Ok(())
     }
@@ -255,7 +280,7 @@ impl Slot {
         handle: *mut usb::libusb_device_handle,
         address: u8,
         lengths: &[usize],
-    ) -> Result<(), String> {
+    ) -> Result<(), i32> {
         // SAFETY: Box and Vec allocations never move/resize while pending;
         // lengths are checked against the endpoint capacity before submission.
         unsafe {
@@ -273,7 +298,10 @@ impl Slot {
             for (i, n) in lengths.iter().enumerate() {
                 (*(*self.transfer).iso_packet_desc.as_mut_ptr().add(i)).length = *n as u32;
             }
-            check(usb::libusb_submit_transfer(self.transfer))?;
+            let code = usb::libusb_submit_transfer(self.transfer);
+            if code < 0 {
+                return Err(code);
+            }
         }
         self.pending = true;
         self.submitted = true;
@@ -288,6 +316,17 @@ impl Slot {
                         && ((*self.transfer).endpoint & 0x80 != 0
                             || packet.actual_length == packet.length)
                 })
+        }
+    }
+    /// How a finished audio transfer went, packet by packet.
+    fn outcome(&self) -> Outcome {
+        unsafe {
+            let transfer = &*self.transfer;
+            let packets = (0..transfer.num_iso_packets as usize).map(|i| {
+                let packet = &*transfer.iso_packet_desc.as_ptr().add(i);
+                (packet.status, packet.actual_length == packet.length)
+            });
+            losses::outcome(transfer.status, packets)
         }
     }
     fn actual(&self) -> usize {
@@ -313,6 +352,7 @@ struct Session {
     alternate: Alternate,
     endpoint: Endpoint,
     feedback: Option<Endpoint>,
+    bus_speed: i32,
     high_speed: bool,
     interval: u32,
     #[allow(clippy::vec_box)] // libusb user_data must survive Vec moves/reallocation.
@@ -346,6 +386,7 @@ impl Session {
             alternate: Alternate::default(),
             endpoint: Endpoint::default(),
             feedback: None,
+            bus_speed: 0,
             high_speed: false,
             interval: 0,
             slots: vec![],
@@ -363,7 +404,7 @@ impl Session {
                 fd as _,
                 &mut s.handle,
             ))?;
-            s.high_speed = usb::libusb_get_device_speed(usb::libusb_get_device(s.handle)) >= 3;
+            s.bus_speed = usb::libusb_get_device_speed(usb::libusb_get_device(s.handle));
             check(usb::libusb_set_auto_detach_kernel_driver(s.handle, 1))?;
         }
         let mut failure = "No supported USB endpoint".to_string();
@@ -373,9 +414,10 @@ impl Session {
                 s.release();
                 continue;
             }
-            let packets = (4000 / s.interval).clamp(1, 32) as usize;
-            for _ in 0..4 {
-                s.slots.push(Slot::new(packets, s.endpoint.max_packet)?);
+            let window = TransferWindow::new(s.interval, s.feedback.is_some());
+            for _ in 0..window.slots {
+                s.slots
+                    .push(Slot::new(window.packets, s.endpoint.max_packet)?);
             }
             if let Some(ep) = &s.feedback {
                 s.feedback_slot = Some(Slot::new(1, ep.max_packet)?);
@@ -419,6 +461,26 @@ impl Session {
         }
         Ok(())
     }
+    /// The rates a UAC2 clock source lists (RANGE), or none when it does not
+    /// answer: the count first, then the whole list, as Linux asks for it.
+    fn clock_ranges(&self, index: u16) -> Vec<(u32, u32, u32)> {
+        let mut count = [0; 2];
+        if self
+            .control(true, 2, 0x100, index, &mut count, false)
+            .is_err()
+        {
+            return Vec::new();
+        }
+        let count = u16::from_le_bytes(count) as usize;
+        if count == 0 || count > 64 {
+            return Vec::new();
+        }
+        let mut reply = vec![0; 2 + 12 * count];
+        match self.control(true, 2, 0x100, index, &mut reply, false) {
+            Ok(()) => descriptors::clock_ranges(&reply),
+            Err(_) => Vec::new(),
+        }
+    }
     fn configure(&mut self, a: Alternate, f: UsbOutputFormat) -> Result<(), String> {
         let ep = a
             .endpoints
@@ -426,10 +488,11 @@ impl Session {
             .find(|e| e.address & 0x80 == 0 && e.attributes & 3 == 1 && e.attributes & 0x30 == 0)
             .ok_or("No isochronous audio output")?
             .clone();
-        if !(1..=4).contains(&ep.interval) || ep.max_packet == 0 || ep.max_packet > 3072 {
+        if ep.max_packet == 0 || ep.max_packet > 3072 {
             return Err("Unsupported USB interval/packet size".into());
         }
-        let interval = (if self.high_speed { 125 } else { 1000 }) * (1 << (ep.interval - 1));
+        let timing = descriptors::packet_timing(self.bus_speed, ep.interval)?;
+        let interval = timing.interval_us;
         let maximum_frames = (f.sample_rate as u64 * interval as u64).div_ceil(1_000_000) as usize;
         if maximum_frames * f.channels as usize * f.subslot as usize > ep.max_packet {
             return Err("USB endpoint bandwidth too small".into());
@@ -469,12 +532,25 @@ impl Session {
             ))?;
         }
         if a.uac2 {
-            let index = ((a.clock as u16) << 8) | a.control as u16;
+            // The rate belongs to the clock source; a selector in front of it
+            // answers this request with its 1-byte input pin instead.
+            let clock = descriptors::clock_source(&a, |selector| {
+                let mut pin = [0];
+                let index = ((selector as u16) << 8) | a.control as u16;
+                self.control(true, 1, 0x100, index, &mut pin, false)?;
+                Ok(pin[0])
+            })?;
+            let index = ((clock as u16) << 8) | a.control as u16;
             let mut rate = f.sample_rate.to_le_bytes();
             // A read-only clock already at the exact rate needs no SET_CUR.
             let mut current = [0; 4];
             self.control(true, 1, 0x100, index, &mut current, false)?;
             if current != rate {
+                // A rate the clock does not list is never set: some DACs
+                // take the request and then play silence.
+                if !descriptors::clock_offers(&self.clock_ranges(index), f.sample_rate) {
+                    return Err(format!("USB clock does not offer {} Hz", f.sample_rate));
+                }
                 self.control(false, 1, 0x100, index, &mut rate, false)?;
             }
             self.control(true, 1, 0x100, index, &mut current, false)?;
@@ -503,6 +579,7 @@ impl Session {
         self.alternate = a;
         self.endpoint = ep;
         self.feedback = feedback;
+        self.high_speed = timing.high_speed;
         self.interval = interval;
         self.format = f;
         Ok(())
@@ -514,7 +591,9 @@ impl Session {
         };
         check(unsafe { usb::libusb_handle_events_timeout(self.context, &timeout) })
     }
-    fn drain(&mut self) {
+    /// Cancels every pending transfer. False when libusb did not confirm them
+    /// all within [`settle::LIMIT`]; those transfers are then leaked.
+    fn drain(&mut self) -> bool {
         for slot in self.slots.iter_mut().chain(self.feedback_slot.iter_mut()) {
             if slot.pending {
                 unsafe {
@@ -524,22 +603,39 @@ impl Session {
         }
         // Cancellation is asynchronous. Keep every buffer and the context alive
         // until libusb acknowledges it, including USB detach and error paths.
-        while self
-            .slots
-            .iter()
-            .chain(self.feedback_slot.iter())
-            .any(|s| s.pending)
-        {
-            let _ = self.events();
+        let settled = settle::settle(
+            settle::LIMIT,
+            || {
+                self.slots
+                    .iter()
+                    .chain(self.feedback_slot.iter())
+                    .any(|s| s.pending)
+            },
+            || {
+                let _ = self.events();
+            },
+        );
+        if !settled {
+            // Never freed: libusb may still hold them, so closing cannot hang.
+            let (pending, kept) = std::mem::take(&mut self.slots)
+                .into_iter()
+                .partition::<Vec<_>, _>(|s| s.pending);
+            self.slots = kept;
+            std::mem::forget(pending);
+            if self.feedback_slot.as_ref().is_some_and(|s| s.pending) {
+                std::mem::forget(self.feedback_slot.take());
+            }
         }
+        settled
     }
     fn run(&mut self, shared: &Shared) -> Result<(), String> {
         let frame = self.format.subslot as usize * self.format.channels as usize;
-        let packets = (4000 / self.interval).clamp(1, 32) as usize;
+        let mut window = TransferWindow::new(self.interval, self.feedback.is_some());
         let mut clock = PacketClock::new(self.format.sample_rate, self.interval);
         let mut marker = 0x05;
         let mut last_feedback = Instant::now();
         let mut started = false;
+        let mut losses = Losses::default();
         loop {
             self.events()?;
             let mut s = shared.0.lock().unwrap();
@@ -570,7 +666,9 @@ impl Session {
             }
             if s.flush != s.flushed {
                 drop(s);
-                self.drain();
+                if !self.drain() {
+                    return Err("USB cancellation timed out".into());
+                }
                 s = shared.0.lock().unwrap();
                 s.bytes.clear();
                 s.frames = 0;
@@ -579,9 +677,14 @@ impl Session {
                     slot.music_frames = 0;
                     slot.submitted = false;
                 }
+                if let Some(slot) = &mut self.feedback_slot {
+                    slot.submitted = false;
+                }
+                window = TransferWindow::new(self.interval, self.feedback.is_some());
                 clock = PacketClock::new(self.format.sample_rate, self.interval);
                 marker = 0x05;
                 started = false;
+                losses.sent();
                 shared.1.notify_all();
             }
             if !s.playing {
@@ -594,42 +697,69 @@ impl Session {
             }
             if let (Some(ep), Some(slot)) = (&self.feedback, &mut self.feedback_slot) {
                 if !slot.pending {
-                    if slot.actual() > 0
-                        && slot.success()
-                        && clock.feedback(
-                            &slot.bytes[..slot.actual().min(slot.bytes.len())],
-                            self.high_speed,
-                            self.interval,
-                        )
-                    {
-                        last_feedback = Instant::now();
+                    if slot.submitted {
+                        let valid = slot.success()
+                            && clock.feedback(
+                                &slot.bytes[..slot.actual().min(slot.bytes.len())],
+                                self.high_speed,
+                                self.interval,
+                            );
+                        if valid {
+                            last_feedback = Instant::now();
+                        }
+                        window.feedback(valid && clock.feedback_near_nominal());
                     }
-                    slot.submit(self.handle, ep.address, &[ep.max_packet])?;
+                    slot.submit(self.handle, ep.address, &[ep.max_packet])
+                        .map_err(usb_error)?;
                 }
                 if last_feedback.elapsed() > Duration::from_secs(2) {
                     return Err("USB feedback stopped or invalid".into());
                 }
             }
+            // Account for every completion even when the window shrinks and
+            // some slots will stay idle for several rounds.
+            let mut in_flight = 0;
+            let mut completed_music = false;
             for slot in &mut self.slots {
                 if slot.pending {
+                    in_flight += 1;
                     continue;
                 }
                 if slot.submitted {
-                    if !slot.success() {
-                        return Err("USB audio transfer failed".into());
+                    // A packet the host skipped is a short gap; only a DAC
+                    // that left, or one that takes nothing, ends the output.
+                    match slot.outcome() {
+                        Outcome::Sent => losses.sent(),
+                        Outcome::Gone => return Err("USB device disconnected".into()),
+                        Outcome::Lost => {
+                            s.lost += 1;
+                            if losses.lost(Instant::now()) {
+                                return Err("USB audio transfer failed".into());
+                            }
+                        }
                     }
                     s.frames += slot.music_frames;
+                    completed_music |= slot.music_frames > 0;
                     slot.music_frames = 0;
+                    slot.submitted = false;
                 }
-                let mut packet_lengths = [0usize; 32];
-                let lengths = &mut packet_lengths[..packets];
-                for length in lengths.iter_mut() {
-                    *length = clock.next() * frame;
-                }
+            }
+            // A delayed worker can find every transfer completed successfully
+            // with more music ready to send. Exclude startup and the song tail.
+            if in_flight == 0 && completed_music && !s.bytes.is_empty() {
+                s.queue_drains += 1;
+            }
+            let mut packet_lengths = [0usize; MAX_PACKETS];
+            let lengths = &mut packet_lengths[..window.packets];
+            for slot in self.slots.iter_mut().filter(|slot| !slot.pending) {
+                let Some((total, next_clock)) =
+                    window.plan(in_flight, s.bytes.len(), frame, &clock, lengths)
+                else {
+                    break;
+                };
                 if lengths.iter().any(|n| *n > self.endpoint.max_packet) {
                     return Err("USB feedback exceeded endpoint capacity".into());
                 }
-                let total: usize = lengths.iter().sum();
                 let available = total.min(s.bytes.len()) / frame * frame;
                 {
                     let (first, second) = s.bytes.as_slices();
@@ -638,15 +768,32 @@ impl Session {
                     slot.bytes[first_len..available]
                         .copy_from_slice(&second[..available - first_len]);
                 }
-                s.bytes.drain(..available);
+                let mut next_marker = marker;
                 super::framing::finish_transfer(
                     &mut slot.bytes[..total],
                     available,
                     &self.format,
-                    &mut marker,
+                    &mut next_marker,
                 );
+                if let Err(code) = slot.submit(self.handle, self.endpoint.address, lengths) {
+                    // Some controllers cannot queue another transfer. Retry
+                    // its exact samples at the old depth, never on detach.
+                    if in_flight >= BASE_TRANSFERS
+                        && matches!(
+                            code,
+                            usb::constants::LIBUSB_ERROR_IO | usb::constants::LIBUSB_ERROR_NO_MEM
+                        )
+                    {
+                        window.restrict();
+                        break;
+                    }
+                    return Err(usb_error(code));
+                }
+                s.bytes.drain(..available);
+                marker = next_marker;
+                clock = next_clock;
                 slot.music_frames = (available / frame) as u64;
-                slot.submit(self.handle, self.endpoint.address, lengths)?;
+                in_flight += 1;
             }
         }
         self.drain();

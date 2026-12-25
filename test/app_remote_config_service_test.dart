@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/screens/settings/donate_page.dart';
-import 'package:spotiflac/services/app_remote_config_service.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_progress_indicator.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/screens/settings/donate_page.dart';
+import 'package:mornye/services/app_remote_config_service.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_progress_indicator.dart';
 
 class _TrackedClient extends MockClient {
   _TrackedClient(super.handler);
@@ -109,7 +109,7 @@ void main() {
       final service = AppRemoteConfigService(
         client: MockClient((request) async {
           expect(request.headers['Accept'], 'application/json');
-          expect(request.headers['User-Agent'], startsWith('SpotiFLAC/'));
+          expect(request.headers['User-Agent'], startsWith('Mornye/'));
           return http.Response(
             jsonEncode({
               'donate': {'monthly_goal': _monthlyGoalPayload()},
@@ -120,8 +120,8 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          theme: SpotiFLACTheme.build(brightness),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          theme: MornyeTheme.build(brightness),
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           locale: const Locale('id'),
           home: DonatePage(remoteConfigService: service),
@@ -214,7 +214,7 @@ void main() {
     'refreshes remote config despite a legacy recent-fetch timestamp',
     () async {
       SharedPreferences.setMockInitialValues({
-        'spotiflac_owned_config_v1_cached_json': jsonEncode(
+        'app_remote_config_cached_json': jsonEncode(
           _configPayload(
             announcementId: 'cached-announcement',
             donateTitle: 'Cached donation',
@@ -279,7 +279,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      'spotiflac_owned_config_v1_cached_json': jsonEncode(
+      'app_remote_config_cached_json': jsonEncode(
         _configPayload(
           announcementId: 'cached-announcement',
           donateTitle: 'Cached donation',

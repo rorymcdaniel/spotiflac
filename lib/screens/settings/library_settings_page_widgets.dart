@@ -3,6 +3,12 @@ part of 'library_settings_page.dart';
 class _LibrarySourceSettingsItem extends StatelessWidget {
   final LocalLibrarySource source;
 
+  /// Whether [source] is a paired computer or phone over Mornye Link.
+  final bool link;
+
+  /// Whether that device is a phone.
+  final bool phone;
+
   /// Files the last finished scan of [source] could not read.
   final LibraryScanFailures? failures;
   final bool isScanning;
@@ -19,6 +25,8 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
 
   const _LibrarySourceSettingsItem({
     required this.source,
+    this.link = false,
+    this.phone = false,
     required this.failures,
     required this.isScanning,
     required this.isFinalizing,
@@ -50,7 +58,9 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
     if (diff.inHours < 1) return context.l10n.timeMinutesAgo(diff.inMinutes);
     if (diff.inDays < 1) return context.l10n.timeHoursAgo(diff.inHours);
     if (diff.inDays < 7) return context.l10n.dateDaysAgo(diff.inDays);
-    return '${value.day}/${value.month}/${value.year}';
+    return DateFormat.yMMMd(
+      Localizations.localeOf(context).toLanguageTag(),
+    ).format(value);
   }
 
   Future<void> _showActions(BuildContext context) async {
@@ -64,37 +74,49 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
       builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AppSheetOption(
-            enabled: canScan,
-            leading: const AppIcon(Icons.refresh_rounded),
-            title: Text(context.l10n.libraryScan),
-            subtitle: Text(context.l10n.libraryScanSubtitle),
-            onTap: canScan ? () => Navigator.pop(context, 'scan') : null,
-          ),
-          AppSheetOption(
-            enabled: canScan,
-            leading: const AppIcon(Icons.sync_rounded),
-            title: Text(context.l10n.libraryForceFullScan),
-            subtitle: Text(context.l10n.libraryForceFullScanSubtitle),
-            onTap: canScan ? () => Navigator.pop(context, 'full_scan') : null,
-          ),
-          if (hasFailures)
-            AppSheetOption(
-              leading: const AppIcon(Icons.report_outlined),
-              title: Text(context.l10n.libraryUnreadableFilesTitle),
-              subtitle: Text(context.l10n.libraryUnreadableFilesAction),
-              onTap: () => Navigator.pop(context, 'failures'),
-            ),
-          AppSheetOption(
-            leading: AppIcon(
-              Icons.delete_outline,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: Text(
-              context.l10n.libraryRemoveFolder,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-            onTap: () => Navigator.pop(context, 'remove'),
+          AppSheetOptions(
+            children: [
+              AppSheetOption(
+                enabled: canScan,
+                leading: const AppIcon(Icons.refresh_rounded),
+                title: Text(context.l10n.libraryScan),
+                subtitle: Text(context.l10n.libraryScanSubtitle),
+                onTap: canScan ? () => Navigator.pop(context, 'scan') : null,
+              ),
+              AppSheetOption(
+                enabled: canScan,
+                leading: const AppIcon(Icons.sync_rounded),
+                title: Text(context.l10n.libraryForceFullScan),
+                subtitle: Text(context.l10n.libraryForceFullScanSubtitle),
+                onTap: canScan
+                    ? () => Navigator.pop(context, 'full_scan')
+                    : null,
+              ),
+              if (hasFailures)
+                AppSheetOption(
+                  leading: const AppIcon(Icons.report_outlined),
+                  title: Text(context.l10n.libraryUnreadableFilesTitle),
+                  subtitle: Text(context.l10n.libraryUnreadableFilesAction),
+                  onTap: () => Navigator.pop(context, 'failures'),
+                ),
+              if (canRevealInFileManager(source.path))
+                AppSheetOption(
+                  leading: const AppIcon(revealInFileManagerIcon),
+                  title: Text(revealInFileManagerLabel(context.l10n)),
+                  onTap: () => Navigator.pop(context, 'reveal'),
+                ),
+              AppSheetOption(
+                leading: AppIcon(
+                  Icons.delete_outline,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                title: Text(
+                  context.l10n.libraryRemoveFolder,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                onTap: () => Navigator.pop(context, 'remove'),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
         ],
@@ -108,6 +130,8 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
         onFullScan();
       case 'failures':
         await _showFailures(context, failures!);
+      case 'reveal':
+        await revealWithFeedback(context, source.path);
       case 'remove':
         onRemove();
     }
@@ -166,7 +190,10 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
     final status = !source.enabled
         ? context.l10n.librarySourceDisabled
         : !source.available
-        ? context.l10n.librarySourceOffline
+        // A Link device's songs return by themselves once it connects.
+        ? link
+              ? context.l10n.linkConnectionDisconnected
+              : context.l10n.librarySourceOffline
         : isScanning
         ? isFinalizing
               ? context.l10n.libraryScanFinalizing
@@ -185,14 +212,18 @@ class _LibrarySourceSettingsItem extends StatelessWidget {
     final pathLine = source.displayName == title ? null : source.displayName;
     final details = [
       status,
-      context.l10n.libraryTracksUnit(source.trackCount),
+      context.l10n.tracksCount(source.trackCount),
       context.l10n.libraryLastScanned(_lastScanned(context)),
     ].join(' · ');
 
-    return Opacity(
-      opacity: enabled ? 1 : 0.5,
+    return SettingsDimmed(
+      enabled: enabled,
       child: SettingsItem(
-        icon: source.path.startsWith('network://')
+        icon: link
+            ? phone
+                  ? Icons.phone_android
+                  : Icons.computer
+            : source.path.startsWith('network://')
             ? Icons.dns_outlined
             : source.isRemovable
             ? Icons.usb_rounded
@@ -265,18 +296,29 @@ class _AnimatedScanCount extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 0, end: count.toDouble()),
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOut,
-            builder: (context, value, _) => Text(
-              value.round().toString(),
-              maxLines: 1,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
+          Builder(
+            builder: (context) {
+              final motion = AppMotion.effectsFast(
+                context,
+                const AppMotionSpec(
+                  Duration(milliseconds: 250),
+                  Curves.easeOut,
+                ),
+              );
+              return TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0, end: count.toDouble()),
+                duration: motion.duration,
+                curve: motion.curve,
+                builder: (context, value, _) => Text(
+                  value.round().toString(),
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -318,8 +360,255 @@ class _LibraryHeroCard extends StatelessWidget {
     if (diff.inHours < 1) return context.l10n.timeMinutesAgo(diff.inMinutes);
     if (diff.inDays < 1) return context.l10n.timeHoursAgo(diff.inHours);
     if (diff.inDays < 7) return context.l10n.dateDaysAgo(diff.inDays);
+    return DateFormat.yMMMd(
+      Localizations.localeOf(context).toLanguageTag(),
+    ).format(lastScannedAt!);
+  }
 
-    return '${lastScannedAt!.day}/${lastScannedAt!.month}/${lastScannedAt!.year}';
+  String _scanStatus(BuildContext context) => scanIsFinalizing
+      ? context.l10n.libraryScanFinalizing
+      : scanTotalFiles > 0
+      ? context.l10n.libraryScanProgress(
+          scanProgress.toStringAsFixed(0),
+          scanTotalFiles,
+        )
+      : scanIsPaused
+      ? context.l10n.libraryScanPaused
+      : context.l10n.libraryScanning;
+
+  /// The desktop form's summary: the count over its scan line on the
+  /// control column, without the decorated card.
+  Widget _buildForm(
+    BuildContext context, {
+    required int displayCount,
+    required bool indeterminate,
+  }) => SettingsFormGroup(
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: _summary(
+          context,
+          displayCount: displayCount,
+          indeterminate: indeterminate,
+        ),
+      ),
+    ],
+  );
+
+  /// The count over its scan line as plain text, for a computer.
+  Widget _summary(
+    BuildContext context, {
+    required int displayCount,
+    required bool indeterminate,
+  }) {
+    final theme = Theme.of(context);
+    final note = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final unit = isScanning
+        ? context.l10n.libraryFilesUnit(scannedFiles)
+        : context.l10n.libraryTracksUnit(displayCount);
+    final file = scanCurrentFile?.trim() ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '$displayCount $unit',
+          style: theme.textTheme.bodyLarge?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        if (!isScanning && excludedDownloadedCount > 0)
+          Text(
+            context.l10n.libraryDownloadsHistoryExcluded(
+              excludedDownloadedCount,
+            ),
+            style: note,
+          ),
+        if (isScanning) ...[
+          const SizedBox(height: 6),
+          AppProgressIndicator.linear(
+            value: indeterminate
+                ? null
+                : scanTotalFiles > 0
+                ? scanProgress / 100
+                : 0,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(3),
+          ),
+          const SizedBox(height: 4),
+          Text(_scanStatus(context), style: note),
+          if (!scanIsFinalizing && file.isNotEmpty)
+            Text(
+              file,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: note,
+            ),
+        ] else
+          Text(
+            context.l10n.libraryLastScanned(_formatLastScanned(context)),
+            style: note,
+          ),
+      ],
+    );
+  }
+
+  /// The big count. Material rolls it to each new value, so a scan counts
+  /// up and a finished one settles on the library's size.
+  Widget _count(BuildContext context, int count) {
+    final theme = Theme.of(context);
+    if (!materialRefreshedLayout(context)) {
+      return Text(
+        count.toString(),
+        style: TextStyle(
+          fontSize: 48,
+          fontWeight: FontWeight.bold,
+          color: theme.colorScheme.onSurface,
+          height: 1.0,
+          letterSpacing: -2,
+        ),
+      );
+    }
+    final motion = AppMotion.surface(context);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: count.toDouble(), end: count.toDouble()),
+      duration: motion.duration,
+      curve: motion.curve,
+      builder: (context, value, _) => Text(
+        value.round().toString(),
+        style: theme.textTheme.headlineMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onSurface,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+
+  /// Material's summary: the count and the scan line in one group
+  /// box, as Storage & Cache heads its page.
+  Widget _buildPhone(
+    BuildContext context, {
+    required int displayCount,
+    required bool indeterminate,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.tokens;
+    final note = theme.textTheme.bodyMedium?.copyWith(
+      color: colorScheme.onSurfaceVariant,
+    );
+    final file = scanCurrentFile?.trim() ?? '';
+    return SettingsGroup(
+      connected: true,
+      children: [
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: tokens.rowPaddingH,
+            vertical: tokens.gapLg,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isScanning) ...[
+                Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 14,
+                      child: scanIsPaused
+                          ? AppIcon(
+                              Icons.pause_rounded,
+                              size: 14,
+                              color: colorScheme.primary,
+                            )
+                          : const AppLoadingIndicator(size: 14, strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      scanIsPaused
+                          ? context.l10n.libraryScanPaused
+                          : context.l10n.libraryScanning,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  _count(context, displayCount),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      isScanning
+                          ? context.l10n.libraryFilesUnit(scannedFiles)
+                          : context.l10n.libraryTracksUnit(displayCount),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (!isScanning && excludedDownloadedCount > 0)
+                Text(
+                  context.l10n.libraryDownloadsHistoryExcluded(
+                    excludedDownloadedCount,
+                  ),
+                  style: note,
+                ),
+              const SizedBox(height: 12),
+              if (isScanning) ...[
+                AppProgressIndicator.linear(
+                  value: indeterminate
+                      ? null
+                      : scanTotalFiles > 0
+                      ? scanProgress / 100
+                      : 0,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+                const SizedBox(height: 8),
+                Text(_scanStatus(context), style: note),
+                if (!scanIsFinalizing && file.isNotEmpty)
+                  Text(
+                    file,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: note,
+                  ),
+              ] else ...[
+                Row(
+                  children: [
+                    AppIcon(
+                      Icons.history,
+                      size: 16,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        context.l10n.libraryLastScanned(
+                          _formatLastScanned(context),
+                        ),
+                        style: note,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -335,6 +624,37 @@ class _LibraryHeroCard extends StatelessWidget {
     final displayCount = isScanning
         ? scannedFiles
         : itemCount + excludedDownloadedCount;
+
+    if (MornyeSettingsForm.of(context)) {
+      return _buildForm(
+        context,
+        displayCount: displayCount,
+        indeterminate: showIndeterminateProgress,
+      );
+    }
+    if (MornyeSettingsTheme.desktopList(context)) {
+      // A computer states the count as text at the top of the column.
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          MornyeSettingsTheme.desktopColumnEdge + context.tokens.rowPaddingH,
+          14,
+          MornyeSettingsTheme.desktopColumnEdge + context.tokens.rowPaddingH,
+          6,
+        ),
+        child: _summary(
+          context,
+          displayCount: displayCount,
+          indeterminate: showIndeterminateProgress,
+        ),
+      );
+    }
+    if (materialRefreshedLayout(context)) {
+      return _buildPhone(
+        context,
+        displayCount: displayCount,
+        indeterminate: showIndeterminateProgress,
+      );
+    }
 
     return Container(
       margin: EdgeInsets.symmetric(
@@ -357,8 +677,8 @@ class _LibraryHeroCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
-          Positioned(
-            right: -20,
+          PositionedDirectional(
+            end: -20,
             top: -20,
             child: AppIcon(
               Icons.library_music,
@@ -366,8 +686,8 @@ class _LibraryHeroCard extends StatelessWidget {
               color: colorScheme.primary.withValues(alpha: 0.05),
             ),
           ),
-          Positioned(
-            left: -40,
+          PositionedDirectional(
+            start: -40,
             bottom: -40,
             child: Container(
               width: 150,
@@ -452,16 +772,7 @@ class _LibraryHeroCard extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    displayCount.toString(),
-                    style: TextStyle(
-                      fontSize: 48,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
-                      height: 1.0,
-                      letterSpacing: -2,
-                    ),
-                  ),
+                  child: _count(context, displayCount),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -504,16 +815,7 @@ class _LibraryHeroCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    scanIsFinalizing
-                        ? context.l10n.libraryScanFinalizing
-                        : scanTotalFiles > 0
-                        ? context.l10n.libraryScanProgress(
-                            scanProgress.toStringAsFixed(0),
-                            scanTotalFiles,
-                          )
-                        : scanIsPaused
-                        ? context.l10n.libraryScanPaused
-                        : context.l10n.libraryScanning,
+                    _scanStatus(context),
                     style: TextStyle(
                       fontSize: 12,
                       color: colorScheme.onSurfaceVariant.withValues(
@@ -689,26 +991,73 @@ class _ScanProgressTile extends StatelessWidget {
   }
 }
 
-class _AutoScanOption extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final bool selected;
-  final VoidCallback onTap;
+/// Find Missing Artwork while it runs, laid out like [_ScanProgressTile].
+class _ArtworkProgressTile extends StatelessWidget {
+  final int done;
+  final int total;
+  final bool stopping;
+  final VoidCallback onStop;
 
-  const _AutoScanOption({
-    required this.icon,
-    required this.title,
-    required this.selected,
-    required this.onTap,
+  const _ArtworkProgressTile({
+    required this.done,
+    required this.total,
+    required this.stopping,
+    required this.onStop,
   });
 
   @override
   Widget build(BuildContext context) {
-    return AppSheetOption.choice(
-      leading: AppIcon(icon),
-      title: Text(title),
-      selected: selected,
-      onTap: onTap,
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              AppIcon(Icons.image_search_outlined, color: colorScheme.primary),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      context.l10n.libraryFindArtworkRunning,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (stopping || total > 0)
+                      Text(
+                        stopping
+                            ? context.l10n.libraryFindArtworkStopping
+                            : context.l10n.libraryFindArtworkProgress(
+                                done,
+                                total,
+                              ),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              ExpressiveButton(
+                text: true,
+                onPressed: stopping ? null : onStop,
+                child: Text(context.l10n.actionStop),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          AppProgressIndicator.linear(
+            value: total > 0 ? done / total : null,
+            trackColor: colorScheme.surfaceContainerHighest,
+            color: colorScheme.primary,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+      ),
     );
   }
 }

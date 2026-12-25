@@ -1,19 +1,81 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/services/library_collections_database.dart';
-import 'package:spotiflac/services/library_collections_hydration.dart';
-import 'package:spotiflac/services/collection_track_batch.dart';
-import 'package:spotiflac/services/playlist_cover_store.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/services/artwork_repair.dart';
+import 'package:mornye/providers/music_player_provider.dart'
+    show musicPlayerRuntimeProvider;
+import 'package:mornye/services/autoplay_personalization.dart'
+    show AutoplayFeedbackKind, AutoplayLearningTrack;
+import 'package:mornye/services/library_collections_database.dart';
+import 'package:mornye/services/library_collections_hydration.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/playlist_sources.dart';
+import 'package:mornye/services/collection_track_batch.dart';
+import 'package:mornye/services/playlist_cover_store.dart';
+import 'package:mornye/utils/logger.dart';
 
-export 'package:spotiflac/models/library_collections.dart';
+export 'package:mornye/models/library_collections.dart';
 
 final _log = AppLogger('LibraryCollections');
+
+typedef _FolderChange = ({
+  String id,
+  String? source,
+  LibraryFolder folder,
+  Map<String, String> previous,
+});
+
+/// Match paths off the UI thread. An unchanged folder needs no tag reads.
+List<_FolderChange> _changedFolders(
+  (
+    List<Map<String, Object?>>,
+    List<LibraryFilePathRow>,
+    List<LocalLibrarySource>,
+  )
+  input,
+) {
+  final (bindings, rows, sources) = input;
+  final changes = <_FolderChange>[];
+  for (final binding in bindings) {
+    final path = binding['path'] as String;
+    final source = binding['source_id'] as String?;
+    // A directory browsed above several roots must not lose songs just
+    // because one drive is disconnected or hidden from the Library.
+    final roots = sources.where(
+      (item) => source != null
+          ? item.id == source
+          : p.equals(item.path, path) ||
+                p.isWithin(path, item.path) ||
+                p.isWithin(item.path, path),
+    );
+    if (roots.isEmpty ||
+        roots.any(
+          (root) =>
+              !root.enabled || !root.available || root.lastScanError != null,
+        )) {
+      continue;
+    }
+    final folder = folderTreeOfRows(path, rows, sourceId: source);
+    final previous = Map<String, String>.from(
+      jsonDecode(binding['members'] as String) as Map<String, dynamic>,
+    );
+    if (previous.length == folder.ids.length &&
+        previous.values.toSet().containsAll(folder.ids)) {
+      continue;
+    }
+    changes.add((
+      id: binding['playlist_id'] as String,
+      source: source,
+      folder: folder,
+      previous: previous,
+    ));
+  }
+  return changes;
+}
 
 class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
   LibraryCollectionsNotifier({LibraryCollectionsDatabase? database})
@@ -139,8 +201,9 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
 
   bool _replacePlaylistById(
     String playlistId,
-    UserPlaylistCollection Function(UserPlaylistCollection playlist) update,
-  ) {
+    UserPlaylistCollection Function(UserPlaylistCollection playlist) update, {
+    Set<String>? allPlaylistTrackKeys,
+  }) {
     if (!ref.mounted) return false;
     final playlist = state.playlistById(playlistId);
     if (playlist == null) return false;
@@ -153,7 +216,10 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
 
     final updatedPlaylists = [...state.playlists];
     updatedPlaylists[playlistIndex] = nextPlaylist;
-    state = state.copyWith(playlists: updatedPlaylists);
+    state = state.copyWith(
+      playlists: updatedPlaylists,
+      allPlaylistTrackKeys: allPlaylistTrackKeys,
+    );
     return true;
   }
 
@@ -207,14 +273,40 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     dbUpsert: _db.upsertWishlistEntry,
   );
 
-  Future<bool> toggleLoved(Track track) => _toggleTrackEntry(
-    track,
-    contains: (key) => state.containsLovedKey(key),
-    select: (state) => state.loved,
-    withList: (list) => state.copyWith(loved: list),
-    dbDelete: _db.deleteLovedEntry,
-    dbUpsert: _db.upsertLovedEntry,
-  );
+  Future<bool> toggleLoved(Track track) async {
+    final loved = await _toggleTrackEntry(
+      track,
+      contains: (key) => state.containsLovedKey(key),
+      select: (state) => state.loved,
+      withList: (list) => state.copyWith(loved: list),
+      dbDelete: _db.deleteLovedEntry,
+      dbUpsert: _db.upsertLovedEntry,
+    );
+    if (loved) _endorse([track], AutoplayFeedbackKind.loved);
+    return loved;
+  }
+
+  /// Tells autoplay learning the listener chose these songs outright. Large
+  /// selections, such as a whole album, organize more than they rate.
+  void _endorse(List<Track> tracks, AutoplayFeedbackKind kind) {
+    if (!ref.mounted || tracks.length > 3) return;
+    final learning = ref.read(musicPlayerRuntimeProvider).personalization;
+    for (final track in tracks) {
+      learning.endorse(
+        AutoplayLearningTrack(
+          source: track.id,
+          title: track.name,
+          artist: track.artistName,
+          album: track.albumName,
+          genre: track.genre ?? '',
+          duration: track.duration > 0
+              ? Duration(seconds: track.duration)
+              : null,
+        ),
+        kind,
+      );
+    }
+  }
 
   /// One selection is one mutation: mixed selections add only missing tracks,
   /// fully loved selections remove them, and observers see one committed state.
@@ -227,10 +319,13 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       final keys = selected.map(trackCollectionKey).toSet();
       await _db.deleteLovedTracks(keys.toList(growable: false));
       if (ref.mounted) {
+        final nextLovedKeys = Set<String>.of(state.lovedKeysView)
+          ..removeAll(keys);
         state = state.copyWith(
           loved: state.loved
               .where((entry) => !keys.contains(entry.key))
               .toList(growable: false),
+          lovedKeys: nextLovedKeys,
         );
       }
       return (removed: true, count: keys.length);
@@ -239,7 +334,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     final now = DateTime.now();
     final prepared = await prepareCollectionTrackBatch(
       tracks: selected,
-      existingKeys: state.loved.map((entry) => entry.key).toSet(),
+      existingKeys: state.lovedKeysView,
       addedAt: now,
     );
     try {
@@ -259,8 +354,11 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       if (ref.mounted) {
         // The latest added track appears first, matching the original
         // per-track inserts and the database's DESC rowid tie-breaker.
+        final nextLovedKeys = Set<String>.of(state.lovedKeysView)
+          ..addAll(prepared.entries.map((entry) => entry.key));
         state = state.copyWith(
           loved: [...prepared.entries.reversed, ...state.loved],
+          lovedKeys: nextLovedKeys,
         );
       }
       return (removed: false, count: prepared.entries.length);
@@ -343,26 +441,6 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     dbDelete: _db.deleteFavoriteArtistEntry,
   );
 
-  @visibleForTesting
-  Future<void> removeFromWishlist(String trackKey) => _removeEntry(
-    trackKey,
-    contains: (key) => state.containsWishlistKey(key),
-    select: (state) => state.wishlist,
-    keyOf: (entry) => entry.key,
-    withList: (list) => state.copyWith(wishlist: list),
-    dbDelete: _db.deleteWishlistEntry,
-  );
-
-  @visibleForTesting
-  Future<void> removeFromLoved(String trackKey) => _removeEntry(
-    trackKey,
-    contains: (key) => state.containsLovedKey(key),
-    select: (state) => state.loved,
-    keyOf: (entry) => entry.key,
-    withList: (list) => state.copyWith(loved: list),
-    dbDelete: _db.deleteLovedEntry,
-  );
-
   Future<int> _removeTrackEntries(
     Iterable<String> trackKeys, {
     required bool Function(String key) contains,
@@ -431,6 +509,98 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     return id;
   });
 
+  Future<int> linkPlaylistFolder(
+    String id,
+    LibraryFolder folder,
+    List<Track> tracks,
+  ) => _syncFolder(id, folder.sourceId, folder.path, const {}, tracks);
+
+  Future<void> refreshPlaylistFolders(
+    String sourceId,
+    LibraryDatabase library,
+  ) async {
+    final bindings = await _db.playlistFolders(sourceId);
+    if (bindings.isEmpty || !ref.mounted) return;
+    final changes = await compute(_changedFolders, (
+      bindings,
+      await library.getFilePathRows(),
+      await library.getSources(),
+    ));
+    for (final change in changes) {
+      if (!ref.mounted) return;
+      final folder = change.folder;
+      final tracks = await libraryFolderTreeTracks(folder, library);
+      if (!ref.mounted || tracks.length != folder.ids.length) continue;
+      await _syncFolder(
+        change.id,
+        change.source,
+        folder.path,
+        change.previous,
+        tracks,
+      );
+    }
+  }
+
+  Future<int> _syncFolder(
+    String id,
+    String? sourceId,
+    String path,
+    Map<String, String> previous,
+    List<Track> tracks,
+  ) => _mutate(() async {
+    final playlist = state.playlistById(id);
+    if (playlist == null) return 0;
+    final members = <String, String>{};
+    for (final track in tracks) {
+      members.putIfAbsent(trackCollectionKey(track), () => track.id);
+    }
+    if (previous.isNotEmpty && mapEquals(previous, members)) return 0;
+    await ensurePlaylistLoaded(id);
+    if (!ref.mounted) return 0;
+    final current = state.playlistById(id)!;
+    final removed = {
+      for (final entry in current.tracks)
+        if (previous[entry.key] == entry.track.id &&
+            members[entry.key] != entry.track.id)
+          entry.key,
+    };
+    // Keep manual additions, removals and custom ordering across scans.
+    final now = DateTime.now();
+    final batch = await prepareCollectionTrackBatch(
+      tracks: tracks.where((track) {
+        final key = trackCollectionKey(track);
+        return previous[key] != members[key];
+      }),
+      existingKeys: current.trackKeys.difference(removed),
+      addedAt: now,
+      useNative: false,
+    );
+    await _db.applyPlaylistFolder(
+      playlistId: id,
+      sourceId: sourceId,
+      path: path,
+      members: members,
+      removed: removed.toList(),
+      added: batch.rows,
+      updatedAt: now.toIso8601String(),
+    );
+    if (removed.isNotEmpty || batch.entries.isNotEmpty) {
+      _replacePlaylistById(
+        id,
+        (playlist) => playlist.copyWith(
+          updatedAt: now,
+          tracks: [
+            for (final entry in playlist.tracks)
+              if (!removed.contains(entry.key)) entry,
+            ...batch.entries,
+          ],
+        ),
+      );
+      _invalidatePlaylistPickerSummaries();
+    }
+    return batch.entries.length;
+  });
+
   Future<void> renamePlaylist(String playlistId, String newName) =>
       _mutate(() async {
         final trimmed = newName.trim();
@@ -449,19 +619,6 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
         });
         _invalidatePlaylistPickerSummaries();
       });
-
-  Future<void> deletePlaylist(String playlistId) => _mutate(() async {
-    if (state.playlistById(playlistId) == null) return;
-
-    await _db.deletePlaylist(playlistId);
-    if (!ref.mounted) return;
-    state = state.copyWith(
-      playlists: state.playlists
-          .where((playlist) => playlist.id != playlistId)
-          .toList(growable: false),
-    );
-    _invalidatePlaylistPickerSummaries();
-  });
 
   Future<int> deletePlaylists(Iterable<String> playlistIds) {
     final selected = playlistIds.toSet();
@@ -485,15 +642,11 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
 
   Future<bool> addTrackToPlaylist(String playlistId, Track track) => _mutate(
     () async {
-      var playlist = state.playlistById(playlistId);
+      final playlist = state.playlistById(playlistId);
       if (playlist == null) return false;
 
       final key = trackCollectionKey(track);
       if (playlist.containsTrackKey(key)) return false;
-      await ensurePlaylistLoaded(playlistId);
-      if (!ref.mounted) return false;
-      playlist = state.playlistById(playlistId);
-      if (playlist == null) return false;
 
       final now = DateTime.now();
       final entry = CollectionTrackEntry(key: key, track: track, addedAt: now);
@@ -504,15 +657,29 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
         addedAt: entry.addedAt.toIso8601String(),
         playlistUpdatedAt: now.toIso8601String(),
       );
-      final changed = _replacePlaylistById(playlistId, (playlist) {
-        if (playlist.containsTrackKey(key)) return playlist;
-        return playlist.copyWith(
-          tracks: [...playlist.tracks, entry],
+      final nextAllKeys = Set<String>.of(state.allPlaylistTrackKeysView)
+        ..add(key);
+      final changed = _replacePlaylistById(playlistId, (current) {
+        if (current.containsTrackKey(key)) return current;
+        final nextKeys = Set<String>.of(current.trackKeys)..add(key);
+        if (!current.tracksLoaded && current.trackKeys.isNotEmpty) {
+          return current.copyWith(
+            updatedAt: now,
+            tracksLoaded: false,
+            trackKeys: nextKeys,
+            previewCover: current.previewCover ?? track.coverUrl,
+          );
+        }
+        return current.copyWith(
+          tracks: [...current.tracks, entry],
+          tracksLoaded: true,
+          trackKeys: nextKeys,
           updatedAt: now,
         );
-      });
+      }, allPlaylistTrackKeys: nextAllKeys);
       if (!changed) return false;
       _invalidatePlaylistPickerSummaries();
+      _endorse([track], AutoplayFeedbackKind.playlisted);
       return true;
     },
   );
@@ -522,13 +689,6 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     Iterable<Track> tracks, {
     bool preserveOccurrences = false,
   }) => _mutate(() async {
-    await ensurePlaylistLoaded(playlistId);
-    if (!ref.mounted) {
-      return const PlaylistAddBatchResult(
-        addedCount: 0,
-        alreadyInPlaylistCount: 0,
-      );
-    }
     final playlist = state.playlistById(playlistId);
     if (playlist == null) {
       return const PlaylistAddBatchResult(
@@ -566,14 +726,43 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
           tracks: prepared.rows,
         );
       }
+      final addedKeys = [for (final entry in prepared.entries) entry.key];
+      final nextAllKeys = Set<String>.of(state.allPlaylistTrackKeysView)
+        ..addAll(addedKeys);
       final changed = _replacePlaylistById(playlistId, (current) {
+        final nextKeys = Set<String>.of(current.trackKeys)..addAll(addedKeys);
+        if (!current.tracksLoaded && current.trackKeys.isNotEmpty) {
+          String? fallbackCover;
+          if (current.previewCover == null) {
+            for (final entry in prepared.entries) {
+              final cover = entry.track.coverUrl;
+              if (cover != null && cover.isNotEmpty) {
+                fallbackCover = cover;
+                break;
+              }
+            }
+          }
+          return current.copyWith(
+            updatedAt: now,
+            tracksLoaded: false,
+            trackKeys: nextKeys,
+            previewCover: current.previewCover ?? fallbackCover,
+          );
+        }
         return current.copyWith(
           // Append in playlist order, matching the ASC snapshot ordering.
           tracks: [...current.tracks, ...prepared.entries],
+          tracksLoaded: true,
+          trackKeys: nextKeys,
           updatedAt: now,
         );
-      });
-      if (changed) _invalidatePlaylistPickerSummaries();
+      }, allPlaylistTrackKeys: nextAllKeys);
+      if (changed) {
+        _invalidatePlaylistPickerSummaries();
+        _endorse([
+          for (final entry in prepared.entries) entry.track,
+        ], AutoplayFeedbackKind.playlisted);
+      }
       return PlaylistAddBatchResult(
         addedCount: changed ? prepared.entries.length : 0,
         alreadyInPlaylistCount: prepared.duplicates,
@@ -582,32 +771,6 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       await prepared.dispose();
     }
   });
-
-  @visibleForTesting
-  Future<void> removeTrackFromPlaylist(String playlistId, String trackKey) =>
-      _mutate(() async {
-        var playlist = state.playlistById(playlistId);
-        if (playlist == null || !playlist.containsTrackKey(trackKey)) return;
-        await ensurePlaylistLoaded(playlistId);
-        if (!ref.mounted) return;
-        playlist = state.playlistById(playlistId);
-        if (playlist == null) return;
-
-        final now = DateTime.now();
-        await _db.deletePlaylistTrack(
-          playlistId: playlistId,
-          trackKey: trackKey,
-          playlistUpdatedAt: now.toIso8601String(),
-        );
-        _replacePlaylistById(playlistId, (playlist) {
-          final nextTracks = playlist.tracks
-              .where((entry) => entry.key != trackKey)
-              .toList(growable: false);
-          if (nextTracks.length == playlist.tracks.length) return playlist;
-          return playlist.copyWith(tracks: nextTracks, updatedAt: now);
-        });
-        _invalidatePlaylistPickerSummaries();
-      });
 
   Future<int> removeTracksFromPlaylist(
     String playlistId,
@@ -619,10 +782,13 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       if (playlist == null || !selected.any(playlist.containsTrackKey)) {
         return 0;
       }
-      await ensurePlaylistLoaded(playlistId);
-      if (!ref.mounted) return 0;
-      playlist = state.playlistById(playlistId);
-      if (playlist == null) return 0;
+      // The remaining songs give the playlist its cover, so load them first.
+      if (!playlist.tracksLoaded) {
+        await ensurePlaylistLoaded(playlistId);
+        if (!ref.mounted) return 0;
+        playlist = state.playlistById(playlistId);
+        if (playlist == null) return 0;
+      }
       final keys = selected.where(playlist.containsTrackKey).toSet();
       if (keys.isEmpty) return 0;
 
@@ -632,19 +798,152 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
         trackKeys: keys.toList(growable: false),
         playlistUpdatedAt: now.toIso8601String(),
       );
-      _replacePlaylistById(
-        playlistId,
-        (current) => current.copyWith(
+      if (!ref.mounted) return 0;
+      final nextAllKeys = Set<String>.of(state.allPlaylistTrackKeysView);
+      for (final key in keys) {
+        final keptElsewhere = state.playlists.any(
+          (other) => other.id != playlistId && other.containsTrackKey(key),
+        );
+        if (!keptElsewhere) nextAllKeys.remove(key);
+      }
+      _replacePlaylistById(playlistId, (current) {
+        final nextKeys = Set<String>.of(current.trackKeys)..removeAll(keys);
+        if (!current.tracksLoaded) {
+          if (nextKeys.isEmpty) {
+            return current.copyWith(
+              tracks: const [],
+              tracksLoaded: true,
+              trackKeys: nextKeys,
+              updatedAt: now,
+            );
+          }
+          return current.copyWith(
+            tracksLoaded: false,
+            trackKeys: nextKeys,
+            updatedAt: now,
+          );
+        }
+        return current.copyWith(
           tracks: current.tracks
               .where((entry) => !keys.contains(entry.key))
               .toList(growable: false),
+          tracksLoaded: true,
+          trackKeys: nextKeys,
           updatedAt: now,
-        ),
-      );
+        );
+      }, allPlaylistTrackKeys: nextAllKeys);
       _invalidatePlaylistPickerSummaries();
       return keys.length;
     });
   }
+
+  /// Puts the playlist in [orderedKeys] order, which must name every track
+  /// once. Tracks are restamped one millisecond apart from the earliest
+  /// stamp, kept before now so later additions still append.
+  Future<bool> reorderPlaylistTracks(
+    String playlistId,
+    List<String> orderedKeys,
+  ) => _mutate(() async {
+    await ensurePlaylistLoaded(playlistId);
+    if (!ref.mounted) return false;
+    final playlist = state.playlistById(playlistId);
+    if (playlist == null) return false;
+    final byKey = {for (final entry in playlist.tracks) entry.key: entry};
+    if (orderedKeys.length != byKey.length ||
+        orderedKeys.toSet().length != orderedKeys.length ||
+        !orderedKeys.every(byKey.containsKey)) {
+      return false;
+    }
+    var unchanged = true;
+    for (var i = 0; i < orderedKeys.length; i++) {
+      if (playlist.tracks[i].key != orderedKeys[i]) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return false;
+
+    final now = DateTime.now();
+    final earliest = playlist.tracks
+        .map((entry) => entry.addedAt.toLocal())
+        .reduce((a, b) => a.isBefore(b) ? a : b);
+    final latestStart = now.subtract(
+      Duration(milliseconds: orderedKeys.length),
+    );
+    final start = earliest.isBefore(latestStart) ? earliest : latestStart;
+    final reordered = [
+      for (var i = 0; i < orderedKeys.length; i++)
+        CollectionTrackEntry(
+          key: orderedKeys[i],
+          track: byKey[orderedKeys[i]]!.track,
+          addedAt: start.add(Duration(milliseconds: i)),
+        ),
+    ];
+    await _db.reorderPlaylistTracks(
+      playlistId: playlistId,
+      addedAtByKey: {
+        for (final entry in reordered)
+          entry.key: entry.addedAt.toIso8601String(),
+      },
+      playlistUpdatedAt: now.toIso8601String(),
+    );
+    final changed = _replacePlaylistById(
+      playlistId,
+      (current) => current.copyWith(
+        tracks: reordered,
+        updatedAt: now,
+        keepTrackKeys: true,
+      ),
+    );
+    if (changed) _invalidatePlaylistPickerSummaries();
+    return changed;
+  });
+
+  /// Built-in collections use descending added-at order. Keep the same
+  /// ordering contract in storage, backups and Link, with new likes first.
+  Future<bool> reorderSavedTracks(
+    LibraryTracksFolderMode mode,
+    List<String> orderedKeys,
+  ) => _mutate(() async {
+    if (mode == LibraryTracksFolderMode.playlist) return false;
+    final entries = mode == LibraryTracksFolderMode.loved
+        ? state.loved
+        : state.wishlist;
+    final byKey = {for (final entry in entries) entry.key: entry};
+    if (orderedKeys.length != byKey.length ||
+        orderedKeys.toSet().length != orderedKeys.length ||
+        !orderedKeys.every(byKey.containsKey)) {
+      return false;
+    }
+    if (orderedKeys.indexed.every((item) => entries[item.$1].key == item.$2)) {
+      return false;
+    }
+    final now = DateTime.now();
+    final latest = entries
+        .map((entry) => entry.addedAt.toLocal())
+        .reduce((a, b) => a.isAfter(b) ? a : b);
+    final end = latest.isAfter(now) ? now : latest;
+    final reordered = [
+      for (final (i, key) in orderedKeys.indexed)
+        CollectionTrackEntry(
+          key: key,
+          track: byKey[key]!.track,
+          addedAt: end.subtract(Duration(milliseconds: i)),
+        ),
+    ];
+    await _db.reorderSavedTracks(
+      mode: mode,
+      addedAtByKey: {
+        for (final entry in reordered)
+          entry.key: entry.addedAt.toIso8601String(),
+      },
+    );
+    if (!ref.mounted) return false;
+    state = mode == LibraryTracksFolderMode.loved
+        ? state.copyWith(loved: reordered)
+        : state.copyWith(wishlist: reordered);
+    return true;
+  });
 
   Future<void> setPlaylistCover(
     String playlistId,
@@ -781,12 +1080,74 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     await _load();
     _invalidatePlaylistPickerSummaries();
   });
+
+  /// Publish only affected rows without reloading every playlist after each
+  /// download. A lazy playlist still reads its tracks from the database.
+  Future<int> fillPlaylistArtwork(ArtworkIndex artwork, {Set<String>? keys}) =>
+      _mutate(() async {
+        if (!state.hasPlaylistTracks || artwork.isEmpty) return 0;
+        final changed = await _db.fillPlaylistArtwork(artwork, keys: keys);
+        if (changed.isEmpty || !ref.mounted) return 0;
+        await Future.wait([
+          for (final id in changed.keys) ?_playlistLoadFutures[id],
+        ]);
+        if (!ref.mounted) return 0;
+        final playlists = [...state.playlists];
+        for (var i = 0; i < playlists.length; i++) {
+          final playlist = playlists[i];
+          final changes = changed[playlist.id];
+          if (changes == null) continue;
+          final first = playlist.tracksLoaded
+              ? playlist.tracks.firstOrNull?.key
+              : playlist.trackKeys.firstOrNull;
+          playlists[i] = playlist.copyWith(
+            keepTrackKeys: true,
+            tracksLoaded: playlist.tracksLoaded,
+            previewCover:
+                changes[first] ?? playlist.previewCover ?? changes.values.first,
+            tracks: playlist.tracksLoaded
+                ? [
+                    for (final entry in playlist.tracks)
+                      if (changes[entry.key] case final cover?)
+                        CollectionTrackEntry(
+                          key: entry.key,
+                          track: entry.track.copyWith(coverUrl: cover),
+                          addedAt: entry.addedAt,
+                        )
+                      else
+                        entry,
+                  ]
+                : null,
+          );
+        }
+        state = state.copyWith(playlists: playlists);
+        _invalidatePlaylistPickerSummaries();
+        return changed.values.fold<int>(
+          0,
+          (sum, entries) => sum + entries.length,
+        );
+      });
+
+  /// Reloads every collection after another writer (Mornye Link sync)
+  /// changed the database. Queued behind pending mutations.
+  Future<void> reloadFromDatabase() => _mutate(() async {
+    await _load();
+    _invalidatePlaylistPickerSummaries();
+  });
 }
 
 final libraryCollectionsProvider =
     NotifierProvider<LibraryCollectionsNotifier, LibraryCollectionsState>(
       LibraryCollectionsNotifier.new,
     );
+
+/// Encode once per change while a Songs list is ordered by its stars.
+final libraryFavoriteSortKeysProvider = Provider.autoDispose<String>((ref) {
+  final keys = ref.watch(
+    libraryCollectionsProvider.select((s) => s.lovedKeysView),
+  );
+  return jsonEncode(keys.toList(growable: false));
+});
 
 final libraryPlaylistPickerSummariesProvider = FutureProvider.autoDispose
     .family<List<PlaylistPickerSummary>, PlaylistPickerSummaryRequest>((

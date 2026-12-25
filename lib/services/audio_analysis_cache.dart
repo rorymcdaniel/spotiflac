@@ -1,12 +1,11 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:path_provider/path_provider.dart';
-import 'package:spotiflac/services/audio_analysis_models.dart';
-import 'package:spotiflac/services/network_audio_analysis_input.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
+import 'package:mornye/services/audio_analysis_models.dart';
+import 'package:mornye/services/network_audio_analysis_input.dart';
+import 'package:mornye/services/platform_bridge.dart';
 
 /// On-disk analysis bundles: `{key}.json`, `{key}.png` and `{key}_ch{n}.png`
 /// in `audio_analysis_cache` under the application support directory. The
@@ -149,9 +148,12 @@ abstract final class AudioAnalysisDiskCache {
       if (!await file.exists()) return null;
 
       final bytes = await file.readAsBytes();
-      final completer = Completer<ui.Image>();
-      ui.decodeImageFromList(bytes, completer.complete);
-      return await completer.future;
+      final codec = await ui.instantiateImageCodec(bytes);
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
     } catch (_) {
       return null;
     }

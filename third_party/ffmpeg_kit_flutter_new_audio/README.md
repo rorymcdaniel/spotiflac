@@ -1,27 +1,31 @@
 # FFmpegKit for Flutter: Audio
 
 [![pub package](https://img.shields.io/pub/v/ffmpeg_kit_flutter_new_audio?logo=dart)](https://pub.dev/packages/ffmpeg_kit_flutter_new_audio)
-[![FFmpeg](https://img.shields.io/badge/FFmpeg-8.1.2-green)](https://ffmpeg.org/download.html)
+[![FFmpeg](https://img.shields.io/badge/FFmpeg-9.1-green)](https://ffmpeg.org/download.html)
 [![License](https://img.shields.io/badge/license-LGPL--3.0-blue)](LICENSE)
 [![Discord](https://img.shields.io/discord/1387108888452665427?logo=discord&logoColor=white&label=discord)](https://discord.gg/8NVwykjA)
 
-Run FFmpeg and FFprobe commands from Dart on Android, iOS, macOS, Windows and Linux.
+Mornye registers this fork on Android and iOS. Desktop builds use the standalone
+FFmpeg and FFprobe tools. See [Mornye patches](MORNYE_PATCHES.md) for details.
+The platform table below describes the upstream package.
 
 This is a maintained fork of [FFmpegKit](https://github.com/arthenica/ffmpeg-kit/tree/main/flutter/flutter), which is no longer developed upstream, updated for the Android V2 embedding and current Flutter releases. `ffmpeg_kit_flutter_new_audio` is the **Audio** variant: a build focused on audio codecs. See [Choosing a package](#choosing-a-package) for the alternatives.
 
 ## Features
 
-- FFmpeg 8.1.2 and FFprobe, with per-session logs, statistics and completion callbacks.
+- FFmpeg 9.1 and FFprobe, with per-session logs, statistics and completion callbacks.
 - One Dart API for Android, iOS, macOS, Windows (x86_64) and Linux (x86_64).
 - Prebuilt native libraries for every platform, so nothing is compiled during your build.
 - Android Storage Access Framework (SAF) URIs can be used directly as inputs and outputs.
-- iOS and macOS integrate through Swift Package Manager (Flutter 3.24 or later) or CocoaPods, using checksum-pinned XCFrameworks.
+- Mornye uses Swift Package Manager with checksum-pinned XCFrameworks on iOS.
 
 ## Installation
 
+Requires Flutter 3.41 or later.
+
 ```yaml
 dependencies:
-  ffmpeg_kit_flutter_new_audio: ^2.5.3
+  ffmpeg_kit_flutter_new_audio: ^4.0.1
 ```
 
 ```dart
@@ -47,7 +51,7 @@ if (ReturnCode.isSuccess(returnCode)) {
 
 ## Choosing a package
 
-The plugin is published as eight packages that share the same Dart API and differ only in the native libraries they bundle. Choose the smallest one that covers the codecs you need. The GPL-licensed codecs (`x264`, `x265`, `xvidcore`, `vid.stab`) are only included in the `-gpl` packages.
+The plugin is published as nine packages that share the same Dart API and differ only in the native libraries they bundle. Choose the smallest one that covers the codecs you need. The GPL-licensed codecs (`x264`, `x265`, `xvidcore`, `vid.stab`) are only included in the `-gpl` packages.
 
 | Package | Contents |
 |---|---|
@@ -57,6 +61,7 @@ The plugin is published as eight packages that share the same Dart API and diffe
 | [`_https_gpl`](https://pub.dev/packages/ffmpeg_kit_flutter_new_https_gpl) | HTTPS plus GPL codecs |
 | [`_audio`](https://pub.dev/packages/ffmpeg_kit_flutter_new_audio) (this package) | Audio codecs (mp3, opus, vorbis, speex and others) |
 | [`_video`](https://pub.dev/packages/ffmpeg_kit_flutter_new_video) | Video codecs (dav1d, vpx, theora, webp and others) |
+| [`_converter_gpl`](https://pub.dev/packages/ffmpeg_kit_flutter_new_converter_gpl) | Converting between common formats: x264, x265, lame, opus, vorbis, vpx, webp and dav1d (GPL) |
 | [`_full`](https://pub.dev/packages/ffmpeg_kit_flutter_new_full) | Every library except the GPL codecs |
 | [`ffmpeg_kit_flutter_new`](https://pub.dev/packages/ffmpeg_kit_flutter_new) | Every library, including the GPL codecs |
 
@@ -74,6 +79,7 @@ The table lists the system and external libraries enabled in each package's Andr
 <th align="center"><sup>https-gpl</sup></th>
 <th align="center"><sup>audio</sup></th>
 <th align="center"><sup>video</sup></th>
+<th align="center"><sup>converter-gpl</sup></th>
 <th align="center"><sup>full</sup></th>
 <th align="center"><sup>full-gpl</sup></th>
 </tr>
@@ -87,16 +93,17 @@ The table lists the system and external libraries enabled in each package's Andr
 <td align="center"><sup>gmp</sup><br><sup>gnutls</sup><br><sup>vid.stab</sup><br><sup>x264</sup><br><sup>x265</sup><br><sup>xvidcore</sup></td>
 <td align="center"><sup>lame</sup><br><sup>libilbc</sup><br><sup>libvorbis</sup><br><sup>opencore-amr</sup><br><sup>opus</sup><br><sup>shine</sup><br><sup>soxr</sup><br><sup>speex</sup><br><sup>twolame</sup><br><sup>vo-amrwbenc</sup></td>
 <td align="center"><sup>dav1d</sup><br><sup>fontconfig</sup><br><sup>freetype</sup><br><sup>fribidi</sup><br><sup>kvazaar</sup><br><sup>libass</sup><br><sup>libiconv</sup><br><sup>libtheora</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>snappy</sup><br><sup>zimg</sup></td>
-<td align="center"><sup>dav1d</sup><br><sup>fontconfig</sup><br><sup>freetype</sup><br><sup>fribidi</sup><br><sup>gmp</sup><br><sup>gnutls</sup><br><sup>kvazaar</sup><br><sup>lame</sup><br><sup>libass</sup><br><sup>libiconv</sup><br><sup>libilbc</sup><br><sup>libtheora</sup><br><sup>libvorbis</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>libxml2</sup><br><sup>opencore-amr</sup><br><sup>opus</sup><br><sup>shine</sup><br><sup>snappy</sup><br><sup>soxr</sup><br><sup>speex</sup><br><sup>twolame</sup><br><sup>vo-amrwbenc</sup><br><sup>zimg</sup></td>
-<td align="center"><sup>dav1d</sup><br><sup>fontconfig</sup><br><sup>freetype</sup><br><sup>fribidi</sup><br><sup>gmp</sup><br><sup>gnutls</sup><br><sup>kvazaar</sup><br><sup>lame</sup><br><sup>libass</sup><br><sup>libiconv</sup><br><sup>libilbc</sup><br><sup>libtheora</sup><br><sup>libvorbis</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>libxml2</sup><br><sup>opencore-amr</sup><br><sup>opus</sup><br><sup>shine</sup><br><sup>snappy</sup><br><sup>soxr</sup><br><sup>speex</sup><br><sup>twolame</sup><br><sup>vid.stab</sup><br><sup>vo-amrwbenc</sup><br><sup>x264</sup><br><sup>x265</sup><br><sup>xvidcore</sup><br><sup>zimg</sup></td>
+<td align="center"><sup>dav1d</sup><br><sup>lame</sup><br><sup>libiconv</sup><br><sup>libvorbis</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>opus</sup><br><sup>x264</sup><br><sup>x265</sup></td>
+<td align="center"><sup>chromaprint</sup><br><sup>dav1d</sup><br><sup>fontconfig</sup><br><sup>freetype</sup><br><sup>fribidi</sup><br><sup>gmp</sup><br><sup>gnutls</sup><br><sup>kvazaar</sup><br><sup>lame</sup><br><sup>libaom</sup><br><sup>libass</sup><br><sup>libiconv</sup><br><sup>libilbc</sup><br><sup>libtheora</sup><br><sup>libvorbis</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>libxml2</sup><br><sup>opencore-amr</sup><br><sup>openh264</sup><br><sup>openssl</sup><br><sup>opus</sup><br><sup>shine</sup><br><sup>snappy</sup><br><sup>soxr</sup><br><sup>speex</sup><br><sup>srt</sup><br><sup>tesseract</sup><br><sup>twolame</sup><br><sup>vo-amrwbenc</sup><br><sup>zimg</sup></td>
+<td align="center"><sup>chromaprint</sup><br><sup>dav1d</sup><br><sup>fontconfig</sup><br><sup>freetype</sup><br><sup>fribidi</sup><br><sup>gmp</sup><br><sup>gnutls</sup><br><sup>kvazaar</sup><br><sup>lame</sup><br><sup>libaom</sup><br><sup>libass</sup><br><sup>libiconv</sup><br><sup>libilbc</sup><br><sup>libtheora</sup><br><sup>libvorbis</sup><br><sup>libvpx</sup><br><sup>libwebp</sup><br><sup>libxml2</sup><br><sup>opencore-amr</sup><br><sup>openh264</sup><br><sup>openssl</sup><br><sup>opus</sup><br><sup>rubberband</sup><br><sup>shine</sup><br><sup>snappy</sup><br><sup>soxr</sup><br><sup>speex</sup><br><sup>srt</sup><br><sup>tesseract</sup><br><sup>twolame</sup><br><sup>vid.stab</sup><br><sup>vo-amrwbenc</sup><br><sup>x264</sup><br><sup>x265</sup><br><sup>xvidcore</sup><br><sup>zimg</sup></td>
 </tr>
 <tr>
 <td align="center"><sup>android system libraries</sup></td>
-<td align="center" colspan=8><sup>zlib</sup><br><sup>MediaCodec</sup></td>
+<td align="center" colspan=9><sup>zlib</sup><br><sup>MediaCodec</sup></td>
 </tr>
 <tr>
 <td align="center"><sup>ios system libraries</sup></td>
-<td align="center" colspan=8><sup>bzip2</sup><br><sup>AudioToolbox</sup><br><sup>AVFoundation</sup><br><sup>iconv</sup><br><sup>zlib</sup></td>
+<td align="center" colspan=9><sup>bzip2</sup><br><sup>AudioToolbox</sup><br><sup>AVFoundation</sup><br><sup>iconv</sup><br><sup>zlib</sup></td>
 </tr>
 <tr>
 <td align="center"><sup>ios VideoToolbox</sup></td>
@@ -108,10 +115,11 @@ The table lists the system and external libraries enabled in each package's Andr
 <td align="center">-</td>
 <td align="center"><sup>VideoToolbox</sup></td>
 <td align="center"><sup>VideoToolbox</sup></td>
+<td align="center"><sup>VideoToolbox</sup></td>
 </tr>
 <tr>
 <td align="center"><sup>macos system libraries</sup></td>
-<td align="center" colspan=8><sup>bzip2</sup><br><sup>AudioToolbox</sup><br><sup>AVFoundation</sup><br><sup>Core Image</sup><br><sup>iconv</sup><br><sup>OpenCL</sup><br><sup>OpenGL</sup><br><sup>VideoToolbox</sup><br><sup>zlib</sup></td>
+<td align="center" colspan=9><sup>bzip2</sup><br><sup>AudioToolbox</sup><br><sup>AVFoundation</sup><br><sup>Core Image</sup><br><sup>iconv</sup><br><sup>OpenCL</sup><br><sup>OpenGL</sup><br><sup>VideoToolbox</sup><br><sup>zlib</sup></td>
 </tr>
 </tbody>
 </table>
@@ -120,21 +128,27 @@ The table lists the system and external libraries enabled in each package's Andr
 
 | Platform | Minimum version | Architectures |
 |---|---|---|
-| Android | API 24 | `arm-v7a`, `arm-v7a-neon`, `arm64-v8a`, `x86`, `x86_64` |
-| iOS | 14.0 | `arm64` (device); `arm64`, `x86_64` (simulator), shipped as `.xcframework` |
-| macOS | 10.15 | `arm64`, `x86_64` |
+| Android | API 24 | `arm64-v8a`, `armeabi-v7a` (NEON), `x86_64` |
+| iOS | 15.0 | `arm64` (device); `arm64`, `x86_64` (simulator), shipped as `.xcframework` |
+| macOS | 11.0 | `arm64`, `x86_64` |
 | Windows | 10 | `x86_64` |
-| Linux | - | `x86_64` |
+| Linux | glibc 2.35 | `x86_64` |
+
+### iOS and macOS
+
+With Swift Package Manager, Xcode downloads the XCFrameworks and checks them against the checksums pinned in the package.
+
+The [`9.1.1-audio` release](https://github.com/sk3llo/ffmpeg_kit_flutter/releases/tag/9.1.1-audio) includes the frameworks and their dSYMs. This fork omits the upstream CocoaPods download scripts.
 
 ### Windows
 
-Prebuilt FFmpeg 8.1.2 libraries are downloaded into your application's build directory the first time you build. To build against a locally built bundle instead, set `FFMPEGKIT_LOCAL_DIR` (as an environment variable or a CMake cache variable) to the bundle directory before running `flutter run` or `flutter build windows`.
+The upstream Windows plugin downloads its FFmpeg 9.1 bundle on the first build. Set `FFMPEGKIT_LOCAL_DIR` to use a local build.
 
 The bundle's license notices are installed next to your executable in `licenses/ffmpeg_kit_flutter_new_audio/`. See [License](#license).
 
 ### Linux
 
-Prebuilt FFmpeg 8.1.2 libraries are downloaded at build time in the same way as on Windows, and `FFMPEGKIT_LOCAL_DIR` works the same way. In addition to Flutter's standard Linux prerequisites (`clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`), the plugin requires `libjson-glib-dev`:
+The upstream Linux plugin downloads FFmpeg 9.1 and supports the same `FFMPEGKIT_LOCAL_DIR` setting as Windows. It also requires `libjson-glib-dev`.
 
 ```bash
 sudo apt-get install libjson-glib-dev   # Debian, Ubuntu
@@ -253,7 +267,7 @@ FFmpegKitConfig.setFontDirectoryList(["/system/fonts", "/System/Library/Fonts", 
 
 The plugin is licensed under LGPL 3.0. This package contains no GPL components. If you need `x264`, `x265`, `xvidcore` or `vid.stab`, use the matching `-gpl` package.
 
-FFmpeg and the bundled third-party libraries keep their own licenses. On Windows, the prebuilt bundle includes a `LICENSES/` directory with the FFmpeg and FFmpegKit license texts, and a `NOTICE.txt` that lists every bundled DLL with its license, version and a link to its exact source. The plugin installs it into `licenses/ffmpeg_kit_flutter_new_audio/` next to your executable; ship that directory with your application.
+FFmpeg and the bundled third-party libraries keep their own licenses. On Windows, the prebuilt bundle includes a `LICENSES/` directory with the FFmpeg and FFmpegKit license texts, and a `NOTICE.txt` that lists every bundled DLL with its license, version and a link to its exact source. The plugin installs it into `licenses/ffmpeg_kit_flutter_new_audio/` next to your executable; ship that directory with your application. The other platforms' downloads carry the same kind of `LICENSES/` directory, whose `NOTICE.txt` lists FFmpeg, FFmpegKit and each library compiled into the binaries: at the root of the Android AAR and of the iOS and macOS zips on the GitHub release, and in `ffmpeg-kit/LICENSES/` in the Linux bundle. The plugin doesn't copy those into your app.
 
 ## Support
 

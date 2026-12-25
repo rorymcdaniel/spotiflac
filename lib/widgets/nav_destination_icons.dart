@@ -1,4 +1,85 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/theme/app_motion.dart';
+import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/motion/rolling_count_text.dart';
+
+/// A count update leaves the destination icon and the rest of the bar intact.
+class NavigationBadge extends ConsumerWidget {
+  const NavigationBadge({
+    super.key,
+    required this.watchCount,
+    required this.child,
+    this.animate = true,
+  });
+
+  final int Function(WidgetRef) watchCount;
+  final Widget child;
+  final bool animate;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final count = watchCount(ref);
+    final badge = Badge(
+      isLabelVisible: count > 0,
+      label: RollingCountText('$count'),
+      child: child,
+    );
+    return animate ? AnimatedBadge(count: count, child: badge) : badge;
+  }
+}
+
+/// Plays a selected destination's icon in once: on the fast expressive
+/// spatial spring in Material, which overshoots by itself, and on the fast
+/// effects spring for a fade. Mornye's tab icons do not move, and reduced
+/// motion shows the icon at rest.
+abstract class _SelectedIconState<T extends StatefulWidget> extends State<T>
+    with SingleTickerProviderStateMixin {
+  static const _still = AppMotionSpec(Duration.zero, Curves.linear);
+
+  // A late frame should move the glyph and its selection pill together.
+  late final AnimationController _controller = AnimationController(
+    vsync: SteadyStartTicks(this),
+  );
+  late final CurvedAnimation spatial = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.linear,
+  );
+  late final CurvedAnimation effects = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.linear,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_controller.isCompleted) return;
+    final move = AppMotion.spatialFast(context, _still);
+    final fade = AppMotion.effectsFast(context, _still);
+    final length = move.duration > fade.duration
+        ? move.duration
+        : fade.duration;
+    if (length == Duration.zero) {
+      _controller.value = 1;
+      return;
+    }
+    if (_controller.isAnimating) return;
+    double part(Duration duration) =>
+        duration.inMicroseconds / length.inMicroseconds;
+    spatial.curve = Interval(0, part(move.duration), curve: move.curve);
+    effects.curve = Interval(0, part(fade.duration), curve: fade.curve);
+    _controller.duration = length;
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    spatial.dispose();
+    effects.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+}
 
 class BouncingIcon extends StatefulWidget {
   final Widget child;
@@ -8,30 +89,11 @@ class BouncingIcon extends StatefulWidget {
   State<BouncingIcon> createState() => _BouncingIconState();
 }
 
-class _BouncingIconState extends State<BouncingIcon>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      duration: const Duration(milliseconds: 400),
-      vsync: this,
-    );
-    _scaleAnimation = Tween<double>(
-      begin: 0.1,
-      end: 1.0,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.elasticOut));
-    _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+class _BouncingIconState extends _SelectedIconState<BouncingIcon> {
+  late final Animation<double> _scaleAnimation = Tween<double>(
+    begin: 0.1,
+    end: 1.0,
+  ).animate(spatial);
 
   @override
   Widget build(BuildContext context) {
@@ -47,40 +109,16 @@ class SlidingIcon extends StatefulWidget {
   State<SlidingIcon> createState() => _SlidingIconState();
 }
 
-class _SlidingIconState extends State<SlidingIcon>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<Offset> _offsetAnimation;
-  late Animation<double> _fadeAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      duration: const Duration(milliseconds: 350),
-      vsync: this,
-    );
-    _offsetAnimation = Tween<Offset>(
-      begin: const Offset(0, 0.5),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
-    _fadeAnimation = Tween<double>(
-      begin: 0.0,
-      end: 1.0,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
-    _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+class _SlidingIconState extends _SelectedIconState<SlidingIcon> {
+  late final Animation<Offset> _offsetAnimation = Tween<Offset>(
+    begin: const Offset(0, 0.5),
+    end: Offset.zero,
+  ).animate(spatial);
 
   @override
   Widget build(BuildContext context) {
     return FadeTransition(
-      opacity: _fadeAnimation,
+      opacity: effects,
       child: SlideTransition(position: _offsetAnimation, child: widget.child),
     );
   }
@@ -94,30 +132,11 @@ class SpinIcon extends StatefulWidget {
   State<SpinIcon> createState() => _SpinIconState();
 }
 
-class _SpinIconState extends State<SpinIcon>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _rotationAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      duration: const Duration(milliseconds: 500),
-      vsync: this,
-    );
-    _rotationAnimation = Tween<double>(
-      begin: 0.0,
-      end: 0.5,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
-    _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+class _SpinIconState extends _SelectedIconState<SpinIcon> {
+  late final Animation<double> _rotationAnimation = Tween<double>(
+    begin: 0.0,
+    end: 0.5,
+  ).animate(spatial);
 
   @override
   Widget build(BuildContext context) {

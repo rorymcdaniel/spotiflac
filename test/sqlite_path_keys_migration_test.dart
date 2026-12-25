@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/library_schema.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart';
-import 'package:spotiflac/utils/path_match_keys.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/history_schema.dart';
+import 'package:mornye/services/library_schema.dart';
+import 'package:mornye/services/sqlite_helpers.dart';
+import 'package:mornye/utils/path_match_keys.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'support/sqlite_process_database.dart';
@@ -120,6 +122,34 @@ void main() {
   });
 
   for (final table in ['library', 'history']) {
+    test('$table upgrade removes extensionless NAS keys', () async {
+      final db = await SqliteProcessDatabase.open();
+      addTearDown(db.close);
+      await db.execute(
+        'CREATE TABLE $table(id TEXT PRIMARY KEY, file_path TEXT, album_key TEXT, '
+        'album_name_norm TEXT, match_key TEXT, track_name_norm TEXT)',
+      );
+      final keys = '${table}_path_keys';
+      await createPathKeyTable(db, keys);
+      // Both stems end in .m4a themselves, as can happen with double suffixes.
+      for (final path in ['/music/Song.m4a', 'network://nas/Song.m4a']) {
+        await db.insert(table, {'id': path, 'file_path': '$path.flac'});
+        for (final key in [path, '$path.flac']) {
+          await db.insert(keys, {'item_id': path, 'path_key': key});
+        }
+      }
+      if (table == 'history') {
+        await HistorySchema.upgrade(db, 19, HistoryDatabase.schemaVersion);
+      } else {
+        await LibrarySchema.upgrade(db, 24, LibrarySchema.version);
+      }
+      final rows = await db.query(keys, columns: ['path_key']);
+      final paths = rows.map((row) => row['path_key']);
+      expect(paths, contains('network://nas/Song.m4a.flac'));
+      expect(paths, isNot(contains('network://nas/Song.m4a')));
+      expect(paths, containsAll(['/music/Song.m4a', '/music/Song.m4a.flac']));
+    });
+
     test(
       '$table migration preserves valid aliases and removes stale keys',
       () async {
@@ -193,7 +223,12 @@ void main() {
       CREATE TABLE library(
         id TEXT PRIMARY KEY, file_path TEXT,
         source_id TEXT NOT NULL DEFAULT 'legacy', isrc TEXT,
-        match_key TEXT DEFAULT 'song|artist'
+        format TEXT, audio_metadata_scan_version INTEGER NOT NULL DEFAULT 0,
+        match_key TEXT DEFAULT 'song|artist', album_key TEXT,
+        album_name_norm TEXT, track_name_norm TEXT,
+        track_name TEXT, artist_name TEXT, album_name TEXT, album_artist TEXT,
+        artist_name_norm TEXT DEFAULT '', album_artist_norm TEXT DEFAULT '',
+        search_text TEXT DEFAULT ''
       )
     ''');
     await createPathKeyTable(db, 'library_path_keys');
@@ -213,7 +248,7 @@ void main() {
     await expectLater(
       db.transaction((_) async {
         await LibrarySchema.upgrade(db, 14, LibrarySchema.version);
-        await db.execute('PRAGMA user_version = 17');
+        await db.execute('PRAGMA user_version = ${LibrarySchema.version}');
       }),
       throwsA(isA<StateError>()),
     );
@@ -232,9 +267,12 @@ void main() {
     await db.execute('DROP TRIGGER fail_later_page');
     await db.transaction((_) async {
       await LibrarySchema.upgrade(db, 14, LibrarySchema.version);
-      await db.execute('PRAGMA user_version = 17');
+      await db.execute('PRAGMA user_version = ${LibrarySchema.version}');
     });
-    expect((await db.rawQuery('PRAGMA user_version')).single.values.single, 17);
+    expect(
+      (await db.rawQuery('PRAGMA user_version')).single.values.single,
+      LibrarySchema.version,
+    );
     expect(
       (await db.rawQuery(
         'SELECT COUNT(DISTINCT item_id) FROM library_path_keys',

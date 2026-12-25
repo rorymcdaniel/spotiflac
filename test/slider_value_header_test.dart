@@ -1,17 +1,18 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_slider.dart';
-import 'package:spotiflac/widgets/automix_settings.dart';
-import 'package:spotiflac/widgets/music_haptics_settings.dart';
-import 'package:spotiflac/widgets/playback_normalization_settings.dart';
-import 'package:spotiflac/widgets/slider_value_header.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_slider.dart';
+import 'package:mornye/widgets/automix_settings.dart';
+import 'package:mornye/widgets/music_haptics_settings.dart';
+import 'package:mornye/widgets/playback_normalization_settings.dart';
+import 'package:mornye/widgets/slider_value_header.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -19,7 +20,7 @@ void main() {
   Future<ProviderContainer> pump(
     WidgetTester tester,
     Widget child, {
-    bool spotiflac = false,
+    bool mornye = false,
   }) async {
     final container = ProviderContainer(
       overrides: [
@@ -38,8 +39,8 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.light)
+          theme: mornye
+              ? MornyeTheme.build(Brightness.light)
               : AppTheme.light(),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -52,9 +53,13 @@ void main() {
 
   /// The tonal pill around [value], if Material drew one.
   ShapeDecoration? pill(WidgetTester tester, String value) {
+    // Mornye's page transition draws its edge shadow in a DecoratedBox too.
     final boxes = find.ancestor(
       of: find.text(value),
-      matching: find.byType(DecoratedBox),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox && widget.decoration is ShapeDecoration,
+      ),
     );
     if (boxes.evaluate().isEmpty) return null;
     return tester.widget<DecoratedBox>(boxes.first).decoration
@@ -88,11 +93,11 @@ void main() {
     );
   });
 
-  testWidgets('SpotiFLAC shows the value as detail text', (tester) async {
+  testWidgets('Mornye shows the value as detail text', (tester) async {
     await pump(
       tester,
       const SliderValueHeader(title: 'Strength', value: '40%'),
-      spotiflac: true,
+      mornye: true,
     );
     expect(find.text('40%'), findsOneWidget);
     expect(pill(tester, '40%'), isNull);
@@ -121,7 +126,7 @@ void main() {
     },
   );
 
-  testWidgets('SpotiFLAC settings sliders keep their inline labels', (
+  testWidgets('Mornye settings sliders keep their inline labels', (
     tester,
   ) async {
     await pump(
@@ -133,11 +138,54 @@ void main() {
           AutoMixSettings(),
         ],
       ),
-      spotiflac: true,
+      mornye: true,
     );
     expect(find.text('Sensitivity: 50%'), findsOneWidget);
     expect(find.text('Pre-amp: 0 dB (target -18 LUFS)'), findsOneWidget);
-    expect(find.text('Mix duration: 5 s'), findsOneWidget);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(AutoMixSettings)),
+    );
+    expect(
+      find.text('${l10n.autoMixDuration}: ${l10n.spokenSeconds(5)}'),
+      findsOneWidget,
+    );
     expect(find.byType(SliderValueHeader), findsNothing);
   });
+
+  for (final leading in [false, true]) {
+    testWidgets('a long value wraps in its pill on a narrow row'
+        '${leading ? ', after a glyph' : ''}', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const value = '+6 dB (target -12 LUFS)';
+      await pump(
+        tester,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SliderValueHeader(
+            leading: leading ? const Icon(Icons.tune, size: 24) : null,
+            title: 'Pre-amp',
+            value: value,
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      // The title keeps its word on one line; the value takes the rest.
+      final title = tester.renderObject<RenderParagraph>(find.text('Pre-amp'));
+      final lines = {
+        for (final box in title.getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: 7),
+        ))
+          box.top,
+      };
+      expect(lines, hasLength(1));
+      expect(
+        tester.getTopRight(find.text('Pre-amp')).dx,
+        lessThan(tester.getTopLeft(find.text(value)).dx),
+      );
+      expect(tester.getTopRight(find.text(value)).dx, lessThanOrEqualTo(374));
+      expect(pill(tester, value), isNotNull);
+    });
+  }
 }

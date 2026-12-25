@@ -4,7 +4,7 @@ part of 'download_queue_provider.dart';
 extension _DownloadQueueConnectivity on DownloadQueueNotifier {
   void _startConnectivityMonitoring() {
     _connectivitySub?.cancel();
-    _connectivitySub = Connectivity().onConnectivityChanged.listen(
+    _connectivitySub = ConnectivityMonitor.instance.changes.listen(
       _handleConnectivityResults,
       onError: (Object error, StackTrace stackTrace) {
         _log.w('Connectivity monitoring failed: $error');
@@ -13,10 +13,8 @@ extension _DownloadQueueConnectivity on DownloadQueueNotifier {
     );
   }
 
-  void _stopConnectivityMonitoring({bool clearNetworkPause = true}) {
-    if (clearNetworkPause) {
-      _networkPausedByWifiOnly = false;
-    }
+  void _stopConnectivityMonitoring() {
+    _networkPausedByWifiOnly = false;
     // Keep listening while network-failed items remain so the reconnect
     // retry prompt can still fire when the queue is otherwise idle.
     if (_hasNetworkFailedItems) return;
@@ -98,10 +96,13 @@ extension _DownloadQueueConnectivity on DownloadQueueNotifier {
     final settings = ref.read(settingsProvider);
     if (settings.downloadNetworkMode != 'wifi_only') return;
 
-    if (results.contains(ConnectivityResult.wifi)) {
+    if (DownloadConnectivityPolicy.allowsWifiOnly(
+      results,
+      desktop: isDesktopPlatform,
+    )) {
       if (_networkPausedByWifiOnly && state.isPaused) {
         _networkPausedByWifiOnly = false;
-        _log.i('WiFi restored, resuming network-paused queue');
+        _log.i('Download connection restored, resuming network-paused queue');
         resumeQueue();
       }
       return;
@@ -109,7 +110,7 @@ extension _DownloadQueueConnectivity on DownloadQueueNotifier {
 
     if (state.isProcessing && !state.isPaused) {
       _networkPausedByWifiOnly = true;
-      _log.w('WiFi connection lost, pausing active queue');
+      _log.w('Download connection lost, pausing active queue');
       pauseQueue(persistAcrossRestarts: false);
     }
   }

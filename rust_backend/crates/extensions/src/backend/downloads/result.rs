@@ -1,10 +1,12 @@
+use super::metadata::{different_album, release_field};
 use super::paths::{album_folder, filename};
 use crate::download::native_error_response;
+use crate::manager::is_audio_extension;
 use crate::manifest::ExtensionManifest;
+use mornye_core::downloads::DownloadRequest;
+use mornye_core::metadata::reenrich::text;
+use mornye_providers::resolver::Check;
 use serde_json::{Value, json};
-use spotiflac_core::downloads::DownloadRequest;
-use spotiflac_core::metadata::reenrich::text;
-use spotiflac_providers::resolver::Check;
 use std::path::Path;
 
 pub(super) fn success(
@@ -22,6 +24,7 @@ pub(super) fn success(
         "requires_container_conversion":result["requires_container_conversion"] == true,
         "skip_metadata_enrichment":manifest.skip_metadata_enrichment,
         "explicit":request.explicit || result["explicit"] == true});
+    let other_release = different_album(&request.album_name, text(result, "album"));
     for (key, requested, prefer_request) in [
         ("title", request.track_name.trim(), true),
         // Preserve source credits: an audio provider may list only the lead artist.
@@ -40,7 +43,10 @@ pub(super) fn success(
         ("upc", request.upc.as_str(), false),
     ] {
         let provided = text(result, key);
-        response[key] = if (prefer_request && !requested.is_empty()) || provided.is_empty() {
+        response[key] = if (other_release && release_field(key))
+            || (prefer_request && !requested.is_empty())
+            || provided.is_empty()
+        {
             requested
         } else {
             provided
@@ -53,13 +59,18 @@ pub(super) fn success(
         ("total_tracks", request.total_tracks),
         ("total_discs", request.total_discs),
     ] {
-        response[key] = if value != 0 {
+        response[key] = if value != 0 || other_release {
             json!(value)
         } else {
             result.get(key).cloned().unwrap_or(json!(0))
         };
     }
-    for key in ["lyrics_lrc", "decryption_key", "decryption"] {
+    for key in [
+        "actual_duration",
+        "lyrics_lrc",
+        "decryption_key",
+        "decryption",
+    ] {
         if let Some(value) = result.get(key) {
             response[key] = value.clone();
         }
@@ -84,7 +95,7 @@ pub(super) fn success(
     ]
     .into_iter()
     .map(|value| value.trim().to_lowercase())
-    .find(|value| !value.is_empty() && !value.contains(['/', '\\']))
+    .find(|value| is_audio_extension(value))
     .unwrap_or_else(|| {
         // Providers may only return a renamed file_path, without explicit
         // format fields. The planned path still carries the requested quality.
@@ -92,9 +103,16 @@ pub(super) fn success(
             .into_iter()
             .filter_map(|path| Path::new(path).extension())
             .map(|extension| extension.to_string_lossy().trim().to_lowercase())
-            .find(|extension| !extension.is_empty())
+            .find(|extension| is_audio_extension(extension))
             .unwrap_or_default()
     });
+    // A FLAC label on other audio bytes yields to the bytes, since FLAC tags
+    // cannot be written into them.
+    let extension = if extension.trim_start_matches('.') == "flac" && !container.is_empty() {
+        container.to_lowercase()
+    } else {
+        extension
+    };
     if !extension.is_empty() {
         let extension = format!(".{}", extension.trim_start_matches('.'));
         response["actual_extension"] = if extension == ".mp4" {
@@ -123,11 +141,26 @@ pub(super) fn compact(mut value: Value) -> Value {
 
 pub(super) fn failure(service: &str, message: &str, kind: &str, retry: i64) -> Value {
     let mut response = native_error_response(message);
-    if !kind.is_empty() {
+    if kind == "server_busy" || message.contains("SERVER_BUSY") {
+        response["error_type"] = "server_busy".into();
+        response["error"] = "SERVER_BUSY".into();
+    } else if message.contains("GATEWAY_RATE_LIMITED") {
+        response["error_type"] = "rate_limited".into();
+    } else if message.contains("CLOCK_SKEW") {
+        response["error_type"] = "clock_skew".into();
+        response["error"] = "CLOCK_SKEW".into();
+    } else if !kind.is_empty() {
         response["error_type"] = kind.into();
     }
     response["service"] = service.into();
     response["retry_after_seconds"] = retry.into();
+    response
+}
+
+/// Notes how many providers were asked, so the app can name the only one
+/// instead of saying that every service failed.
+pub(super) fn asked(mut response: Value, providers: usize) -> Value {
+    response["providers_tried"] = providers.into();
     response
 }
 

@@ -1,11 +1,11 @@
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/models/extension.dart';
-import 'package:spotiflac/services/download_album_metadata.dart';
-import 'package:spotiflac/services/download_track_metadata.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/utils/logger.dart';
-import 'package:spotiflac/utils/string_utils.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/models/extension.dart';
+import 'package:mornye/services/download_album_metadata.dart';
+import 'package:mornye/services/download_track_metadata.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:mornye/utils/string_utils.dart';
 
 class DownloadMetadataLookup {
   final Track track;

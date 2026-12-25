@@ -1,17 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/settings/extension_detail_page.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/settings_group.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/l10n/l10n.dart' show appLocalizationsDelegates;
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/settings/extension_detail_page.dart';
+import 'package:mornye/screens/settings/extensions_page.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/settings_group.dart';
+import 'package:mornye/widgets/extension_icon_image.dart';
 
 import 'support/fixed_settings.dart';
 
@@ -53,17 +58,107 @@ class _Extensions extends ExtensionNotifier {
   );
 }
 
+class _NumberExtensions extends _Extensions {
+  @override
+  ExtensionState build() {
+    final initial = super.build();
+    return initial.copyWith(
+      extensions: [
+        initial.extensions.single.copyWith(
+          settings: const [
+            ExtensionSetting(
+              key: 'delay',
+              label: 'Delay',
+              type: 'number',
+              defaultValue: 2,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  void removeAll() => state = state.copyWith(extensions: const []);
+}
+
+class _IconExtensions extends _Extensions {
+  @override
+  ExtensionState build() {
+    final initial = super.build();
+    return initial.copyWith(
+      extensions: [
+        initial.extensions.single.copyWith(iconPath: '/example-icon.png'),
+      ],
+    );
+  }
+}
+
+class _PermissionExtensions extends _Extensions {
+  @override
+  ExtensionState build() {
+    final initial = super.build();
+    return initial.copyWith(
+      extensions: [
+        initial.extensions.single.copyWith(
+          permissions: const [
+            'network:*',
+            'network:http',
+            'network:example.com',
+            'storage:cache',
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 void main() {
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   setUp(() => SharedPreferences.setMockInitialValues({}));
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
 
-  for (final spotiflac in [false, true]) {
+  testWidgets('extension detail icon decode follows display density', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (call) async => call.method == 'getExtensionSettings' ? '{}' : null,
+        );
+    for (final density in [1.0, 3.0]) {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(FixedSettingsNotifier.new),
+            extensionProvider.overrideWith(_IconExtensions.new),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(devicePixelRatio: density),
+              child: child!,
+            ),
+            home: const ExtensionDetailPage(extensionId: 'example.account'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final image = tester.widget<Image>(find.byType(Image));
+      expect(image.image, isA<ExtensionIconImage>());
+      final fitted = image.image as ExtensionIconImage;
+      expect(fitted.extent, (56 * density).ceil());
+      expect(tester.getSize(find.byType(Image)), const Size(56, 56));
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  for (final mornye in [false, true]) {
     testWidgets(
-      'account settings work at narrow width and large text ($spotiflac)',
+      'account settings work at narrow width and large text ($mornye)',
       (tester) async {
         tester.view.physicalSize = const Size(320, 800);
         tester.view.devicePixelRatio = 1;
@@ -109,9 +204,7 @@ void main() {
               extensionProvider.overrideWith(_Extensions.new),
             ],
             child: MaterialApp(
-              theme: spotiflac
-                  ? SpotiFLACTheme.build(Brightness.dark)
-                  : ThemeData(),
+              theme: mornye ? MornyeTheme.build(Brightness.dark) : ThemeData(),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               builder: (context, child) => MediaQuery(
@@ -153,7 +246,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         expect(find.text('Account login'), findsOneWidget);
         expect(
-          find.byType(spotiflac ? CupertinoTextField : TextFormField),
+          find.byType(mornye ? CupertinoTextField : TextFormField),
           findsOneWidget,
         );
         expect(
@@ -167,5 +260,239 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+  }
+
+  testWidgets('a setting that fails to save says so and keeps its value', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getExtensionSettings') return '{}';
+          if (call.method == 'setExtensionSettings') {
+            throw PlatformException(code: 'failed', message: 'Disk is full');
+          }
+          return null;
+        });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(FixedSettingsNotifier.new),
+          extensionProvider.overrideWith(_Extensions.new),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExtensionDetailPage(extensionId: 'example.account'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Personal account with extended access'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Couldn't save Download account"), findsOne);
+    expect(find.text('Shared account'), findsOneWidget);
+    expect(find.text('Personal account with extended access'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  Widget detailPage(ExtensionNotifier Function() extensions, {bool? mornye}) =>
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(FixedSettingsNotifier.new),
+          extensionProvider.overrideWith(extensions),
+        ],
+        child: MaterialApp(
+          theme: mornye == true ? MornyeTheme.build(Brightness.light) : null,
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const ExtensionDetailPage(extensionId: 'example.account'),
+        ),
+      );
+
+  testWidgets('leaving before the settings load is fine', (tester) async {
+    final settings = Completer<String>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (call) async =>
+              call.method == 'getExtensionSettings' ? settings.future : null,
+        );
+    await tester.pumpWidget(detailPage(_Extensions.new));
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.complete('{}');
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a removed extension keeps its name while the page leaves', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (call) async => call.method == 'getExtensionSettings' ? '{}' : null,
+        );
+    final extensions = _NumberExtensions();
+    await tester.pumpWidget(detailPage(() => extensions));
+    await tester.pumpAndSettle();
+    extensions.removeAll();
+    await tester.pumpAndSettle();
+    expect(find.text('Example Music'), findsWidgets);
+    expect(find.text('Unknown'), findsNothing);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('a number takes a decimal comma and refuses text ($mornye)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final saved = <Object?>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getExtensionSettings') return '{}';
+            if (call.method == 'setExtensionSettings') {
+              final args = call.arguments as Map;
+              final settings = jsonDecode(args['settings'] as String) as Map;
+              saved.add(settings['delay']);
+            }
+            return null;
+          });
+      await tester.pumpWidget(
+        detailPage(_NumberExtensions.new, mornye: mornye),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delay'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText), 'soon');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid number.'), findsOneWidget);
+      expect(saved, isEmpty);
+      await tester.enterText(find.byType(EditableText), '1,5');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved, [1.5]);
+      expect(find.text('1.5'), findsOneWidget);
+    });
+  }
+
+  testWidgets('values a button returns that fail to save say so', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getExtensionSettings') return '{}';
+          if (call.method == 'setExtensionSettings') {
+            throw PlatformException(code: 'failed', message: 'Disk is full');
+          }
+          if (call.method == 'invokeExtensionAction') {
+            return jsonEncode({
+              'success': true,
+              'setting_updates': {
+                'mode': 'Personal account with extended access',
+              },
+            });
+          }
+          return null;
+        });
+    await tester.pumpWidget(detailPage(_Extensions.new));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text('Connect my music account and complete verification'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Couldn't save Download account"), findsOne);
+    expect(find.text('Shared account'), findsOneWidget);
+  });
+
+  testWidgets('extension permissions read in the app language', (tester) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (call) async => call.method == 'getExtensionSettings' ? '{}' : null,
+        );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(FixedSettingsNotifier.new),
+          extensionProvider.overrideWith(_PermissionExtensions.new),
+        ],
+        child: const MaterialApp(
+          locale: Locale('id'),
+          localizationsDelegates: appLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExtensionDetailPage(extensionId: 'example.account'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Akses jaringan ke semua domain'), findsOneWidget);
+    expect(find.text('Koneksi HTTP tanpa enkripsi diizinkan'), findsOneWidget);
+    expect(find.text('Akses jaringan ke example.com'), findsOneWidget);
+    expect(find.text('Akses penyimpanan: cache'), findsOneWidget);
+    expect(find.textContaining('Network access'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final page in [
+    const ExtensionDetailPage(extensionId: 'example.account'),
+    const ExtensionsPage(),
+  ]) {
+    testWidgets('${page.runtimeType} glass skips the plain page backdrop', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            channel,
+            (call) async => call.method == 'getExtensionSettings' ? '{}' : null,
+          );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(FixedSettingsNotifier.new),
+            extensionProvider.overrideWith(_Extensions.new),
+          ],
+          child: MaterialApp(
+            theme: MornyeTheme.build(Brightness.dark),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: page,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final glass = find.ancestor(
+        of: find.text(
+          page is ExtensionsPage
+              ? 'Install Extension'
+              : 'Music with optional personal account access.',
+        ),
+        matching: find.byType(MornyeGlass),
+      );
+      expect(glass, findsOneWidget);
+      expect(tester.widget<MornyeGlass>(glass).samplesBackdrop, isFalse);
+      expect(
+        find.descendant(of: glass, matching: find.byType(BackdropFilter)),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
   }
 }

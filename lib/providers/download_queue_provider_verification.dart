@@ -134,13 +134,20 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
     updateItemStatus(
       item.id,
       DownloadStatus.downloading,
-      error: 'Waiting for verification',
+      // The queue row names the extension from the id after the colon.
+      error: 'Waiting for verification: $targetService',
       errorType: DownloadErrorType.verificationRequired,
     );
 
     try {
       await _notificationService.showVerificationRequired(
         extensionId: targetService,
+        extensionName: ref
+            .read(extensionProvider)
+            .extensions
+            .where((extension) => extension.id == targetService)
+            .firstOrNull
+            ?.displayName,
         itemId: item.id,
       );
     } catch (error) {
@@ -204,7 +211,7 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
     return true;
   }
 
-  Duration _rateLimitBackoffDelay(String errorMsg) {
+  Duration? _rateLimitBackoffDelay(String errorMsg) {
     final lower = errorMsg.toLowerCase();
     final retryAfterMatch = RegExp(
       r'retry[- ]?after(?: seconds)?[:= ]+(\d+)',
@@ -213,6 +220,7 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
     final parsedSeconds = retryAfterMatch == null
         ? null
         : int.tryParse(retryAfterMatch.group(1) ?? '');
+    if (parsedSeconds != null && parsedSeconds > 300) return null;
     final seconds = (parsedSeconds ?? 30).clamp(5, 300).toInt();
     return Duration(seconds: seconds);
   }
@@ -224,9 +232,9 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
     if (_rateLimitRetriedItemIds.contains(item.id)) {
       return false;
     }
-    _rateLimitRetriedItemIds.add(item.id);
-
     final delay = _rateLimitBackoffDelay(errorMsg);
+    if (delay == null) return false;
+    _rateLimitRetriedItemIds.add(item.id);
     _log.i(
       'Rate limited while downloading ${item.track.name}; retrying after ${delay.inSeconds}s',
     );
@@ -237,9 +245,24 @@ extension _DownloadQueueVerificationGate on DownloadQueueNotifier {
       errorType: DownloadErrorType.rateLimit,
     );
 
-    await Future<void>.delayed(delay);
-    final current = _findItemById(item.id);
+    // A synchronous state listener may already have cancelled or paused when
+    // the backoff status was published. Do not register a new wait afterward.
+    if (!ref.mounted) return true;
+    var current = _findItemById(item.id);
     if (current == null || _isLocallyCancelled(item.id, item: current)) {
+      return true;
+    }
+    if (!_isPausePending(item.id)) {
+      await _rateLimitBackoff.wait(item.id, delay);
+    }
+    if (!ref.mounted) return true;
+    current = _findItemById(item.id);
+    if (current == null || _isLocallyCancelled(item.id, item: current)) {
+      return true;
+    }
+    if (_isPausePending(item.id)) {
+      _requeueItemForPause(item.id);
+      await _finishPausedDownload(item.id);
       return true;
     }
     updateItemStatus(

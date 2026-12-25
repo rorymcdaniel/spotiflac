@@ -1,6 +1,6 @@
 //! Extension runtime: loads extension sources into a worker VM and runs calls under resource limits.
 
-use spotiflac_core::cancellation::{CancellationError, RequestLease};
+use mornye_core::cancellation::{CancellationError, RequestLease};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -14,7 +14,10 @@ mod tests;
 mod vm;
 
 pub(crate) use control::Control;
-use vm::{CompiledSource, run_worker};
+pub(crate) use vm::CompiledSource;
+use vm::run_worker;
+#[cfg(test)]
+pub(crate) use vm::source_compiles;
 
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TIMEOUT_MS: u64 = 300_000;
@@ -32,24 +35,24 @@ pub(crate) enum LoadMode {
 #[derive(Clone)]
 pub struct ExtensionServices {
     pub legacy_backend: bool,
-    pub(crate) lyrics: Weak<spotiflac_providers::lyrics::LyricsService>,
-    pub(crate) lyrics_node: spotiflac_providers::lyrics::CallNode,
-    pub(crate) lyrics_parent: Option<spotiflac_providers::lyrics::CallNode>,
+    pub(crate) lyrics: Weak<mornye_providers::lyrics::LyricsService>,
+    pub(crate) lyrics_node: mornye_providers::lyrics::CallNode,
+    pub(crate) lyrics_parent: Option<mornye_providers::lyrics::CallNode>,
     pub legacy_files: Option<Arc<crate::files::ExtensionFiles>>,
-    pub isrc: Arc<spotiflac_core::isrc::IndexCache>,
+    pub isrc: Arc<mornye_core::isrc::IndexCache>,
     pub logs: Arc<crate::logging::LogBuffer>,
     pub extension_id: String,
     pub ffmpeg: Arc<crate::ffmpeg::CommandRegistry>,
     pub raw_ffmpeg_stub: bool,
-    pub downloads: Arc<spotiflac_core::downloads::DownloadState>,
+    pub downloads: Arc<mornye_core::downloads::DownloadState>,
     pub storage: Option<Arc<crate::storage::ExtensionStore>>,
     pub files: Option<Arc<crate::files::ExtensionFiles>>,
     pub transfer_policy: crate::transfer_policy::DownloadTransferPolicy,
-    pub network: Option<Arc<spotiflac_network::NetworkSession>>,
+    pub network: Option<Arc<mornye_network::NetworkSession>>,
     pub auth: Option<Arc<crate::auth::ExtensionAuth>>,
     pub(crate) auth_registry: Option<Arc<crate::auth::AuthRegistry>>,
     pub session: Option<Arc<crate::signed_session::SignedSessionClient>>,
-    pub app_version: spotiflac_core::app_version::AppVersion,
+    pub app_version: mornye_core::app_version::AppVersion,
     pub(crate) parent_closed: Option<Arc<AtomicBool>>,
     pub(crate) startup_lease: Option<Arc<RequestLease>>,
     pub(crate) initialize_empty_settings: bool,
@@ -62,15 +65,15 @@ impl Default for ExtensionServices {
         Self {
             legacy_backend: false,
             lyrics: Weak::new(),
-            lyrics_node: spotiflac_providers::lyrics::CallGraph::default().node(),
+            lyrics_node: mornye_providers::lyrics::CallGraph::default().node(),
             lyrics_parent: None,
             legacy_files: None,
-            isrc: Arc::new(spotiflac_core::isrc::IndexCache::default()),
+            isrc: Arc::new(mornye_core::isrc::IndexCache::default()),
             logs: Arc::new(crate::logging::LogBuffer::default()),
             extension_id: String::new(),
             ffmpeg: Arc::new(crate::ffmpeg::CommandRegistry::default()),
             raw_ffmpeg_stub: false,
-            downloads: Arc::new(spotiflac_core::downloads::DownloadState::default()),
+            downloads: Arc::new(mornye_core::downloads::DownloadState::default()),
             storage: None,
             files: None,
             transfer_policy: crate::transfer_policy::DownloadTransferPolicy::default(),
@@ -147,11 +150,29 @@ impl RuntimeLimits {
     }
 }
 
+#[derive(Clone)]
 struct Operation {
     item_id: String,
     deadline: Instant,
     lease: Option<Arc<RequestLease>>,
     resolution: Option<Arc<crate::resolution::ResolutionBudget>>,
+}
+
+impl Operation {
+    fn check(&self) -> Result<(), ExtensionError> {
+        if let Some(lease) = &self.lease {
+            lease.check_active().map_err(ExtensionError::Cancelled)?;
+        }
+        if Instant::now() >= self.deadline
+            || self
+                .resolution
+                .as_ref()
+                .is_some_and(|budget| budget.remaining().is_zero())
+        {
+            return Err(ExtensionError::Timeout);
+        }
+        Ok(())
+    }
 }
 
 type Reply = SyncSender<Result<String, ExtensionError>>;
@@ -171,6 +192,7 @@ enum Command {
         method: String,
         arguments: String,
         operation: Operation,
+        started: SyncSender<()>,
         reply: Reply,
         kind: CallKind,
     },
@@ -186,15 +208,15 @@ enum Command {
 /// rather than letting pending callbacks escape into a subsequent request.
 pub struct ExtensionRuntime {
     pub(crate) compiled_source: Arc<CompiledSource>,
-    lyrics_node: spotiflac_providers::lyrics::CallNode,
-    lyrics_parent: Option<spotiflac_providers::lyrics::CallNode>,
-    downloads: Arc<spotiflac_core::downloads::DownloadState>,
+    lyrics_node: mornye_providers::lyrics::CallNode,
+    lyrics_parent: Option<mornye_providers::lyrics::CallNode>,
+    downloads: Arc<mornye_core::downloads::DownloadState>,
     sender: SyncSender<Command>,
     control: Arc<Control>,
     worker: Mutex<Option<JoinHandle<()>>>,
     limits: RuntimeLimits,
     session: Option<Arc<crate::signed_session::SignedSessionClient>>,
-    network: Option<Arc<spotiflac_network::NetworkSession>>,
+    network: Option<Arc<mornye_network::NetworkSession>>,
     native_calls: Mutex<usize>,
     native_idle: Condvar,
 }
@@ -411,7 +433,7 @@ impl ExtensionRuntime {
         )
     }
 
-    pub(crate) fn network_session(&self) -> Option<Arc<spotiflac_network::NetworkSession>> {
+    pub(crate) fn network_session(&self) -> Option<Arc<mornye_network::NetworkSession>> {
         self.network.clone()
     }
 
@@ -474,7 +496,7 @@ impl ExtensionRuntime {
         )
     }
 
-    pub fn download_state(&self) -> Arc<spotiflac_core::downloads::DownloadState> {
+    pub fn download_state(&self) -> Arc<mornye_core::downloads::DownloadState> {
         Arc::clone(&self.downloads)
     }
 
@@ -523,14 +545,14 @@ impl ExtensionRuntime {
             ));
         }
         validate_size(method)?;
-        if let Some(lease) = &operation.lease {
-            lease.check_active().map_err(ExtensionError::Cancelled)?;
-        }
+        operation.check()?;
+        let (started, waiting) = mpsc::sync_channel(0);
         let (reply, result) = mpsc::sync_channel(1);
         let command = Command::Call {
             method: method.to_owned(),
             arguments: arguments_json.to_owned(),
-            operation,
+            operation: operation.clone(),
+            started,
             reply,
             kind,
         };
@@ -538,7 +560,31 @@ impl ExtensionRuntime {
             TrySendError::Full(_) => ExtensionError::Busy,
             TrySendError::Disconnected(_) => ExtensionError::Closed,
         })?;
+        loop {
+            if self.control.is_closed() {
+                return Err(ExtensionError::Closed);
+            }
+            operation.check()?;
+            let remaining = operation.deadline.saturating_duration_since(Instant::now());
+            match waiting.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(()) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ExtensionError::Closed),
+            }
+        }
+        // The rendezvous transfers responsibility for interruption to the VM.
+        // Active calls must finish cleanup and retire the VM before returning.
         result.recv().unwrap_or(Err(ExtensionError::Closed))
+    }
+
+    pub(crate) fn has_device_session(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.device_bound())
+    }
+
+    pub(crate) fn device_challenge(&self) -> Option<crate::auth::PendingAuthRequest> {
+        self.session.as_ref()?.device_challenge()
     }
 
     /// Session preflight touches thread-safe hosts without occupying the VM.
@@ -572,7 +618,9 @@ impl ExtensionRuntime {
         };
         check()?;
         let result = self.session.as_ref().map_or(Ok(false), |session| {
-            session.preflight(|| check().map_err(|error| error.to_string()))
+            session.preflight_with_lease(lease.as_ref(), || {
+                check().map_err(|error| error.to_string())
+            })
         });
         check()?;
         result.map_err(ExtensionError::Script)

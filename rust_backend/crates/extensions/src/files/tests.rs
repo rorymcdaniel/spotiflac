@@ -126,7 +126,33 @@ fn exclusive_publication_preserves_racing_output_and_cleans_cancelled_stage() {
     stage.file.write_all(b"complete audio").unwrap();
     stage.publish_new(&|| Ok(())).unwrap();
     assert_eq!(std::fs::read(&path.absolute).unwrap(), b"complete audio");
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    let names: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        // macOS stores the published file's metadata in AppleDouble on exFAT.
+        .filter(|name| !(cfg!(target_os = "macos") && name == "._track.flac"))
+        .collect();
+    assert_eq!(names, ["track.flac"]);
+}
+
+#[test]
+fn stage_names_have_no_leading_dot_and_a_partial_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    let files = Arc::new(FileRegistry::default())
+        .extension(root.path())
+        .unwrap();
+    let path = files.resolve("track.flac").unwrap();
+    let _stage = path.stage().unwrap();
+    let names: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    // A dot name can become a hidden attribute that the rename keeps.
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(
+        names[0].starts_with("mornye-") && names[0].ends_with(".partial"),
+        "{names:?}"
+    );
 }
 
 fn check_directory_operations(root: &Path) {
@@ -188,18 +214,54 @@ fn windows_publication_supports_paths_longer_than_max_path() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires a writable SMB share in SPOTIFLAC_TEST_SMB_ROOT"]
+#[ignore = "requires a writable SMB share in MORNYE_TEST_SMB_ROOT"]
 fn windows_network_share_directory_operations() {
-    let share = std::env::var_os("SPOTIFLAC_TEST_SMB_ROOT")
-        .expect("set SPOTIFLAC_TEST_SMB_ROOT to a writable UNC path or mapped drive");
+    let share = std::env::var_os("MORNYE_TEST_SMB_ROOT")
+        .expect("set MORNYE_TEST_SMB_ROOT to a writable UNC path or mapped drive");
     let root = tempfile::Builder::new()
-        .prefix("spotiflac-smb-test-")
+        .prefix("mornye-smb-test-")
         .tempdir_in(share)
         .unwrap();
     // Exercise both the supplied spelling and the verbatim path obtained
     // from Windows, just as the desktop directory grants do.
     check_directory_operations(root.path());
     check_directory_operations(&std::fs::canonicalize(root.path()).unwrap());
+}
+
+#[test]
+fn batched_publication_keeps_each_folder_once_until_the_flush() {
+    let root = tempfile::tempdir().unwrap();
+    let files = Arc::new(FileRegistry::default())
+        .extension(root.path())
+        .unwrap();
+    let batch = SyncBatch::default();
+    for name in ["covers/a.jpg", "covers/b.jpg", "other/c.jpg"] {
+        let output = files.resolve(name).unwrap();
+        let mut stage = output.stage().unwrap();
+        stage.file.write_all(name.as_bytes()).unwrap();
+        stage.publish_batched(&batch, &|| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&output.absolute).unwrap(), name.as_bytes());
+    }
+    let output = files.resolve("covers/cancelled.jpg").unwrap();
+    let stage = output.stage().unwrap();
+    assert_eq!(
+        stage
+            .publish_batched(&batch, &|| Err("cancelled".into()))
+            .unwrap_err(),
+        "cancelled"
+    );
+    assert!(!output.absolute.exists());
+    assert_eq!(
+        std::fs::read_dir(root.path().join("covers"))
+            .unwrap()
+            .count(),
+        2
+    );
+    #[cfg(target_vendor = "apple")]
+    assert_eq!(batch.folders.lock().unwrap().len(), 2);
+    batch.flush();
+    #[cfg(target_vendor = "apple")]
+    assert!(batch.folders.lock().unwrap().is_empty());
 }
 
 #[cfg(unix)]
@@ -474,4 +536,32 @@ fn windows_native_reads_reject_junctions_and_links_at_every_component() {
         std::fs::read(outside.path().join("secret.wav")).unwrap(),
         b"secret"
     );
+}
+
+#[test]
+fn temporary_grants_never_recreate_a_moved_folder() {
+    use std::io::Read;
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(FileRegistry::default());
+    let moved = root.path().join("Artist - Album");
+    let Err(error) = registry.grant_temporary_directory(&moved) else {
+        panic!("granted a folder that does not exist");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!moved.exists());
+
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::write(moved.join("song.flac"), b"audio").unwrap();
+    let _grant = registry.grant_temporary_directory(&moved).unwrap();
+    let files = registry.extension(&root.path().join("extension")).unwrap();
+    let mut data = Vec::new();
+    files
+        .resolve(&moved.join("song.flac").to_string_lossy())
+        .unwrap()
+        .open_native_read()
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"audio");
 }

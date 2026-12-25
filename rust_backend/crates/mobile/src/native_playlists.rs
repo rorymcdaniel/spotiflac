@@ -1,8 +1,8 @@
 //! The existing playlist import contract, executed on the native data worker.
 //! CSV remains line-based for compatibility with existing exports/imports.
 use crate::native_library::path_keys::dart_trim as trim;
+use mornye_core::fs::write_atomic;
 use serde_json::{Value, json};
-use spotiflac_core::fs::write_atomic;
 use std::{
     collections::HashMap,
     io::{self, BufWriter, Write},
@@ -40,10 +40,12 @@ pub(crate) fn execute(
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
+            // No leading dot: some file systems keep a dot name's hidden
+            // attribute through the rename onto the playlist.
             write_atomic(
                 parent,
                 Path::new(path),
-                ".spotiflac-m3u-",
+                "mornye-m3u-",
                 |staging| {
                     let mut file = BufWriter::with_capacity(64 * 1024, staging);
                     file.write_all(b"#EXTM3U\n")?;
@@ -100,9 +102,19 @@ fn track(
     album: &str,
     duration: i64,
     isrc: Option<&str>,
+    cover: Option<&str>,
 ) -> Value {
     json!({"id": id, "name": title, "artistName": artist, "albumName": album,
-        "duration": duration, "coverUrl": null, "isrc": isrc})
+        "duration": duration, "coverUrl": cover, "isrc": isrc})
+}
+
+// An imported file must not select a local file as the song's image.
+fn is_cover_url(value: &str) -> bool {
+    (value.starts_with("https://") || value.starts_with("http://"))
+        && !value.chars().any(char::is_whitespace)
+        && url::Url::parse(value).is_ok_and(|url| {
+            url.has_host() && url.username().is_empty() && url.password().is_none()
+        })
 }
 
 fn parse_csv(
@@ -138,20 +150,27 @@ fn parse_csv(
         let artist = get(&["artist name(s)", "artist name", "artist", "artists"]);
         let album = get(&["album name", "album"]);
         let isrc = get(&["isrc"]);
-        let id = get(&[
-            "track uri",
-            "spotify - id",
-            "spotify id",
-            "spotify_id",
-            "id",
-            "uri",
-        ])
-        .map(|value| {
-            if value.starts_with("spotify:track:") {
-                value.replace("spotify:track:", "")
-            } else {
-                value
-            }
+        let cover = get(&["album image url", "cover url", "cover_url", "artwork url"])
+            .filter(|value| is_cover_url(value));
+        // A link travels in the id; enrichment resolves it before matching text.
+        let url =
+            get(&["url", "link", "track url", "track link"]).filter(|value| !value.is_empty());
+        let id = url.or_else(|| {
+            get(&[
+                "track uri",
+                "spotify - id",
+                "spotify id",
+                "spotify_id",
+                "id",
+                "uri",
+            ])
+            .map(|value| {
+                if value.starts_with("spotify:track:") {
+                    value.replace("spotify:track:", "")
+                } else {
+                    value
+                }
+            })
         });
         if (name.as_deref().is_some_and(|name| !name.is_empty()) && artist.is_some())
             || id.as_deref().is_some_and(|id| !id.is_empty())
@@ -163,6 +182,7 @@ fn parse_csv(
                 album.as_deref().unwrap_or("Unknown Album"),
                 0,
                 isrc.as_deref(),
+                cover.as_deref(),
             ));
         }
     }
@@ -254,6 +274,7 @@ fn parse_m3u(
                 "Unknown Album",
                 duration.unwrap_or(0).max(0),
                 None,
+                None,
             ));
         }
         duration = None;
@@ -315,6 +336,39 @@ mod tests {
         let without_id = parse_csv("title,artist\nA,B\n\nC,D", 42, &|| Ok(())).unwrap();
         assert_eq!(without_id[0]["id"], "csv_42_1");
         assert_eq!(without_id[1]["id"], "csv_42_3");
+    }
+
+    #[test]
+    fn csv_keeps_album_images_separate_from_track_links() {
+        let tracks = parse_csv(
+            "Track URI,Track Name,Album Image URL\n1,A,\"https://example.test/a,b.jpg\"\n2,B,file:///private.png\n3,C,\n4,D,https://\n",
+            1,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(tracks[0]["id"], "1");
+        assert_eq!(tracks[0]["coverUrl"], "https://example.test/a,b.jpg");
+        assert!(tracks[1..].iter().all(|row| row["coverUrl"].is_null()));
+    }
+
+    #[test]
+    fn csv_keeps_url_rows_and_prefers_the_url_over_an_id() {
+        let tracks = parse_csv(
+            "Track URL,Title,Artist,Spotify ID\nhttps://example.com/track/1,,,\nhttps://example.com/album/2,Song,Artist,abc\n,Text,Artist,abc\n",
+            5,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0]["id"], "https://example.com/track/1");
+        assert_eq!(tracks[1]["id"], "https://example.com/album/2");
+        assert_eq!(tracks[1]["name"], "Song");
+        assert_eq!(tracks[2]["id"], "abc");
+        let url_only = parse_csv("LINK\nhttps://example.com/track/3\n", 5, &|| Ok(())).unwrap();
+        assert_eq!(url_only[0]["id"], "https://example.com/track/3");
+        assert_eq!(url_only[0]["name"], "Unknown Track");
+        let empty_url = parse_csv("url,title,artist\n,A,B\n", 5, &|| Ok(())).unwrap();
+        assert_eq!(empty_url[0]["id"], "csv_5_1");
     }
 
     #[test]

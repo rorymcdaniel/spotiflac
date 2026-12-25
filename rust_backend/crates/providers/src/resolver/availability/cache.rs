@@ -81,7 +81,7 @@ impl AvailabilityService {
     pub fn set_region(&self, region: &str) -> Result<(), ResolverError> {
         let mut state = self.inner.state.lock().unwrap();
         self.inner.check(&|| Ok(()))?;
-        let region = spotiflac_core::matching::uppercase(region.trim());
+        let region = mornye_core::matching::uppercase(region.trim());
         state.region = if region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_uppercase())
         {
             region
@@ -171,7 +171,7 @@ impl AvailabilityService {
     fn lookup(&self, kind: Kind, spotify_id: &str, isrc: &str, check: &Check<'_>) -> Outcome {
         self.inner.check(check)?;
         let spotify_id = spotify_id.trim();
-        let isrc = spotiflac_core::matching::uppercase(isrc.trim());
+        let isrc = mornye_core::matching::uppercase(isrc.trim());
         let (id, isrc) = if !spotify_id.is_empty() {
             (spotify_id.to_owned(), false)
         } else if !isrc.is_empty() {
@@ -212,7 +212,7 @@ impl AvailabilityService {
             state.cache.remove(&key);
             let generation = state.generation;
             let flight_key = (generation, key.clone());
-            let existing = state.flights.existing(&flight_key);
+            let existing = state.flights.try_join(&flight_key);
             let (flight, start) = if let Some(flight) = existing {
                 (flight, false)
             } else {
@@ -220,10 +220,10 @@ impl AvailabilityService {
                     return Err(ResolverError::Busy);
                 }
                 let flight = Flight::new(());
+                flight.join();
                 state.flights.insert(flight_key, flight.clone());
                 (flight, true)
             };
-            flight.join();
             (key, generation, flight, start)
         };
         let _waiter = Waiter::new(flight.clone());
@@ -405,7 +405,7 @@ impl Inner {
 mod tests {
     use super::*;
     use crate::resolver::{Metadata, Resolution};
-    use spotiflac_core::metadata::TrackMetadata;
+    use mornye_core::metadata::TrackMetadata;
     use std::sync::atomic::AtomicUsize;
 
     #[derive(Default)]

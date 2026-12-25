@@ -4,29 +4,20 @@ option(MEDIA_KIT_LIBS_AVAILABLE "package:media_kit libraries are available." ON)
 set(PROJECT_NAME "media_kit_libs_windows_audio")
 project(${PROJECT_NAME} LANGUAGES CXX)
 
+set(LIBMPV_RELEASE "2026-11-30-6a98198312")
 if(FLUTTER_TARGET_PLATFORM STREQUAL "windows-arm64" OR
    CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$" OR
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
-  set(LIBMPV_RELEASE "2026-10-22-488fec0789")
-  set(LIBMPV "mpv-dev-lgpl-aarch64-20261022-git-488fec0789.7z")
-  set(LIBMPV_URL "https://github.com/zhongfly/mpv-winbuild/releases/download/${LIBMPV_RELEASE}/${LIBMPV}")
-  set(LIBMPV_HASH "SHA256=dba2715a2e7e344a1c6325c129332a955ca274665068e72dda7cac9b67a0509f")
+  set(LIBMPV "mpv-dev-lgpl-aarch64-20261130-git-6a98198312.7z")
+  set(LIBMPV_HASH "SHA256=0e9a1a3c18c998980d972e24e29fef4df5aeff2283101ecd06b52ab2d72d7a8c")
 else()
-  set(LIBMPV "mpv-dev-x86_64-20230924-git-652a1dd.7z")
-  set(LIBMPV_URL "https://github.com/media-kit/libmpv-win32-audio-build/releases/download/2023-09-24/${LIBMPV}")
-  set(LIBMPV_HASH "MD5=cd738e16e2a19626d7cfa48801524f8c")
+  set(LIBMPV "mpv-dev-lgpl-x86_64-20261130-git-6a98198312.7z")
+  set(LIBMPV_HASH "SHA256=dce3508ee0e3ce68eaad794059ebb819fc06c184239749d7f0abebc636df0734")
 endif()
+set(LIBMPV_URL "https://github.com/zhongfly/mpv-winbuild/releases/download/${LIBMPV_RELEASE}/${LIBMPV}")
 
 set(LIBMPV_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/${LIBMPV}")
 set(LIBMPV_SRC "${CMAKE_CURRENT_BINARY_DIR}/${LIBMPV}-extracted")
-if(DEFINED ENV{SPOTIFLAC_VERIFIED_LIBMPV})
-  # Release recovery can reuse an architecture-checked DLL from an immutable,
-  # checksum-verified package when GitHub's binary download endpoint is down.
-  file(TO_CMAKE_PATH "$ENV{SPOTIFLAC_VERIFIED_LIBMPV}" LIBMPV_SRC)
-  if(NOT EXISTS "${LIBMPV_SRC}/libmpv-2.dll")
-    message(FATAL_ERROR "The verified libmpv directory has no playback DLL.")
-  endif()
-else()
 file(DOWNLOAD "${LIBMPV_URL}" "${LIBMPV_ARCHIVE}"
   EXPECTED_HASH "${LIBMPV_HASH}" TLS_VERIFY ON STATUS LIBMPV_DOWNLOAD_STATUS)
 list(GET LIBMPV_DOWNLOAD_STATUS 0 LIBMPV_DOWNLOAD_CODE)
@@ -53,7 +44,6 @@ if(NOT EXISTS "${LIBMPV_SRC}/.complete")
     message(FATAL_ERROR "The libmpv archive contains no playback DLL.")
   endif()
   file(WRITE "${LIBMPV_SRC}/.complete" "${LIBMPV_HASH}")
-endif()
 endif()
 
 set(PLUGIN_NAME "media_kit_libs_windows_audio_plugin")

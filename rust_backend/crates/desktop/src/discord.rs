@@ -1,6 +1,6 @@
 //! Discord Rich Presence through the Discord client's local RPC IPC socket
 //! (`discord-ipc-N`), the desktop replacement for the Discord Social SDK the
-//! `spotiflac_discord` plugin uses on Android and iOS. Setting an activity over
+//! `mornye_discord` plugin uses on Android and iOS. Setting an activity over
 //! IPC needs no OAuth, so desktop behaves like Android: no account link.
 //!
 //! Dart's `DiscordPresenceService` drives it with `discordPresenceInitialize`,
@@ -15,11 +15,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The SpotiFLAC application registered with Discord (same as mobile).
-pub(crate) const CLIENT_ID: &str = match option_env!("SPOTIFLAC_DISCORD_CLIENT_ID") {
-    Some(value) => value,
-    None => "0",
-};
+/// The Mornye application registered with Discord (same as mobile).
+pub(crate) const CLIENT_ID: &str = "1549854098801692862";
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
@@ -76,7 +73,7 @@ impl Discord {
             let connect = Arc::clone(&self.connect);
             let status = Arc::clone(&self.status);
             let spawned = std::thread::Builder::new()
-                .name("spotiflac-discord".into())
+                .name("mornye-discord".into())
                 .spawn(move || run(receiver, connect, status));
             if spawned.is_err() {
                 return false;

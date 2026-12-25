@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.text.TextUtils;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -24,7 +25,7 @@ import android.support.v4.media.RatingCompat;
 import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
-import android.util.LruCache;
+import android.util.Log;
 import android.util.Size;
 import android.view.KeyEvent;
 
@@ -42,6 +43,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -72,6 +74,14 @@ public class AudioService extends MediaBrowserServiceCompat {
     public static final int KEYCODE_BYPASS_PLAY = KeyEvent.KEYCODE_MUTE;
     public static final int KEYCODE_BYPASS_PAUSE = KeyEvent.KEYCODE_MEDIA_RECORD;
     public static final int MAX_COMPACT_ACTIONS = 3;
+    // Matches Android's conventional window for a headset's double/triple
+    // press gesture without making a normal play/pause press feel sluggish.
+    private static final long HEADSET_MULTI_CLICK_TIMEOUT_MS = 300L;
+    // Keeps the CPU awake while a press waits for the next one with the screen
+    // off and nothing playing, and while the app handles the result.
+    private static final long HEADSET_CLICK_WAKE_MS = 2000L;
+    private static final int ART_CACHE_ENTRIES = 3;
+    private static final String NOTIFICATION_ART = "notification";
     private static final long AUTO_ENABLED_ACTIONS = PlaybackStateCompat.ACTION_STOP
             | PlaybackStateCompat.ACTION_PAUSE
             | PlaybackStateCompat.ACTION_PLAY
@@ -101,9 +111,16 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     static volatile AudioService instance;
     private volatile boolean destroyed;
+    private boolean channelCreated;
+    private PendingIntent cachedDeleteIntent;
+    private PendingIntent cachedStopIntent;
+    private boolean sessionModesSent;
+    private int lastSentRepeatMode = -1;
+    private int lastSentShuffleMode = -1;
+    private boolean lastSentCaptioningEnabled;
     private static PendingIntent contentIntent;
     private static ServiceListener listener;
-    private static List<MediaSessionCompat.QueueItem> queue = new ArrayList<>();
+    private static volatile List<MediaSessionCompat.QueueItem> queue = Collections.emptyList();
     private static final PinnedMetadataCache<MediaMetadataCompat> mediaMetadataCache = new PinnedMetadataCache<>(256);
 
     public static void init(ServiceListener listener) {
@@ -177,7 +194,12 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     Bitmap loadArtBitmap(String artUriString, String loadThumbnailUri) {
         Bitmap bitmap = artBitmapCache.get(artUriString);
-        if (bitmap != null) return bitmap;
+        if (bitmap != null) {
+            if (!bitmap.isRecycled()) return bitmap;
+            artBitmapCache.remove(artUriString);
+            bitmap = null;
+        }
+        ParcelFileDescriptor parcelFileDescriptor = null;
         try {
             // There are 3 cases handled by this function:
             //   1. content URI with openFileDescriptor
@@ -203,7 +225,7 @@ public class AudioService extends MediaBrowserServiceCompat {
                             return null;
                         }
                     } else {
-                        ParcelFileDescriptor parcelFileDescriptor = getContentResolver().openFileDescriptor(artUri, "r");
+                        parcelFileDescriptor = getContentResolver().openFileDescriptor(artUri, "r");
                         if (parcelFileDescriptor != null) {
                             fileDescriptor = parcelFileDescriptor.getFileDescriptor();
                         } else {
@@ -242,11 +264,22 @@ public class AudioService extends MediaBrowserServiceCompat {
                     }
                 }
             }
-            artBitmapCache.put(artUriString, bitmap);
+            if (bitmap != null) {
+                bitmap = MediaArtwork.bound(bitmap);
+                artBitmapCache.put(artUriString, bitmap);
+            }
             return bitmap;
         } catch (Exception e) {
             e.printStackTrace();
             return null;
+        } finally {
+            if (parcelFileDescriptor != null) {
+                try {
+                    parcelFileDescriptor.close();
+                } catch (IOException e) {
+                    e.printStackTrace();
+                }
+            }
         }
     }
 
@@ -269,17 +302,21 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     private FlutterEngine flutterEngine;
     private AudioServiceConfig config;
-    private PowerManager.WakeLock wakeLock;
+    private PlaybackWakeLock wakeLock;
+    private PowerManager.WakeLock headsetClickLock;
     private MediaSessionCompat mediaSession;
     private MediaSessionCallback mediaSessionCallback;
     private List<MediaControl> controls = new ArrayList<>();
     private List<NotificationCompat.Action> nativeActions = new ArrayList<>();
     private List<PlaybackStateCompat.CustomAction> customActions = new ArrayList<>();
+    private boolean controlsConfigured;
     private int[] compactActionIndices;
     private MediaMetadataCompat mediaMetadata;
     private Bitmap artBitmap;
+    // The session's and notification's copies of the current cover.
+    private final ArtCopies<Bitmap> artCopies = MediaArtwork.newCopies();
     private String notificationChannelId;
-    private LruCache<String, Bitmap> artBitmapCache;
+    private RecentArtCache<Bitmap> artBitmapCache;
     private boolean playing = false;
     private AudioProcessingState processingState = AudioProcessingState.idle;
     private int repeatMode;
@@ -326,24 +363,15 @@ public class AudioService extends MediaBrowserServiceCompat {
         mediaSession.setQueue(queue);
 
         PowerManager pm = (PowerManager)getSystemService(Context.POWER_SERVICE);
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, AudioService.class.getName());
+        wakeLock = new PlaybackWakeLock(
+                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, AudioService.class.getName()), handler);
+        headsetClickLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, AudioService.class.getName() + ":headset");
+        headsetClickLock.setReferenceCounted(false);
 
-        // Get max available VM memory, exceeding this amount will throw an
-        // OutOfMemory exception. Stored in kilobytes as LruCache takes an
-        // int in its constructor.
-        final int maxMemory = (int)(Runtime.getRuntime().maxMemory() / 1024);
-
-        // Use 1/8th of the available memory for this memory cache.
-        final int cacheSize = maxMemory / 8;
-
-        artBitmapCache = new LruCache<String, Bitmap>(cacheSize) {
-            @Override
-            protected int sizeOf(String key, Bitmap bitmap) {
-                // The cache size will be measured in kilobytes rather than
-                // number of items.
-                return bitmap.getByteCount() / 1024;
-            }
-        };
+        // The current cover and the two before it, so skipping back reuses
+        // them. Each is decoded at most MediaArtwork.MAX_DIMENSION square.
+        artBitmapCache = new RecentArtCache<>(ART_CACHE_ENTRIES);
 
         flutterEngine = AudioServicePlugin.getFlutterEngine(this);
         System.out.println("flutterEngine warmed up");
@@ -356,8 +384,23 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     public void stop() {
+        // The notification goes with the foreground state, in one call: once
+        // the app's task is gone, Android ends the process the moment the
+        // service leaves the foreground, before a later cancel is sent.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        releaseWakeLock();
         deactivateMediaSession();
         stopSelf();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Earlier covers serve only a replay. The current one stays: the
+        // notification shows it and the item's next metadata update reuses it.
+        // Android 14 and later report only TRIM_MEMORY_UI_HIDDEN and
+        // TRIM_MEMORY_BACKGROUND, both above this level.
+        if (level >= TRIM_MEMORY_RUNNING_LOW) artBitmapCache.evictAllExcept(artBitmap);
     }
 
     @Override
@@ -369,16 +412,17 @@ public class AudioService extends MediaBrowserServiceCompat {
         super.onDestroy();
         if (listener != null) {
             listener.onDestroy();
-            listener = null;
         }
         mediaMetadata = null;
         artBitmap = null;
-        queue.clear();
+        queue = Collections.emptyList();
         controls.clear();
         artBitmapCache.evictAll();
+        artCopies.clear();
         compactActionIndices = null;
         releaseMediaSession();
-        ServiceCompat.stopForeground(this, config.androidResumeOnClick ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
+        ServiceCompat.stopForeground(this, config.androidResumeOnClick
+                ? ServiceCompat.STOP_FOREGROUND_DETACH : ServiceCompat.STOP_FOREGROUND_REMOVE);
         // This still does not solve the Android 11 problem.
         // if (notificationCreated) {
         //     NotificationManager notificationManager = getNotificationManager();
@@ -395,6 +439,8 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     public void configure(AudioServiceConfig config) {
         this.config = config;
+        controlsConfigured = false;
+        channelCreated = false;
         notificationChannelId = (config.androidNotificationChannelId != null)
             ? config.androidNotificationChannelId
             : getApplication().getPackageName() + ".channel";
@@ -419,10 +465,7 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     int getResourceId(String resource) {
-        String[] parts = resource.split("/");
-        String resourceType = parts[0];
-        String resourceName = parts[1];
-        return getResources().getIdentifier(resourceName, resourceType, getApplicationContext().getPackageName());
+        return AudioServicePlugin.resolveResourceId(getApplicationContext(), resource);
     }
 
     NotificationCompat.Action createAction(String resource, String label, long actionCode) {
@@ -433,7 +476,7 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     private Intent customActionActivity(MediaControl control) {
         Bundle extras = mapToBundle(control.customAction.extras);
-        String activityClass = extras == null ? null : extras.getString("spotiflac.activity");
+        String activityClass = extras == null ? null : extras.getString("mornye.activity");
         if (activityClass == null) return null;
         // setClassName keeps the component inside this application's package.
         return new Intent(control.customAction.name)
@@ -535,33 +578,35 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     void setState(List<MediaControl> controls, long actionBits, int[] compactActionIndices, AudioProcessingState processingState, boolean playing, long position, long bufferedPosition, float speed, long updateTime, Integer errorCode, String errorMessage, int repeatMode, int shuffleMode, boolean captioningEnabled, Long queueIndex) {
-        boolean notificationChanged = false;
-        if (!Arrays.equals(compactActionIndices, this.compactActionIndices)) {
-            notificationChanged = true;
-        }
-        if (!controls.equals(this.controls)) {
-            notificationChanged = true;
-        }
-        this.controls = controls;
-        this.nativeActions.clear();
-        this.customActions.clear();
-        for (MediaControl control : controls) {
-            final PlaybackStateCompat.CustomAction customAction = createCustomAction(control);
-            if (customAction != null) {
-                // SystemUI sends PlaybackState custom actions through a binder
-                // callback, which cannot launch an activity from the background.
-                // Android 13+ supplies its own output switcher. Activity actions
-                // remain direct PendingIntents in legacy MediaStyle notifications.
-                if (control.customAction == null || customActionActivity(control) == null) {
-                    customActions.add(customAction);
+        boolean controlsChanged = !controlsConfigured || !controls.equals(this.controls);
+        boolean notificationChanged = controlsChanged
+                || !Arrays.equals(compactActionIndices, this.compactActionIndices);
+        if (controlsChanged) {
+            // Position ticks reuse their actions instead of issuing fresh
+            // PendingIntent Binder calls on the main thread every time.
+            controlsConfigured = false;
+            this.nativeActions.clear();
+            this.customActions.clear();
+            for (MediaControl control : controls) {
+                final PlaybackStateCompat.CustomAction customAction = createCustomAction(control);
+                if (customAction != null) {
+                    // SystemUI sends PlaybackState custom actions through a binder
+                    // callback, which cannot launch an activity from the background.
+                    // Android 13+ supplies its own output switcher. Activity actions
+                    // remain direct PendingIntents in legacy MediaStyle notifications.
+                    if (control.customAction == null || customActionActivity(control) == null) {
+                        customActions.add(customAction);
+                    }
+                    if (control.customAction != null) {
+                        nativeActions.add(new NotificationCompat.Action(
+                            getResourceId(control.icon), control.label, customActionIntent(control)));
+                    }
+                } else {
+                    nativeActions.add(createAction(control.icon, control.label, control.actionCode));
                 }
-                if (control.customAction != null) {
-                    nativeActions.add(new NotificationCompat.Action(
-                        getResourceId(control.icon), control.label, customActionIntent(control)));
-                }
-            } else {
-                nativeActions.add(createAction(control.icon, control.label, control.actionCode));
             }
+            this.controls = new ArrayList<>(controls);
+            controlsConfigured = true;
         }
         this.compactActionIndices = compactActionIndices;
         boolean wasPlaying = this.playing;
@@ -585,7 +630,7 @@ public class AudioService extends MediaBrowserServiceCompat {
         if (errorCode != null && errorMessage != null)
             stateBuilder.setErrorMessage(errorCode, errorMessage);
         else if (errorMessage != null)
-            stateBuilder.setErrorMessage(-987654, errorMessage);
+            stateBuilder.setErrorMessage(PlaybackStateCompat.ERROR_CODE_UNKNOWN_ERROR, errorMessage);
 
         if (mediaMetadata != null) {
             // Update the progress bar in the browse view as content is playing as explained
@@ -596,9 +641,19 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
 
         mediaSession.setPlaybackState(stateBuilder.build());
-        mediaSession.setRepeatMode(repeatMode);
-        mediaSession.setShuffleMode(shuffleMode);
-        mediaSession.setCaptioningEnabled(captioningEnabled);
+        if (!sessionModesSent || repeatMode != lastSentRepeatMode) {
+            mediaSession.setRepeatMode(repeatMode);
+            lastSentRepeatMode = repeatMode;
+        }
+        if (!sessionModesSent || shuffleMode != lastSentShuffleMode) {
+            mediaSession.setShuffleMode(shuffleMode);
+            lastSentShuffleMode = shuffleMode;
+        }
+        if (!sessionModesSent || captioningEnabled != lastSentCaptioningEnabled) {
+            mediaSession.setCaptioningEnabled(captioningEnabled);
+            lastSentCaptioningEnabled = captioningEnabled;
+        }
+        sessionModesSent = true;
 
         if (!wasPlaying && playing) {
             enterPlayingState();
@@ -670,10 +725,10 @@ public class AudioService extends MediaBrowserServiceCompat {
             if (description.getDescription() != null)
                 builder.setSubText(description.getDescription());
             if (artBitmap != null)
-                builder.setLargeIcon(artBitmap);
+                builder.setLargeIcon(MediaArtwork.copy(artBitmap, 256, artCopies, NOTIFICATION_ART));
         }
         if (config.androidNotificationClickStartsActivity)
-            builder.setContentIntent(mediaSession.getController().getSessionActivity());
+            builder.setContentIntent(contentIntent != null ? contentIntent : mediaSession.getController().getSessionActivity());
         // TODO: Look at setColorized
         if (config.notificationColor != -1)
             builder.setColor(config.notificationColor);
@@ -687,7 +742,10 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
         if (config.androidNotificationOngoing) {
             style.setShowCancelButton(true);
-            style.setCancelButtonIntent(buildMediaButtonPendingIntent(PlaybackStateCompat.ACTION_STOP));
+            if (cachedStopIntent == null) {
+                cachedStopIntent = buildMediaButtonPendingIntent(PlaybackStateCompat.ACTION_STOP);
+            }
+            style.setCancelButtonIntent(cachedStopIntent);
             builder.setOngoing(true);
         }
         builder.setStyle(style);
@@ -706,12 +764,15 @@ public class AudioService extends MediaBrowserServiceCompat {
         // a new notification.
         NotificationCompat.Builder notificationBuilder = null;
         if (notificationBuilder == null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated)
                 createChannel();
+            if (cachedDeleteIntent == null) {
+                cachedDeleteIntent = buildDeletePendingIntent();
+            }
             notificationBuilder = new NotificationCompat.Builder(this, notificationChannelId)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setShowWhen(false)
-                    .setDeleteIntent(buildDeletePendingIntent())
+                    .setDeleteIntent(cachedDeleteIntent)
             ;
         }
         int iconId = getResourceId(config.androidNotificationIcon);
@@ -736,6 +797,7 @@ public class AudioService extends MediaBrowserServiceCompat {
                 channel.setDescription(config.androidNotificationChannelDescription);
             notificationManager.createNotificationChannel(channel);
         }
+        channelCreated = true;
     }
 
     private void updateNotification() {
@@ -757,11 +819,13 @@ public class AudioService extends MediaBrowserServiceCompat {
     private void exitPlayingState() {
         if (config.androidStopForegroundOnPause) {
             exitForegroundState();
+        } else {
+            releaseWakeLock();
         }
     }
 
     private void exitForegroundState() {
-        ServiceCompat.stopForeground(this, STOP_FOREGROUND_DETACH);
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
         releaseWakeLock();
     }
 
@@ -771,13 +835,11 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     private void acquireWakeLock() {
-        if (!wakeLock.isHeld())
-            wakeLock.acquire();
+        if (wakeLock != null) wakeLock.acquire();
     }
 
     private void releaseWakeLock() {
-        if (wakeLock.isHeld())
-            wakeLock.release();
+        if (wakeLock != null) wakeLock.release();
     }
 
     private void activateMediaSession() {
@@ -795,6 +857,9 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     private void releaseMediaSession() {
         if (mediaSession == null) return;
+        if (mediaSessionCallback != null) {
+            mediaSessionCallback.cancelPendingHeadsetClick();
+        }
         deactivateMediaSession();
         mediaSession.release();
         mediaSession = null;
@@ -805,12 +870,22 @@ public class AudioService extends MediaBrowserServiceCompat {
      * Gets called from background thread.
      */
     synchronized void setQueue(List<MediaSessionCompat.QueueItem> queue, Map<String, MediaMetadataCompat> metadata) {
+        final List<MediaSessionCompat.QueueItem> publishedQueue =
+                Collections.unmodifiableList(new ArrayList<>(queue));
         synchronized (mediaMetadataCache) {
             if (destroyed) throw new IllegalStateException("Audio service is no longer attached");
             mediaMetadataCache.setQueue(metadata);
         }
-        AudioService.queue = queue;
-        mediaSession.setQueue(queue);
+        AudioService.queue = publishedQueue;
+        mediaSession.setQueue(publishedQueue);
+    }
+
+    int queueIndexForPosition(int index) {
+        // The media worker holds the service monitor while reading artwork.
+        // Main-thread browser callbacks only need the published queue snapshot.
+        final List<MediaSessionCompat.QueueItem> publishedQueue = queue;
+        return publishedQueue.isEmpty() ? index
+                : QueueItemIndex.fromPosition(publishedQueue.get(0).getQueueId(), publishedQueue.size(), index);
     }
 
     void playMediaItem(MediaDescriptionCompat description) {
@@ -857,20 +932,49 @@ public class AudioService extends MediaBrowserServiceCompat {
         // after the new track is already playing, so refresh the latest state
         // with its new media ID without changing playback or its position clock.
         if (destroyed || mediaSession == null) return;
+        mediaMetadata = MediaArtwork.sanitize(mediaMetadata);
+        try {
+            mediaSession.setMetadata(MediaArtwork.forSession(mediaMetadata, artCopies));
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w("AudioService", "Artwork rejected by media session; publishing text metadata", error);
+            mediaMetadata = MediaArtwork.withoutArtwork(mediaMetadata);
+            mediaSession.setMetadata(mediaMetadata);
+        }
         synchronized (mediaMetadataCache) {
             mediaMetadataCache.setCurrent(mediaMetadata.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID), mediaMetadata);
         }
+        MediaDescriptionCompat previous = this.mediaMetadata != null
+                ? this.mediaMetadata.getDescription()
+                : null;
+        Bitmap previousArt = artBitmap;
         this.mediaMetadata = mediaMetadata;
-        artBitmap = bitmap;
-        mediaSession.setMetadata(mediaMetadata);
+        artBitmap = bitmap != null && !bitmap.isRecycled() ? bitmap : null;
         PlaybackStateCompat state = mediaSession.getController().getPlaybackState();
-        if (state != null) {
+        String mediaId = mediaMetadata.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID);
+        // The same item again (a lock screen lyric line) leaves the state as it is.
+        if (state != null && !hasMediaId(state, mediaId)) {
             Bundle extras = state.getExtras() == null ? new Bundle() : new Bundle(state.getExtras());
-            extras.putString(MediaConstants.PLAYBACK_STATE_EXTRAS_KEY_MEDIA_ID,
-                    mediaMetadata.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID));
+            extras.putString(MediaConstants.PLAYBACK_STATE_EXTRAS_KEY_MEDIA_ID, mediaId);
             mediaSession.setPlaybackState(new PlaybackStateCompat.Builder(state).setExtras(extras).build());
         }
-        updateNotification();
+        // The notification carries its own title, text and cover, which watches
+        // and some lock screens read, so only a publish that changes none of
+        // them skips the notify call.
+        MediaDescriptionCompat current = mediaMetadata.getDescription();
+        boolean sameContent = previous != null
+                && previousArt == artBitmap
+                && TextUtils.equals(previous.getTitle(), current.getTitle())
+                && TextUtils.equals(previous.getSubtitle(), current.getSubtitle())
+                && TextUtils.equals(previous.getDescription(), current.getDescription());
+        if (Build.VERSION.SDK_INT < 33 || !notificationCreated || !sameContent) {
+            updateNotification();
+        }
+    }
+
+    private static boolean hasMediaId(PlaybackStateCompat state, String mediaId) {
+        Bundle extras = state.getExtras();
+        return mediaId != null && extras != null
+                && mediaId.equals(extras.getString(MediaConstants.PLAYBACK_STATE_EXTRAS_KEY_MEDIA_ID));
     }
 
     private MediaMetadataCompat putArtToMetadata(MediaMetadataCompat mediaMetadata, Bitmap bitmap) {
@@ -933,6 +1037,12 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     public class MediaSessionCallback extends MediaSessionCompat.Callback {
+        private final HeadsetClickTracker headsetClickTracker = new HeadsetClickTracker();
+        private final Runnable dispatchHeadsetClick = () -> {
+            final MediaButton button = headsetClickTracker.consumeButton();
+            if (listener != null) listener.onClick(button);
+        };
+
         @Override
         public void onAddQueueItem(MediaDescriptionCompat description) {
             if (listener == null) return;
@@ -1045,11 +1155,47 @@ public class AudioService extends MediaBrowserServiceCompat {
                     // These are the "genuine" media button click events
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_HEADSETHOOK:
-                    listener.onClick(eventToButton(event));
+                    if (MediaKeyCommand.isHeldRepeat(event.getKeyCode(), event.getRepeatCount())) {
+                        break;
+                    }
+                    if (isMultiPressHeadsetButton(event)) {
+                        registerHeadsetClick();
+                        break;
+                    }
+                    switch (MediaKeyCommand.of(event.getKeyCode())) {
+                    case play:
+                        onPlay();
+                        break;
+                    case pause:
+                        onPause();
+                        break;
+                    default:
+                        listener.onClick(eventToButton(event));
+                        break;
+                    }
                     break;
                 }
             }
             return true;
+        }
+
+        private boolean isMultiPressHeadsetButton(KeyEvent event) {
+            final int keyCode = event.getKeyCode();
+            return event.getRepeatCount() == 0 &&
+                (keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
+                    keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        }
+
+        private void registerHeadsetClick() {
+            headsetClickTracker.addClick();
+            if (headsetClickLock != null) headsetClickLock.acquire(HEADSET_CLICK_WAKE_MS);
+            handler.removeCallbacks(dispatchHeadsetClick);
+            handler.postDelayed(dispatchHeadsetClick, HEADSET_MULTI_CLICK_TIMEOUT_MS);
+        }
+
+        void cancelPendingHeadsetClick() {
+            handler.removeCallbacks(dispatchHeadsetClick);
+            headsetClickTracker.clear();
         }
 
         private MediaButton eventToButton(KeyEvent event) {

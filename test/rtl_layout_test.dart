@@ -1,14 +1,14 @@
-import 'package:flutter/cupertino.dart' show CupertinoIcons;
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/theme/spotiflac_icons.dart';
+import 'package:mornye/theme/mornye_icons.dart';
 
 void main() {
-  test('SpotiFLAC directional icons mirror in right-to-left layouts', () {
+  test('Mornye directional icons mirror in right-to-left layouts', () {
     for (final icon in [
-      spotiflacIconFor(Icons.arrow_back),
-      spotiflacIconFor(Icons.chevron_left),
-      spotiflacArrowForward,
+      mornyeIconFor(Icons.arrow_back),
+      mornyeIconFor(Icons.chevron_left),
+      mornyeArrowForward,
       CupertinoIcons.back,
       CupertinoIcons.forward,
       CupertinoIcons.right_chevron,
@@ -24,9 +24,6 @@ void main() {
       CupertinoIcons.forward.codePoint,
       CupertinoIcons.chevron_forward.codePoint,
     );
-    expect(
-      spotiflacArrowForward.codePoint,
-      CupertinoIcons.arrow_right.codePoint,
-    );
+    expect(mornyeArrowForward.codePoint, CupertinoIcons.arrow_right.codePoint);
   });
 }

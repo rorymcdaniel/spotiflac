@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/constants/app_info.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/constants/app_info.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('AppRemoteConfig');
 
@@ -135,7 +135,6 @@ class RemoteAnnouncement {
 class DonateConfig {
   final bool enabled;
   final String title;
-  final String message;
   final List<DonateMethod> methods;
   final List<String> supporters;
   final List<String> notices;
@@ -144,7 +143,6 @@ class DonateConfig {
   const DonateConfig({
     required this.enabled,
     required this.title,
-    required this.message,
     required this.methods,
     required this.supporters,
     required this.notices,
@@ -164,9 +162,6 @@ class DonateConfig {
       title: _readString(json['title']).isEmpty
           ? 'Support ${AppInfo.appName}'
           : _mobileDonationText(_readString(json['title'])),
-      message: _readString(json['message']).isEmpty
-          ? 'Optional support helps cover tools, testing devices, and hosting.'
-          : _readString(json['message']),
       methods: methods.isEmpty ? DonateConfig.fallback().methods : methods,
       supporters: _readStringList(
         json['supporters'] ?? json['recent_supporters'],
@@ -184,12 +179,40 @@ class DonateConfig {
 
   factory DonateConfig.fallback() {
     return const DonateConfig(
-      enabled: false,
+      enabled: true,
       title: 'Support ${AppInfo.appName}',
-      message: 'Support options will be announced on spotiflac.com.',
-      methods: [],
+      methods: [
+        DonateMethod(
+          id: 'kofi',
+          title: 'Ko-fi',
+          subtitle: 'ko-fi.com/zarzet',
+          url: AppInfo.kofiUrl,
+          icon: 'kofi',
+          color: 0xFFFF5E5B,
+        ),
+        DonateMethod(
+          id: 'github-sponsors',
+          title: 'GitHub Sponsors',
+          subtitle: 'github.com/sponsors/zarzet',
+          url: AppInfo.githubSponsorsUrl,
+          icon: 'github',
+          color: 0xFF2D333B,
+        ),
+        DonateMethod(
+          id: 'usdt-trc20',
+          title: 'USDT (TRC20)',
+          subtitle: 'TL7iAqjq9M8BwVMi9AtHvuAGHtdwEvsDta',
+          walletAddress: 'TL7iAqjq9M8BwVMi9AtHvuAGHtdwEvsDta',
+          icon: 'crypto',
+          color: 0xFF26A17B,
+        ),
+      ],
       supporters: [],
-      notices: [],
+      notices: [
+        'Not selling early access, premium features, or paywalls',
+        'Funds go to dev tools and testing devices',
+        'Your support helps keep this project active',
+      ],
     );
   }
 }
@@ -282,20 +305,11 @@ class MonthlyDonationGoal {
 
 class MonthlyDonationSource {
   final double? amount;
-  final int supporterCount;
 
-  const MonthlyDonationSource({
-    required this.amount,
-    required this.supporterCount,
-  });
+  const MonthlyDonationSource({required this.amount});
 
   factory MonthlyDonationSource.fromJson(Map<String, dynamic> json) =>
-      MonthlyDonationSource(
-        amount: _readFiniteNumber(json['amount']),
-        supporterCount: (_readFiniteNumber(json['supporter_count']) ?? 0)
-            .clamp(0, double.maxFinite)
-            .toInt(),
-      );
+      MonthlyDonationSource(amount: _readFiniteNumber(json['amount']));
 }
 
 class DonateMethod {
@@ -341,11 +355,11 @@ class DonateMethod {
 }
 
 class AppRemoteConfigService {
-  static const _cachedConfigJsonKey = 'spotiflac_owned_config_v1_cached_json';
+  static const _cachedConfigJsonKey = 'app_remote_config_cached_json';
   static const _cachedConfigFetchedAtKey =
-      'spotiflac_owned_config_v1_cached_fetched_at';
+      'app_remote_config_cached_fetched_at';
   static const _dismissedAnnouncementIdsKey =
-      'spotiflac_owned_config_v1_dismissed_announcement_ids';
+      'app_remote_config_dismissed_announcement_ids';
 
   final http.Client? _client;
   final String endpoint;
@@ -356,7 +370,6 @@ class AppRemoteConfigService {
   }) : _client = client;
 
   Future<RemoteConfigSnapshot?> readCachedConfig() async {
-    if (endpoint.trim().isEmpty) return null;
     final prefs = await SharedPreferences.getInstance();
     final cachedJson = prefs.getString(_cachedConfigJsonKey);
     if (cachedJson == null || cachedJson.isEmpty) {
@@ -367,7 +380,6 @@ class AppRemoteConfigService {
   }
 
   Future<RemoteConfigSnapshot?> fetchConfigSnapshot({String? locale}) async {
-    if (endpoint.trim().isEmpty) return null;
     // A default client belongs to this request; an injected client belongs to
     // its caller. Cached config and dismissal helpers need no HTTP resources.
     final client = _client ?? http.Client();

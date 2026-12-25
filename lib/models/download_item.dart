@@ -1,5 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
-import 'package:spotiflac/models/track.dart';
+import 'package:mornye/models/track.dart';
 
 part 'download_item.g.dart';
 
@@ -36,6 +36,12 @@ enum DownloadErrorType {
   verificationRequired,
 }
 
+/// Starts the error of a download whose only provider had no match; the
+/// provider's name follows. A fixed English sentinel, translated on display.
+const String notFoundOnProviderPrefix = 'Not found on ';
+
+String notFoundOnProvider(String name) => '$notFoundOnProviderPrefix$name';
+
 @JsonSerializable()
 class DownloadItem {
   final String id;
@@ -58,6 +64,10 @@ class DownloadItem {
   final bool preserveQualityVariant;
   final String networkDownloadFolder;
 
+  /// The gone file this download stands in for. Its Library entries leave
+  /// once the download is done.
+  final String replacesMissingFile;
+
   const DownloadItem({
     required this.id,
     required this.track,
@@ -78,6 +88,7 @@ class DownloadItem {
     this.fromBatch = false,
     this.preserveQualityVariant = false,
     this.networkDownloadFolder = '',
+    this.replacesMissingFile = '',
   });
 
   DownloadItem copyWith({
@@ -100,6 +111,7 @@ class DownloadItem {
     bool? fromBatch,
     bool? preserveQualityVariant,
     String? networkDownloadFolder,
+    String? replacesMissingFile,
   }) {
     return DownloadItem(
       id: id ?? this.id,
@@ -129,26 +141,28 @@ class DownloadItem {
           preserveQualityVariant ?? this.preserveQualityVariant,
       networkDownloadFolder:
           networkDownloadFolder ?? this.networkDownloadFolder,
+      replacesMissingFile: replacesMissingFile ?? this.replacesMissingFile,
     );
   }
 
   String get errorMessage {
     if (error == null) return '';
 
-    switch (errorType) {
-      case DownloadErrorType.notFound:
-        return 'Song not found on any service';
-      case DownloadErrorType.rateLimit:
-        return 'Service rate limit reached. Wait before retrying.';
-      case DownloadErrorType.network:
-        return 'Connection failed, check your internet';
-      case DownloadErrorType.permission:
-        return 'Cannot write to folder, check storage permission';
-      case DownloadErrorType.verificationRequired:
-        return 'Verification required. Open the extension and complete the security check.';
-      default:
-        return error ?? 'An error occurred';
-    }
+    return switch (errorType) {
+      // Only one provider was asked: the error names it.
+      DownloadErrorType.notFound
+          when error!.startsWith(notFoundOnProviderPrefix) =>
+        error!,
+      DownloadErrorType.notFound => 'Song not found on any service',
+      DownloadErrorType.rateLimit =>
+        'Service rate limit reached. Wait before retrying.',
+      DownloadErrorType.network => 'Connection failed, check your internet',
+      DownloadErrorType.permission =>
+        'Cannot write to folder, check storage permission',
+      DownloadErrorType.verificationRequired =>
+        'Verification required. Open the extension and complete the security check.',
+      _ => error ?? 'An error occurred',
+    };
   }
 
   factory DownloadItem.fromJson(Map<String, dynamic> json) =>

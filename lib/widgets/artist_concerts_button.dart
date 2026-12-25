@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/artist_concert.dart';
-import 'package:spotiflac/screens/artist_concerts_screen.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/animation_utils.dart';
-import 'package:spotiflac/widgets/expressive_button.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/artist_concert.dart';
+import 'package:mornye/screens/artist_concerts_screen.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/expressive_button.dart';
 
 class ArtistConcertsButton extends StatelessWidget {
   const ArtistConcertsButton({
@@ -38,7 +38,7 @@ class ArtistConcertsButton extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
     );
-    if (!context.isSpotiFLAC) {
+    if (!context.isMornye) {
       return ExpressiveButton(
         tonal: true,
         onPressed: open,
@@ -62,7 +62,12 @@ class ArtistConcertsButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(7),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
         ),
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        // A button's own text style takes no family from the theme.
+        textStyle: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          fontFamily: Theme.of(context).textTheme.labelLarge?.fontFamily,
+        ),
       ),
       icon: const Icon(Icons.confirmation_number_rounded, size: 16),
       label: label,

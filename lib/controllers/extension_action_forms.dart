@@ -1,10 +1,13 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/desktop/control_cursor.dart';
+import 'package:mornye/widgets/sheet_choice_settle.dart';
 
 /// Account input goes straight to the action, never into extension settings.
 Future<Map<String, dynamic>?> runExtensionActionWithForms(
@@ -134,6 +137,54 @@ class _AccountForm {
   }
 }
 
+/// A select field's options. The check moves to the one picked before the
+/// sheet closes with it; taps meanwhile wait.
+class _OptionChoices extends StatefulWidget {
+  const _OptionChoices({required this.options, required this.selected});
+
+  final List<String> options;
+  final String? selected;
+
+  @override
+  State<_OptionChoices> createState() => _OptionChoicesState();
+}
+
+class _OptionChoicesState extends State<_OptionChoices>
+    with SingleTickerProviderStateMixin, SheetChoiceSettle {
+  late String? _shown = widget.selected;
+  bool _picked = false;
+
+  void _pick(String option) {
+    // Where the sheet closes at once, this still holds a second tap.
+    if (_picked) return;
+    _picked = true;
+    settleThen(
+      () => Navigator.pop(context, option),
+      show: () => _shown = option,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AppSheetOptions(
+          children: [
+            for (final option in widget.options)
+              AppSheetOption.choice(
+                title: Text(option),
+                selected: option == _shown,
+                onTap: () => _pick(option),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+      ],
+    ),
+  );
+}
+
 class _AccountFormDialog extends StatefulWidget {
   const _AccountFormDialog({required this.form});
   final _AccountForm form;
@@ -211,18 +262,9 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
       context: context,
       title: field['label'] as String? ?? key,
       maxHeightFactor: 0.7,
-      builder: (sheetContext) => SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final option in (field['options'] as List).cast<String>())
-              AppSheetOption.choice(
-                title: Text(option),
-                selected: option == _choices[key],
-                onTap: () => Navigator.pop(sheetContext, option),
-              ),
-          ],
-        ),
+      builder: (_) => _OptionChoices(
+        options: (field['options'] as List).cast<String>(),
+        selected: _choices[key],
       ),
     );
     if (mounted && value != null) setState(() => _choices[key] = value);
@@ -233,7 +275,7 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
     final label = field['label'] as String? ?? key;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final spotiflac = context.isSpotiFLAC;
+    final mornye = context.isMornye;
     final last = index == widget.form.fields.length - 1;
     final secret = field['type'] == 'password' || field['secret'] == true;
     final keyboard = field['type'] == 'number'
@@ -254,12 +296,15 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
       border: border,
       counterText: '',
     );
+    if (mornye && isDesktopPlatform) {
+      return _desktopField(field, label, last, secret, keyboard);
+    }
     Widget input;
     if (field['type'] == 'select') {
-      input = spotiflac
+      input = mornye
           ? CupertinoButton(
               onPressed: () => _chooseOption(field),
-              color: SpotiFLACTheme.controlFill(context),
+              color: MornyeTheme.controlFill(context),
               borderRadius: BorderRadius.circular(12),
               padding: const EdgeInsets.all(12),
               child: Row(
@@ -304,7 +349,7 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
                 ),
               ),
             );
-    } else if (spotiflac) {
+    } else if (mornye) {
       input = FormField<String>(
         validator: (value) => _validate(field, value),
         builder: (state) => Column(
@@ -314,7 +359,7 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
               controller: _controllers[key],
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: SpotiFLACTheme.controlFill(context),
+                color: MornyeTheme.controlFill(context),
                 borderRadius: BorderRadius.circular(12),
               ),
               style: theme.textTheme.bodyLarge,
@@ -365,7 +410,7 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (spotiflac) ...[
+          if (mornye) ...[
             Padding(
               padding: const EdgeInsetsDirectional.only(start: 4, bottom: 6),
               child: Text(
@@ -386,6 +431,67 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
     );
   }
 
+  /// Mornye on a computer: the alert panel's compact rimmed field with its
+  /// label on the rim; a choice is a field with a pop-up glyph.
+  Widget _desktopField(
+    Map<String, dynamic> field,
+    String label,
+    bool last,
+    bool secret,
+    TextInputType keyboard,
+  ) {
+    final key = field['key'] as String;
+    final colors = Theme.of(context).colorScheme;
+    final Widget input;
+    if (field['type'] == 'select') {
+      input = Semantics(
+        label: label,
+        button: true,
+        child: MouseRegion(
+          cursor: controlCursor(context),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _chooseOption(field),
+            child: InputDecorator(
+              decoration: InputDecoration(
+                labelText: label,
+                suffixIcon: Icon(
+                  CupertinoIcons.chevron_up_chevron_down,
+                  size: 12,
+                  color: colors.onSurfaceVariant,
+                ),
+                suffixIconConstraints: const BoxConstraints(minWidth: 28),
+              ),
+              child: Text(
+                _choices[key]!,
+                style: TextStyle(fontSize: 13, color: colors.onSurface),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      input = TextFormField(
+        controller: _controllers[key],
+        obscureText: secret,
+        autocorrect: false,
+        enableSuggestions: false,
+        enableIMEPersonalizedLearning: false,
+        maxLength: 4096,
+        keyboardType: keyboard,
+        textInputAction: last ? TextInputAction.done : TextInputAction.next,
+        onFieldSubmitted: (_) =>
+            last ? _submit() : FocusScope.of(context).nextFocus(),
+        decoration: InputDecoration(labelText: label, counterText: ''),
+        validator: (value) => _validate(field, value),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 6),
+      child: input,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AppAlertDialog(
     title: Text(widget.form.title ?? context.l10n.extensionAccountTitle),
@@ -394,6 +500,10 @@ class _AccountFormDialogState extends State<_AccountFormDialog> {
         key: _formKey,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          // The panel's text column starts every line at its edge.
+          crossAxisAlignment: context.isMornye && isDesktopPlatform
+              ? CrossAxisAlignment.stretch
+              : CrossAxisAlignment.center,
           children: [
             if (widget.form.description?.isNotEmpty == true)
               Padding(

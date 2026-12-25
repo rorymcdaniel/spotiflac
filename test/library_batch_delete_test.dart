@@ -1,11 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/services/library_cleanup.dart';
-import 'package:spotiflac/utils/confirm_and_delete_tracks.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
+import 'package:mornye/controllers/confirm_and_delete_tracks.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/services/library_cleanup.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:sqflite/sqflite.dart';
 
 class _DeleteDatabase implements Database, Transaction {

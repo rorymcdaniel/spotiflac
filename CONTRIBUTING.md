@@ -1,18 +1,14 @@
-# Contributing to SpotiFLAC
+# Contributing to Mornye
 
-Thank you for helping improve SpotiFLAC. Bug reports, focused pull
+Thank you for helping improve Mornye. Bug reports, focused pull
 requests, documentation, and translations are all welcome.
 
 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) when participating in
 the project.
 
-Security vulnerabilities should use the private route in [SECURITY.md](SECURITY.md).
-Changes to `main` go through a pull request with the `CI required checks` gate.
-Release/configuration tests run independently of the native build jobs.
-
 ## Before You Start
 
-- Search the [existing issues](https://github.com/spotiflac-app/spotiflac/issues)
+- Search the [existing issues](https://github.com/mornyeapp/Mornye/issues)
   before opening a new one.
 - Use the issue template that best matches the problem.
 - Keep pull requests focused. Separate unrelated fixes into separate PRs.
@@ -20,7 +16,7 @@ Release/configuration tests run independently of the native build jobs.
   artifacts.
 
 Translations are managed through the
-SpotiFLAC translation files in `lib/l10n/arb/`.
+[Mornye Crowdin project](https://crowdin.com/project/mornye).
 The English source strings live in `lib/l10n/arb/app_en.arb`.
 
 ## Toolchain
@@ -42,17 +38,25 @@ exact Flutter version declared in `.fvmrc` and replace `fvm flutter` with
 1. Fork and clone the repository:
 
    ```bash
-   git clone https://github.com/YOUR_USERNAME/SpotiFLAC.git
-   cd SpotiFLAC
-   git remote add upstream https://github.com/spotiflac-app/spotiflac.git
+   git clone https://github.com/YOUR_USERNAME/Mornye.git
+   cd Mornye
+   git remote add upstream https://github.com/mornyeapp/Mornye.git
    ```
 
 2. Install the pinned Flutter SDK and Dart dependencies:
+
+   For Linux or Windows desktop builds, check `patches/flutter` for a
+   `<version>-desktop-engine.version` file matching `.fvmrc`. When there is
+   one, set `FLUTTER_PREBUILT_ENGINE_VERSION` to its revision in the build
+   shell first, and Flutter downloads that engine of the stable branch with
+   desktop fixes the pinned release lacks. Flutter 3.50.4 already includes
+   the Wayland synchronization and Windows D3D11 locking fixes.
 
    ```bash
    fvm install
    fvm dart scripts/prepare_flutter_sdk.dart
    fvm flutter pub get
+   fvm dart scripts/gen_l10n.dart
    ```
 
    The preparation step backports the semantics geometry fix proposed in
@@ -76,44 +80,49 @@ exact Flutter version declared in `.fvmrc` and replace `fvm flutter` with
    ```
 
 The About footer shows the short commit supplied through `GIT_COMMIT` at
-compile time. The Android build script and iOS release workflow supply it
-automatically. Include the same `--dart-define` when running Flutter build
-commands directly; without it, the footer shows only the copyright.
+compile time. Android Gradle and the iOS Flutter build phase supply it
+automatically, including direct mobile Flutter builds and Xcode builds.
+An explicit `--dart-define` takes precedence. Supply it when building from
+a source archive without Git metadata or running desktop Flutter commands
+directly; without a revision, the footer shows only the copyright.
 
 ## Building the App
 
 ### Android APKs
 
-Official Android releases use the Rust backend with the optional Discord SDK
-disabled. Prepare the public update endpoints, then build:
+For production releases, stage the official Discord Social SDK with
+`bash scripts/setup_discord_sdk.sh /path/to/discord_social_sdk`, then build:
 
 ```bash
-python3 scripts/prepare_release_config.py --repository spotiflac-app/spotiflac-releases
-bash scripts/build_android.sh --lite --dart-define-from-file=.release-defines.json
+bash scripts/build_android.sh --production
 ```
 
-Configure the project signing credentials before distributing an APK. See
-[release setup](docs/RELEASE_SETUP.md) for signing and package verification.
-Playback and downloads remain available without Discord.
+Production mode requires the staged SDK and rejects `--lite`. Release CI uses
+this mode and requires Discord on both Android and iOS. Fresh hosted runners
+must prepare the SDK before the release checks can pass. See
+[Discord build setup](third_party/mornye_discord/README.md#build-setup) for
+local staging and the CI decryption secret. Unencrypted SDK files are not
+committed to the repository.
 
-For an explicitly configured Discord integration, stage the authorized SDK and
-use `--production`, which requires that SDK and cannot be combined with `--lite`.
-This optional mode is separate from the official release CI configuration. See
-[Discord build setup](third_party/spotiflac_discord/README.md#build-setup).
-Never commit the unencrypted SDK or its credentials.
+For development release APKs, use `bash scripts/build_android.sh`. Full builds
+remain the default; add `--lite` to omit the optional Discord SDK while keeping
+playback and downloads. Debug builds can also run without the SDK.
 
-To build only ARM64, set `SPOTIFLAC_RUST_ANDROID_ABIS=arm64-v8a`. The script uses
+To build only ARM64, set `MORNYE_RUST_ANDROID_ABIS=arm64-v8a`. The script uses
 the Flutter version in `.fvmrc` and audits the selected split APKs and universal
 APK. Android Gradle builds the Rust native artifacts automatically.
 
 ### iOS Builds
 
+The app targets iOS 15.0 and later. The player widget requires iOS 17, and
+the Mornye Link remote Now Playing extension requires iOS 27.
+
 On macOS, run `bash scripts/build_ios.sh`, then `(cd ios && pod install)` before
 opening `ios/Runner.xcworkspace`. The application uses the Rust backend.
 
-Run CocoaPods and the app build with `SPOTIFLAC_DISCORD_SDK=0`, matching official
-iOS release CI. Regenerate an existing Pods installation with that setting.
-The published IPA is unsigned and requires signing before installation.
+For iOS Lite, run CocoaPods and the app build with `MORNYE_DISCORD_SDK=0`.
+An existing Pods installation must be regenerated with that setting. Production
+release CI requires the staged Discord SDK on iOS as well.
 
 For native iOS codec checks, see the
 [FFmpeg capability probe](scripts/README_ios_ffmpeg_capabilities.md).
@@ -139,6 +148,31 @@ SHA-256 hashes, Dart symbols, and R8 mapping, identified by run and attempt.
 Archive it before its 90-day retention expires and match the reported APK hash
 when choosing symbols; equal version numbers do not guarantee a match.
 
+### Last.fm Integration
+
+Create a Last.fm API account for Mornye at
+<https://www.last.fm/api/account/create>. Authorization uses a request token
+and a browser approval on every platform, so no callback URL is needed. Put
+its API key and shared secret in the Git-ignored `.env.lastfm` file:
+
+```dotenv
+LASTFM_API_KEY=your_application_key
+LASTFM_API_SECRET=your_application_shared_secret
+```
+
+Pass `--dart-define-from-file=.env.lastfm` to `fvm flutter run`, a Flutter
+build or `scripts/build_android.sh`. Desktop CI and the Android, iOS and
+desktop release jobs read the repository secrets `LASTFM_API_KEY` and
+`LASTFM_API_SECRET`; fork builds omit the integration's credentials. Never
+commit real values. Each listener's session is stored separately in the OS
+secure storage and is not part of the offline queue. On a phone the
+connection finishes when the app comes back from the browser, also after the
+system ended the app meanwhile.
+
+The controls are in Settings > Playback > Last.fm. Only the local built-in
+player is observed, including music a paired device asks it to play. A Link
+remote session and catalog previews do not submit listening history.
+
 ## Project Boundaries
 
 ```text
@@ -155,7 +189,7 @@ docs/         Local documentation and migration archives (gitignored)
 scripts/      Reproducible project build helpers
 ```
 
-SpotiFLAC is extension-driven. Extension-specific behavior must be
+Mornye is extension-driven. Extension-specific behavior must be
 declared through a generic manifest field, capability, or reusable app API.
 Do not add provider-name checks such as `if source == 'provider-name'` to the
 main app. The backend should parse and expose the generic declaration, and Dart
@@ -166,15 +200,15 @@ not repeated here: [android/README.md](android/README.md) (native channel
 contract), [rust_backend/README.md](rust_backend/README.md) (crate map),
 [test/README.md](test/README.md),
 [integration_test/README.md](integration_test/README.md),
-[lib/theme/README.md](lib/theme/README.md), and the `SPOTIFLAC_PATCHES.md` file
+[lib/theme/README.md](lib/theme/README.md), and the `MORNYE_PATCHES.md` file
 in each `third_party/` fork, for example
-[audio_service](third_party/audio_service/SPOTIFLAC_PATCHES.md).
+[audio_service](third_party/audio_service/MORNYE_PATCHES.md).
 
 ## Codebase Map
 
 ### Flutter (`lib/`)
 
-App files import each other as `package:spotiflac/...`. The intended
+App files import each other as `package:mornye/...`. The intended
 direction is screens and widgets on top, then controllers, providers, services,
 and models and utilities at the bottom. The last column is the current state
 found by scanning import lines, including today's exceptions; do not add new
@@ -182,7 +216,7 @@ ones.
 
 | Folder | What belongs there | Imports today |
 | --- | --- | --- |
-| `main.dart`, `app.dart` | Startup, `ProviderScope`, `SpotiFLACApp`, and the `GoRouter` (`/`, `/setup`, `/tutorial`) | Any folder |
+| `main.dart`, `app.dart` | Startup, `ProviderScope`, `MornyeApp`, and the `GoRouter` (`/`, `/setup`, `/tutorial`) | Any folder |
 | `screens/` | Routes and tab roots; large screens split into `<screen>_*.dart` files; settings pages in `screens/settings/` | Any folder |
 | `widgets/` | Reusable widgets and design-system components | Any folder except `screens/`; exceptions: `library_search_results.dart`, `artist_concerts_button.dart`, `mini_player.dart` |
 | `controllers/` | UI logic shared by screens and widgets: selection mixins, batch actions, the metadata editor | controllers, widgets, providers, services, models, utils, theme, l10n; `clickable_metadata.dart` also imports `screens/` |
@@ -190,7 +224,7 @@ ones.
 | `services/` | `PlatformBridge`, SQLite stores, the music player, FFmpeg, network storage, notifications | services, models, utils, constants; exceptions: re-export stubs into `providers/` and `controllers/`, and `notification_service.dart` imports `l10n/` |
 | `models/` | Data classes and their `json_serializable` output (`*.g.dart`) | models, utils; `library_database_models.dart` imports `sqlite_helpers.dart` from `services/` |
 | `utils/` | Small helpers, pure policies, and the settings search catalog | utils, models, constants, l10n; seven files import `services/` (for example `file_access.dart`, `logger.dart`), `saf_download_tree.dart` imports `providers/`, three re-export stubs point into `controllers/` |
-| `theme/` | `AppTheme`, `AppTokens`, motion, icons, and the SpotiFLAC theme | theme, models; `dynamic_color_wrapper.dart` imports `providers/`, `cover_palette.dart` imports `widgets/` and `services/` |
+| `theme/` | `AppTheme`, `AppTokens`, motion, icons, and the Mornye theme | theme, models; `dynamic_color_wrapper.dart` imports `providers/`, `cover_palette.dart` imports `widgets/` and `services/` |
 | `l10n/` | ARB sources in `arb/`, the `context.l10n` extension in `l10n.dart`, and `supported_locales.dart`; `app_localizations*.dart` is generated | utils |
 | `constants/` | App info, language choices, `MusicServices` IDs | l10n |
 | `routes/` | `now_playing_route.dart` | services, theme |
@@ -207,33 +241,33 @@ Workspace dependencies point only downward:
 
 | Crate | Package | Role | Depends on |
 | --- | --- | --- | --- |
-| `core/` | `spotiflac-core` | Shared logic without bindings: tags, lyrics parsing and provider config, metadata, filenames, CUE, covers | none |
-| `network/` | `spotiflac-network` | Shared, cancellable HTTP transport | none |
-| `providers/` | `spotiflac-providers` | Built-in clients: Deezer, MusicBrainz, platform resolver, lyrics | core, network |
-| `extensions/` | `spotiflac-extensions` | Extension JavaScript runtime (rquickjs), host functions, manager, repository, and backend operations such as downloads, library scan, and tags | core, network, providers |
-| `mobile/` | `spotiflac-mobile` | UniFFI API, mostly methods on `ExtensionManager`; built as `cdylib` and `staticlib`; Kotlin package `com.spotiflac.backend`, Swift module `SpotiFLACBackend` | core, network, extensions |
-| `bindgen/` | `spotiflac-bindgen` | UniFFI bindgen CLI used by `scripts/build_rust_backend.sh` | none |
+| `core/` | `mornye-core` | Shared logic without bindings: tags, lyrics parsing and provider config, metadata, filenames, CUE, covers | none |
+| `network/` | `mornye-network` | Shared, cancellable HTTP transport | none |
+| `providers/` | `mornye-providers` | Built-in clients: Deezer, MusicBrainz, platform resolver, lyrics | core, network |
+| `extensions/` | `mornye-extensions` | Extension JavaScript runtime (rquickjs), host functions, manager, repository, and backend operations such as downloads, library scan, and tags | core, network, providers |
+| `mobile/` | `mornye-mobile` | UniFFI API, mostly methods on `ExtensionManager`; built as `cdylib` and `staticlib`; Kotlin package `com.mornye.backend`, Swift module `MornyeBackend` | core, network, extensions |
+| `bindgen/` | `mornye-bindgen` | UniFFI bindgen CLI used by `scripts/build_rust_backend.sh` | none |
 
 ### Native
 
-Android Kotlin lives in `android/app/src/main/kotlin/com/spotiflac/app/`.
-`android/app/build.gradle.kts` adds `android/app/src/rust/kotlin/com/spotiflac/app/`
+Android Kotlin lives in `android/app/src/main/kotlin/com/zarz/mornye/`.
+`android/app/build.gradle.kts` adds `android/app/src/rust/kotlin/com/zarz/mornye/`
 and the generated bindings to the same source set.
 
 | Files | Role |
 | --- | --- |
-| `MainActivity.kt` | Backend channel `com.spotiflac.app/backend`, the `nativeBackendMethods` set, and the `when (call.method)` dispatch |
+| `MainActivity.kt` | Backend channel `com.zarz.mornye/backend`, the `nativeBackendMethods` set, and the `when (call.method)` dispatch |
 | `MainActivity*Calls.kt`, `MainActivitySaf*.kt`, `MainActivityProgressStreams.kt`, `MainActivitySmallChannels.kt` | `MainActivity.handleX(call, result)` extension functions grouped by area, progress EventChannels, small channels |
 | `DownloadService*.kt`, `BackgroundWorkService.kt` | Foreground services: the native download worker and its snapshot, other background work |
 | `NativeDownloadFinalizer.kt`, `NativeFinalizer*.kt`, `NativeHistoryStore.kt` | Post-download finalization and the native history write |
 | `Saf*.kt` | Storage Access Framework helpers |
-| `UsbBitPerfectPlugin.kt`, `Usb*.kt`, `BitPerfectPcm.kt`, `Dsd*.kt`, `HiResPlayback.kt`, `NativeAudio.kt` | Bit-perfect and USB playback (`com.spotiflac.app/usb_pcm`) |
+| `UsbBitPerfectPlugin.kt`, `Usb*.kt`, `BitPerfectPcm.kt`, `Dsd*.kt`, `HiResPlayback.kt`, `NativeAudio.kt` | Bit-perfect and USB playback (`com.zarz.mornye/usb_pcm`) |
 | `PlayerWidget*.kt`, `DownloadQueueWidgetProvider.kt` | Home-screen widgets |
 | `CoreBackend.kt`; `SelectedCoreBackend.kt`, `RustCoreBackendApplication.kt`, `NativeDataJobs.kt` | The `CoreBackend` interface and its Rust implementation `RustCoreBackend`, which maps method names to UniFFI calls |
 
 iOS code lives in `ios/Runner/`: `AppDelegate.swift` (backend channel,
 `handleMethodCall` and its `osMethods` set, progress EventChannels, background
-tasks), `CoreBackend.swift` (Rust calls through `SpotiFLACBackend`,
+tasks), `CoreBackend.swift` (Rust calls through `MornyeBackend`,
 `invokeApplication`), and smaller bridges such as `PlayerWidgetBridge.swift`
 and `ConcertCalendarBridge.swift`. The WidgetKit extension is in
 `ios/PlayerWidget/`.
@@ -398,7 +432,7 @@ in `handleDownloadByStrategy`; iOS in `CoreBackend.swift`.
 - New Rust entry points are `#[uniffi::export]` items in
   `rust_backend/crates/mobile/src/`; the build regenerates bindings (see
   [Development Setup](#development-setup)).
-- Dart tests stub `com.spotiflac.app/backend` with `setMockMethodCallHandler`,
+- Dart tests stub `com.zarz.mornye/backend` with `setMockMethodCallHandler`,
   for example `test/extension_initialization_test.dart`.
 
 ### A Lyrics Provider
@@ -454,7 +488,7 @@ Commands are in [Validation](#validation).
 | --- | --- | --- |
 | Dart unit and widget | `test/` | [test/README.md](test/README.md); fixtures in `test/fixtures/`, helpers in `test/support/` |
 | Device and performance | `integration_test/` | [integration_test/README.md](integration_test/README.md) |
-| Kotlin JVM | `android/app/src/test/kotlin/com/spotiflac/app/` | Case tables in `android/app/src/test/resources/` are also read by Dart tests |
+| Kotlin JVM | `android/app/src/test/kotlin/com/zarz/mornye/` | Case tables in `android/app/src/test/resources/` are also read by Dart tests |
 | Rust | `tests.rs` modules beside the code, `rust_backend/crates/extensions/tests/` | For example `rust_backend/crates/extensions/src/runtime/tests.rs` |
 | iOS | `ios/RunnerTests/` | `RunnerTests.swift` |
 
@@ -490,10 +524,12 @@ Commands are in [Validation](#validation).
 
 ## Generated Files
 
-- After changing ARB files, run `fvm flutter gen-l10n` (or `fvm flutter pub get`)
-  to refresh the localization sources. They are generated and not committed:
-  `.gitignore` carries `/lib/l10n/app_localizations*.dart` ("Generated by
-  Flutter from lib/l10n/arb during pub get/build."). Commit only the ARB files.
+- After changing ARB files, and once in every new checkout, run
+  `fvm dart scripts/gen_l10n.dart` to write the localization sources. Flutter
+  does not generate them during `pub get` or a build (`generate: false`, no
+  `l10n.yaml`), and `flutter gen-l10n` is not used. They are not committed:
+  `.gitignore` carries `/lib/l10n/app_localizations*.dart`. Commit only the
+  ARB files.
 - Run `fvm dart run build_runner build --delete-conflicting-outputs` only when a
   model or generator input changes, then commit the relevant generated source.
 - Do not commit `build/`, `.dart_tool/`, AAR/XCFramework output, IDE state, or
@@ -529,7 +565,7 @@ fvm flutter test
 ```
 
 Some Dart tests render audio and need `ffmpeg` and `ffprobe` on `PATH`. Set
-`SPOTIFLAC_TEST_FFMPEG` to an `ffmpeg` binary to override the path used by the
+`MORNYE_TEST_FFMPEG` to an `ffmpeg` binary to override the path used by the
 automix renderer test; the other ffmpeg tests read `PATH` directly.
 
 Performance drive runs need a dedicated emulator, `--profile` on Android and
@@ -578,6 +614,6 @@ before/after screenshots for UI changes.
 5. Respond to review feedback with follow-up commits; maintainers may squash
    commits when merging.
 
-When reporting a crash, include the SpotiFLAC version, release channel,
+When reporting a crash, include the Mornye version, release channel,
 device/OS, exact reproduction steps, storage mode, and exported app logs. For a
 cold-start Android crash, `adb logcat -b crash -d` is especially useful.

@@ -17,12 +17,20 @@
 //! confidence levels describe the sampled evidence, not permission to discard
 //! audio. Replacement additionally requires a full, exact PCM comparison.
 //!
-//! Only FLAC and PCM WAV are decoded. Anything else is
+//! [`check_file`] reads a sample from the middle of the track, which is
+//! what a download can afford. [`inspect_file`] reads all of it and adds
+//! what a sample cannot show: integrity, the real spacing of the samples
+//! and the trace of a lossy codec.
+//!
+//! Only FLAC, ALAC in an MP4 file and PCM WAV are decoded. Anything else is
 //! [`HiResCheckError::Unsupported`], which callers treat as "check skipped".
 
+mod alac;
 mod evidence;
-mod fft;
+pub(crate) mod fft;
+mod inspect;
 mod replacement;
+pub use inspect::{Inspection, inspect_file, verify_flac_audio};
 pub use replacement::replacement_preserves_audio;
 #[cfg(test)]
 mod reference;
@@ -168,6 +176,8 @@ struct ChannelAnalysis {
     integers: IntegerEvidence,
     count: usize,
     non_silent: bool,
+    /// Whole-file evidence; only a full inspection gathers it.
+    detail: Option<Box<inspect::ChannelDetail>>,
 }
 
 impl ChannelAnalysis {
@@ -183,12 +193,21 @@ impl ChannelAnalysis {
         if let Some(integer) = integer {
             self.integers.push(integer);
         }
+        if let Some(detail) = &mut self.detail {
+            detail.push(sample, integer);
+        }
         self.stft.push(sample, plan, check)
     }
 }
 
 struct WindowAnalysis {
     channels: Vec<ChannelAnalysis>,
+    /// Whole-stream evidence; only a full inspection gathers it.
+    stream: Option<inspect::StreamDetail>,
+    /// Why decoding stopped before the window was full, if it did.
+    decode_error: Option<String>,
+    /// Where the first decoded FLAC block starts, in frames.
+    first_frame: Option<u64>,
     #[cfg(test)]
     decoded_blocks: usize,
 }
@@ -201,6 +220,39 @@ pub fn check_file(
     options: &HiResCheckOptions,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<HiResCheckResult, HiResCheckError> {
+    validate(&file, file_path, options)?;
+    check()?;
+    let mut source = Source::open(&mut file)?;
+    let (mut result, window) = prepare(&source, file_path, options, false)?;
+    let mut seeked = false;
+    if window.start_frame > 0 && matches!(source, Source::Flac(_)) {
+        drop(source);
+        (source, seeked) = Source::open_flac_at(&mut file, window.start_frame)?;
+    }
+    let mut plan = StftPlan::new(window.n_fft, result.declared_sample_rate);
+    let mut analysis = source.analyze_window(window.start_frame, window.frames, &mut plan, check);
+    // A seek table that points at the wrong place: decode from the start.
+    if seeked
+        && !matches!(&analysis, Ok(read) if read.first_frame.is_some_and(|first| first <= window.start_frame))
+    {
+        check()?;
+        drop(source);
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        source = Source::open(&mut file)?;
+        plan = StftPlan::new(window.n_fft, result.declared_sample_rate);
+        analysis = source.analyze_window(window.start_frame, window.frames, &mut plan, check);
+    }
+    let analysis =
+        analysis.map_err(|e| HiResCheckError::Failed(format!("could not decode audio: {e}")))?;
+    conclude(&mut result, analysis.channels, &plan, options, check)?;
+    Ok(result)
+}
+
+fn validate(
+    file: &File,
+    file_path: &str,
+    options: &HiResCheckOptions,
+) -> Result<(), HiResCheckError> {
     if options.sample_seconds <= 0 {
         return Err("sample_seconds must be positive".to_string().into());
     }
@@ -213,9 +265,24 @@ pub fn check_file(
     if size == 0 {
         return Err(format!("file is empty: {file_path}").into());
     }
-    check()?;
+    Ok(())
+}
 
-    let mut source = Source::open(&mut file)?;
+/// The frames a check reads and the STFT size that fits them.
+struct Window {
+    start_frame: u64,
+    frames: u64,
+    n_fft: usize,
+}
+
+/// The result with what the header declares, and the window to analyse:
+/// `sample_seconds` from the middle of the track, or with `whole` all of it.
+fn prepare(
+    source: &Source,
+    file_path: &str,
+    options: &HiResCheckOptions,
+    whole: bool,
+) -> Result<(HiResCheckResult, Window), HiResCheckError> {
     let sr = source.sample_rate();
     if sr == 0 {
         return Err("invalid declared sample rate 0".to_string().into());
@@ -227,14 +294,22 @@ pub fn check_file(
             .into());
     }
 
-    let analyzed_duration = (options.sample_seconds as f64).min(total_duration);
+    let analyzed_duration = if whole {
+        total_duration
+    } else {
+        (options.sample_seconds as f64).min(total_duration)
+    };
     let offset = ((total_duration - analyzed_duration) / 2.0).max(0.0);
     let start_frame = (offset * f64::from(sr)) as u64;
-    let window_frames = (analyzed_duration * f64::from(sr)) as u64;
+    let window_frames = if whole {
+        source.total_frames()
+    } else {
+        (analyzed_duration * f64::from(sr)) as u64
+    };
 
     let declared_bits = source.declared_bits();
 
-    let mut result = HiResCheckResult {
+    let result = HiResCheckResult {
         file_path: file_path.to_string(),
         declared_sample_rate: sr,
         total_duration_s: total_duration,
@@ -252,16 +327,35 @@ pub fn check_file(
     while n_fft > 256 && n_fft as u64 > window_frames {
         n_fft /= 2;
     }
+    Ok((
+        result,
+        Window {
+            start_frame,
+            frames: window_frames,
+            n_fft,
+        },
+    ))
+}
+
+/// Judges the Hi-Res claims from what the channels gathered and fills
+/// `result`. Returns the spectrum of all channels together, or `None` when
+/// there was no signal to measure and the verdict stays inconclusive.
+fn conclude(
+    result: &mut HiResCheckResult,
+    channels: Vec<ChannelAnalysis>,
+    plan: &StftPlan,
+    options: &HiResCheckOptions,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Option<StftStats>, HiResCheckError> {
+    let sr = result.declared_sample_rate;
+    let declared_bits = result.declared_bit_depth;
+    let n_fft = plan.size();
     let claims_by_rate = i64::from(sr) > options.hires_sample_rate_threshold;
     let mut combined: Option<StftStats> = None;
     let mut or_bits = 0;
     let mut common_artifact: Option<&str> = None;
     let mut all_floors_at_16bit = true;
-    let mut plan = StftPlan::new(n_fft, sr);
-    let analysis = source
-        .analyze_window(start_frame, window_frames, &mut plan, check)
-        .map_err(|e| HiResCheckError::Failed(format!("could not decode audio: {e}")))?;
-    for channel in analysis.channels {
+    for channel in channels {
         check()?;
         if channel.count == 0 {
             return Err("decoded audio segment is empty".to_string().into());
@@ -273,7 +367,7 @@ pub fn check_file(
         if !channel.non_silent {
             continue;
         }
-        let stats = channel.stft.finish(&plan);
+        let stats = channel.stft.finish(plan);
         all_floors_at_16bit &= classify_noise_floor(stats.quiet_floor_var, 1).0 == FLOOR_AT_16BIT;
         if claims_by_rate {
             let artifact = channel.integers.artifact();
@@ -302,10 +396,10 @@ pub fn check_file(
         }
     }
     let Some(stats) = combined else {
-        return Ok(result);
+        return Ok(None);
     };
     if !stats.avg_magnitude.iter().any(|&v| v > 0.0) {
-        return Ok(result);
+        return Ok(None);
     }
 
     // Deliberately unclamped: flooring at the noise floor itself would make
@@ -426,13 +520,28 @@ pub fn check_file(
         findings.push("bandwidth alone does not establish upsampling or master provenance".into());
     }
     result.reason = findings.join("; ");
-    Ok(result)
+    Ok(Some(stats))
+}
+
+enum FlacStream<'a> {
+    Direct(BufReader<&'a mut File>),
+    Seeked(std::io::Chain<std::io::Cursor<[u8; 42]>, BufReader<&'a mut File>>),
+}
+
+impl Read for FlacStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            FlacStream::Direct(reader) => reader.read(buf),
+            FlacStream::Seeked(reader) => reader.read(buf),
+        }
+    }
 }
 
 /// The containers the checker decodes, sniffed from their magic bytes rather
 /// than the extension so Android descriptor paths without a suffix work too.
 enum Source<'a> {
-    Flac(Box<claxon::FlacReader<BufReader<&'a mut File>>>),
+    Flac(Box<claxon::FlacReader<FlacStream<'a>>>),
+    Alac(Box<alac::AlacSource<'a>>),
     Wav(WavSource<'a>),
 }
 
@@ -449,19 +558,46 @@ impl<'a> Source<'a> {
         }
         file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         if read >= 4 && &head[..4] == b"fLaC" {
-            return claxon::FlacReader::new(BufReader::new(file))
+            return claxon::FlacReader::new(FlacStream::Direct(BufReader::new(file)))
                 .map(|reader| Source::Flac(Box::new(reader)))
                 .map_err(|e| HiResCheckError::Failed(format!("could not read audio header: {e}")));
         }
         if read >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
             return WavSource::open(file).map(Source::Wav);
         }
+        if read >= 8 && &head[4..8] == b"ftyp" {
+            return alac::AlacSource::open(file).map(|source| Source::Alac(Box::new(source)));
+        }
         Err(HiResCheckError::Unsupported)
+    }
+
+    /// Uses the FLAC SEEKTABLE metadata block (when present) to seek straight
+    /// to the nearest frame at or before `target_frame`, avoiding decoding
+    /// minutes of audio before the analysis window. Also says whether it
+    /// seeked; without a usable seek point the stream opens at its start.
+    fn open_flac_at(
+        file: &'a mut File,
+        target_frame: u64,
+    ) -> Result<(Self, bool), HiResCheckError> {
+        let seek = find_flac_seekpoint(file, target_frame)
+            .filter(|&(_, byte_offset)| file.seek(SeekFrom::Start(byte_offset)).is_ok());
+        let Some((mini_header, _)) = seek else {
+            file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            return claxon::FlacReader::new(FlacStream::Direct(BufReader::new(file)))
+                .map(|reader| (Source::Flac(Box::new(reader)), false))
+                .map_err(|e| HiResCheckError::Failed(format!("could not read audio header: {e}")));
+        };
+        // The header is the file's own STREAMINFO, which already opened once.
+        let chained = std::io::Cursor::new(mini_header).chain(BufReader::new(file));
+        claxon::FlacReader::new(FlacStream::Seeked(chained))
+            .map(|reader| (Source::Flac(Box::new(reader)), true))
+            .map_err(|e| HiResCheckError::Failed(format!("could not read audio header: {e}")))
     }
 
     fn sample_rate(&self) -> u32 {
         match self {
             Source::Flac(reader) => reader.streaminfo().sample_rate,
+            Source::Alac(alac) => alac.sample_rate,
             Source::Wav(wav) => wav.sample_rate,
         }
     }
@@ -469,6 +605,7 @@ impl<'a> Source<'a> {
     fn total_frames(&self) -> u64 {
         match self {
             Source::Flac(reader) => reader.streaminfo().samples.unwrap_or(0),
+            Source::Alac(alac) => alac.total_frames,
             Source::Wav(wav) => wav.data_size / wav.frame_bytes(),
         }
     }
@@ -477,6 +614,7 @@ impl<'a> Source<'a> {
     fn declared_bits(&self) -> u32 {
         match self {
             Source::Flac(reader) => reader.streaminfo().bits_per_sample,
+            Source::Alac(alac) => alac.bits,
             Source::Wav(wav) if wav.is_float => 0,
             Source::Wav(wav) => wav.container_bits,
         }
@@ -485,6 +623,7 @@ impl<'a> Source<'a> {
     fn channel_count(&self) -> u32 {
         match self {
             Source::Flac(reader) => reader.streaminfo().channels,
+            Source::Alac(alac) => alac.channels,
             Source::Wav(wav) => wav.channels,
         }
     }
@@ -496,16 +635,41 @@ impl<'a> Source<'a> {
         plan: &mut StftPlan,
         check: &dyn Fn() -> Result<(), String>,
     ) -> Result<WindowAnalysis, String> {
+        self.analyze(start_frame, frames, plan, check, false)
+    }
+
+    /// With `detail`, the channels and the stream also gather their
+    /// whole-file evidence; the window is then the whole file.
+    fn analyze(
+        &mut self,
+        start_frame: u64,
+        frames: u64,
+        plan: &mut StftPlan,
+        check: &dyn Fn() -> Result<(), String>,
+        detail: bool,
+    ) -> Result<WindowAnalysis, String> {
         let sample_rate = self.sample_rate();
+        let declared_bits = self.declared_bits();
         let mut analysis = WindowAnalysis {
             channels: (0..self.channel_count())
-                .map(|_| ChannelAnalysis {
+                .map(|index| ChannelAnalysis {
                     stft: StftAccumulator::new(plan),
                     integers: IntegerEvidence::new(sample_rate),
                     count: 0,
                     non_silent: false,
+                    // A codec's grid is looked for in the first two channels.
+                    detail: detail.then(|| {
+                        Box::new(inspect::ChannelDetail::new(
+                            declared_bits,
+                            frames,
+                            index < 2,
+                        ))
+                    }),
                 })
                 .collect(),
+            stream: detail.then(|| inspect::StreamDetail::new(self)),
+            decode_error: None,
+            first_frame: None,
             #[cfg(test)]
             decoded_blocks: 0,
         };
@@ -516,10 +680,13 @@ impl<'a> Source<'a> {
                 let mut blocks = reader.blocks();
                 let mut buffer = Vec::new();
                 let mut decoded = 0_u64;
-                while analysis
-                    .channels
-                    .first()
-                    .is_some_and(|channel| (channel.count as u64) < frames)
+                // A full inspection reads to the end of the stream, past the
+                // length the header declares, so its digest covers all of it.
+                while detail
+                    || analysis
+                        .channels
+                        .first()
+                        .is_some_and(|channel| (channel.count as u64) < frames)
                 {
                     if decoded.is_multiple_of(64) {
                         check()?;
@@ -528,15 +695,22 @@ impl<'a> Source<'a> {
                     let block = match blocks.read_next_or_eof(buffer) {
                         Ok(Some(block)) => block,
                         Ok(None) => break,
-                        Err(_) if analysis.channels[0].count > 0 => break,
+                        Err(error) if analysis.channels[0].count > 0 => {
+                            analysis.decode_error = Some(error.to_string());
+                            break;
+                        }
                         Err(error) => return Err(error.to_string()),
                     };
+                    if let Some(stream) = &mut analysis.stream {
+                        stream.block(&block);
+                    }
                     #[cfg(test)]
                     {
                         analysis.decoded_blocks += 1;
                     }
                     let first = block.time();
                     let n = u64::from(block.duration());
+                    analysis.first_frame.get_or_insert(first);
                     if first + n > start_frame {
                         let from = start_frame.saturating_sub(first) as usize;
                         let to = n.min(end.saturating_sub(first)) as usize;
@@ -554,6 +728,9 @@ impl<'a> Source<'a> {
                     buffer = block.into_buffer();
                 }
             }
+            Source::Alac(alac) => {
+                alac.analyze_window(start_frame, frames, &mut analysis, plan, check)?
+            }
             Source::Wav(wav) => {
                 wav.analyze_window(start_frame, frames, &mut analysis, plan, check)?
             }
@@ -565,6 +742,74 @@ impl<'a> Source<'a> {
 const WAV_FORMAT_PCM: u16 = 1;
 const WAV_FORMAT_FLOAT: u16 = 3;
 const WAV_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+
+/// Parses a FLAC file's STREAMINFO and SEEKTABLE blocks to locate the nearest
+/// seekpoint at or before `target_frame`. Returns a 42-byte minimal header
+/// (`fLaC` + STREAMINFO marked as last block) and the absolute byte offset of
+/// the target FLAC frame.
+fn find_flac_seekpoint(file: &mut File, target_frame: u64) -> Option<([u8; 42], u64)> {
+    const MAX_SEEKTABLE_BYTES: u32 = 4 * 1024 * 1024;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != b"fLaC" {
+        return None;
+    }
+    let mut first_header = [0u8; 4];
+    file.read_exact(&mut first_header).ok()?;
+    if first_header[0] & 0x7f != 0 {
+        return None;
+    }
+    let first_len = u32::from_be_bytes([0, first_header[1], first_header[2], first_header[3]]);
+    if first_len != 34 {
+        return None;
+    }
+    let mut streaminfo = [0u8; 34];
+    file.read_exact(&mut streaminfo).ok()?;
+    let mut mini_header = [0u8; 42];
+    mini_header[0..4].copy_from_slice(b"fLaC");
+    mini_header[4] = 0x80; // block type 0 (STREAMINFO) with is_last bit set
+    mini_header[5..8].copy_from_slice(&[0, 0, 34]);
+    mini_header[8..42].copy_from_slice(&streaminfo);
+
+    let mut is_last = first_header[0] & 0x80 != 0;
+    let mut best_sample = 0_u64;
+    let mut best_offset = None::<u64>;
+    while !is_last {
+        let mut hdr = [0u8; 4];
+        file.read_exact(&mut hdr).ok()?;
+        is_last = hdr[0] & 0x80 != 0;
+        let block_type = hdr[0] & 0x7f;
+        let len = u32::from_be_bytes([0, hdr[1], hdr[2], hdr[3]]);
+        if block_type == 3 && (18..=MAX_SEEKTABLE_BYTES).contains(&len) && len.is_multiple_of(18) {
+            let mut table = vec![0u8; len as usize];
+            file.read_exact(&mut table).ok()?;
+            for entry in table.as_chunks::<18>().0 {
+                let sample = u64::from_be_bytes(entry[0..8].try_into().ok()?);
+                let offset = u64::from_be_bytes(entry[8..16].try_into().ok()?);
+                let samples = u16::from_be_bytes(entry[16..18].try_into().ok()?);
+                if sample == u64::MAX || samples == 0 || sample == 0 {
+                    continue;
+                }
+                if sample <= target_frame && sample >= best_sample {
+                    best_sample = sample;
+                    best_offset = Some(offset);
+                }
+            }
+        } else {
+            file.seek(SeekFrom::Current(i64::from(len))).ok()?;
+        }
+    }
+    let audio_start = file.stream_position().ok()?;
+    let frame_offset = audio_start.checked_add(best_offset?)?;
+    file.seek(SeekFrom::Start(frame_offset)).ok()?;
+    let mut sync = [0u8; 2];
+    file.read_exact(&mut sync).ok()?;
+    if sync[0] != 0xff || (sync[1] & 0xfc) != 0xf8 {
+        return None;
+    }
+    Some((mini_header, frame_offset))
+}
 
 struct WavSource<'a> {
     file: &'a mut File,

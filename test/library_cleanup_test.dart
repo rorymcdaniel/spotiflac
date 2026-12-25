@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/services/library_cleanup.dart';
-import 'package:spotiflac/utils/file_access.dart';
+import 'package:mornye/models/library_database_models.dart';
+import 'package:mornye/services/library_cleanup.dart';
+import 'package:mornye/utils/file_access.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/sqlite_process_database.dart';
@@ -100,7 +100,7 @@ class _CleanupDatabase implements Database, Transaction {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -118,6 +118,7 @@ void main() {
       final deleted = await pruneUnreferencedLibraryCovers(
         directory,
         {'not-transferred'},
+        referenceColumns: const [],
         libraryDatabase: database,
         temporaryDirectory: directory,
         requestId: 'scan-lease',
@@ -148,6 +149,217 @@ void main() {
   );
 
   test(
+    'clearing library covers makes the next scan extract local covers again',
+    () async {
+      final root = await Directory.systemTemp.createTemp('clear-covers-');
+      addTearDown(() => root.delete(recursive: true));
+      // Settings clears the Dart spelling of the folder, while scans store
+      // their own: a canonical alias target (older Android) or backslashes.
+      final canonical = await Directory('${root.path}/data').create();
+      final alias = await Link('${root.path}/user').create(canonical.path);
+      final covers = await Directory('${alias.path}/library_covers').create();
+      final stored = '${canonical.path}/library_covers';
+      await File('${covers.path}/cover_a.jpg').writeAsBytes([1]);
+      await File('${covers.path}/network_cover_b.image').writeAsBytes([2]);
+      final database = await SqliteProcessDatabase.open(
+        path: '${root.path}/local_library.db',
+      );
+      addTearDown(database.close);
+      await database.execute(
+        'CREATE TABLE library (id TEXT PRIMARY KEY, file_path TEXT, '
+        'cover_path TEXT, file_mod_time INTEGER, '
+        'audio_metadata_scan_version INTEGER)',
+      );
+      for (final (id, path, cover, version) in [
+        ('local', '/music/a.flac', '$stored/cover_a.jpg', 4),
+        ('saf', 'content://tree/b.flac', '${covers.path}/cover_b.png', 4),
+        (
+          'windows',
+          r'C:\Music\f.flac',
+          r'\\?\C:\Users\me\AppData\Roaming\mornye\library_covers\cover_f.jpg',
+          4,
+        ),
+        ('network', 'network://nas/b.flac', '$stored/x.image', 4),
+        ('download', '/music/c.flac', '${root.path}/downloads/c.jpg', 4),
+        ('named', '/music/d.flac', null, 0),
+        ('sibling', '/music/e.flac', '${stored}_old/e.jpg', 4),
+      ]) {
+        await database.rawInsert(
+          'INSERT INTO library VALUES (?, ?, ?, 1000, ?)',
+          [id, path, cover, version],
+        );
+      }
+
+      expect(await clearLibraryCoverFiles(covers, database), 3);
+
+      expect(await covers.list().toList(), isEmpty);
+      final rows = await database.rawQuery(
+        'SELECT id, file_mod_time, audio_metadata_scan_version FROM library',
+      );
+      expect(
+        {
+          for (final row in rows)
+            row['id']: libraryIncrementalSnapshotModTime(
+              storedModTime: row['file_mod_time'] as int,
+              storedScanVersion: row['audio_metadata_scan_version'] as int,
+            ),
+        },
+        {
+          'local': -1,
+          'saf': -1,
+          'windows': -1,
+          'network': 1000,
+          'download': 1000,
+          'named': -1,
+          'sibling': 1000,
+        },
+      );
+      // Lyrics filters treat a marked song as before.
+      expect(
+        rows.where(
+          (row) =>
+              (row['audio_metadata_scan_version'] as int) <
+              libraryLyricsMetadataScanVersion,
+        ),
+        [
+          {
+            'id': 'named',
+            'file_mod_time': 1000,
+            'audio_metadata_scan_version': 0,
+          },
+        ],
+      );
+    },
+  );
+
+  group('cover rereads', () {
+    late Directory root;
+    late Directory covers;
+    late SqliteProcessDatabase database;
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('reread-covers-');
+      covers = await Directory('${root.path}/library_covers').create();
+      database = await SqliteProcessDatabase.open(
+        path: '${root.path}/local_library.db',
+      );
+      await database.execute(
+        'CREATE TABLE library (id TEXT PRIMARY KEY, file_path TEXT, '
+        'cover_path TEXT, file_mod_time INTEGER, '
+        'audio_metadata_scan_version INTEGER)',
+      );
+      await database.execute(
+        'CREATE TABLE library_state (key TEXT PRIMARY KEY, value TEXT)',
+      );
+    });
+
+    tearDown(() async {
+      await database.close();
+      await root.delete(recursive: true);
+    });
+
+    Future<Map<String, int>> snapshot() async {
+      final rows = await database.rawQuery(
+        'SELECT id, file_mod_time, audio_metadata_scan_version FROM library',
+      );
+      return {
+        for (final row in rows)
+          row['id'] as String: libraryIncrementalSnapshotModTime(
+            storedModTime: row['file_mod_time'] as int,
+            storedScanVersion: row['audio_metadata_scan_version'] as int,
+          ),
+      };
+    }
+
+    test('rereads only the songs whose cover file is gone', () async {
+      await File('${covers.path}/kept.jpg').writeAsBytes([1]);
+      await Directory('${covers.path}/nested').create();
+      await File('${covers.path}/nested/kept.png').writeAsBytes([2]);
+      // The scan's spelling of the folder may differ from the app's.
+      const other = '/data/data/app/files/library_covers';
+      for (final (id, path, cover) in [
+        ('kept', '/music/a.flac', '${covers.path}/kept.jpg'),
+        ('alias', '/music/b.flac', '$other/kept.jpg'),
+        ('nested', '/music/c.flac', '${covers.path}/nested/kept.png'),
+        ('gone', '/music/d.flac', '${covers.path}/gone.jpg'),
+        ('gone too', '/music/e.flac', '${covers.path}/gone.jpg'),
+        ('windows', r'C:\Music\f.flac', r'C:\Data\library_covers\lost.jpg'),
+        ('network', 'network://nas/g.flac', '$other/lost.image'),
+        ('download', '/music/h.flac', '${root.path}/downloads/h.jpg'),
+        ('none', '/music/i.flac', null),
+      ]) {
+        await database.rawInsert(
+          'INSERT INTO library VALUES (?, ?, ?, 1000, 4)',
+          [id, path, cover],
+        );
+      }
+
+      expect(await markLibraryRowsWithMissingCovers(covers, database), 3);
+      expect(await snapshot(), {
+        'kept': 1000,
+        'alias': 1000,
+        'nested': 1000,
+        'gone': -1,
+        'gone too': -1,
+        'windows': -1,
+        'network': 1000,
+        'download': 1000,
+        'none': 1000,
+      });
+
+      await covers.delete(recursive: true);
+      expect(await markLibraryRowsWithMissingCovers(covers, database), 3);
+      expect(await snapshot(), containsPair('kept', -1));
+    });
+
+    test('rereads songs without a cover once', () async {
+      final large = File('${covers.path}/cover_content_large.png');
+      final handle = await large.open(mode: FileMode.write);
+      await handle.truncate(5 << 20);
+      await handle.close();
+      await File('${covers.path}/c.jpg').writeAsBytes([1]);
+      for (final (id, path, cover) in [
+        ('none', '/music/a.flac', null),
+        ('empty', 'content://tree/b.flac', ''),
+        ('covered', '/music/c.flac', '${covers.path}/c.jpg'),
+        ('large', 'content://tree/large.flac', large.path),
+        ('network', 'network://nas/d.flac', null),
+      ]) {
+        await database.rawInsert(
+          'INSERT INTO library VALUES (?, ?, ?, 1000, 4)',
+          [id, path, cover],
+        );
+      }
+
+      Future<int> mark({required bool android}) =>
+          markLibraryRowsForCoverReread(covers, database, android: android);
+      expect(await mark(android: false), 2);
+      expect(await snapshot(), {
+        'none': -1,
+        'empty': -1,
+        'covered': 1000,
+        'large': 1000,
+        'network': 1000,
+      });
+
+      // The scan reads them again; a later run leaves them alone.
+      await database.rawUpdate(
+        'UPDATE library SET audio_metadata_scan_version = 4',
+      );
+      expect(await mark(android: false), 0);
+      expect(await mark(android: true), 3);
+      expect(await snapshot(), containsPair('large', -1));
+      expect(await snapshot(), containsPair('covered', 1000));
+      expect(await large.exists(), isTrue);
+      await database.rawUpdate(
+        'UPDATE library SET audio_metadata_scan_version = 4',
+      );
+      expect(await mark(android: true), 0);
+      expect(await markCoverlessLibraryRows(database), 2);
+    });
+  });
+
+  test(
     'cover cleanup retains recent payloads awaiting a DB reference',
     () async {
       final directory = await Directory.systemTemp.createTemp('recent-prune-');
@@ -159,6 +371,7 @@ void main() {
         await pruneUnreferencedLibraryCovers(
           directory,
           {},
+          referenceColumns: const [],
           minimumAge: const Duration(minutes: 1),
         ),
         1,
@@ -194,7 +407,7 @@ void main() {
             await canonical.resolveSymbolicLinks(),
             '${alias.path}/legacy.jpg',
             '${alias.path}/already-missing.jpg',
-          });
+          }, referenceColumns: const []);
 
       expect(await canonical.exists(), isTrue);
       expect(await legacy.exists(), isTrue);
@@ -239,6 +452,24 @@ void main() {
       expect(db.limits.skip(1), everyElement(256));
     },
   );
+
+  test('looking for missing rows tells their ids and removes none', () async {
+    final db = _CleanupDatabase();
+    for (var i = 0; i < 300; i++) {
+      db.add(i.toString().padLeft(4, '0'), 'file-$i');
+    }
+    final missing = <String>[];
+    final removed = await cleanupMissingLibraryRows(
+      db,
+      onMissing: missing.addAll,
+      checkPaths: (paths) async => {
+        for (final path in paths) path: path != 'file-3' && path != 'file-299',
+      },
+    );
+    expect(removed, 0);
+    expect(missing, ['0003', '0299']);
+    expect(db.rows, hasLength(300));
+  });
 
   test(
     'cleanup retains repaired paths, newly added rows and unavailable sources',

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Xcode Run Script phase of the macOS Runner target ("Embed Rust Backend").
-# Copies the Rust desktop backend (libspotiflac_desktop.dylib) into
+# Copies the Rust desktop backend (libmornye_desktop.dylib) into
 # <App>.app/Contents/Frameworks, where dart:ffi loads it, and signs it.
 #
 # The library is built with `bash scripts/build_rust_backend.sh desktop` when
 # the staged copy is missing or older than the Rust sources. Set
-# SPOTIFLAC_SKIP_RUST_BUILD=1 to embed a prebuilt staged library as is (CI builds
+# MORNYE_SKIP_RUST_BUILD=1 to embed a prebuilt staged library as is (CI builds
 # it in an earlier step); the app build then fails if none is staged.
 
 set -euo pipefail
@@ -13,7 +13,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 RUST_BACKEND_DIR="$PROJECT_DIR/rust_backend"
-LIBRARY_NAME="libspotiflac_desktop.dylib"
+LIBRARY_NAME="libmornye_desktop.dylib"
 STAGED_LIBRARY="$RUST_BACKEND_DIR/target/desktop/macos/$LIBRARY_NAME"
 
 : "${TARGET_BUILD_DIR:?Run this script from the Xcode build of the macOS Runner target.}"
@@ -33,13 +33,13 @@ library_is_stale() {
   [[ -n "$newer" ]]
 }
 
-if [[ "${SPOTIFLAC_SKIP_RUST_BUILD:-0}" == "1" ]]; then
+if [[ "${MORNYE_SKIP_RUST_BUILD:-0}" == "1" ]]; then
   if [[ ! -f "$STAGED_LIBRARY" ]]; then
-    echo "error: SPOTIFLAC_SKIP_RUST_BUILD=1 but $STAGED_LIBRARY is missing. Run: bash scripts/build_rust_backend.sh desktop" >&2
+    echo "error: MORNYE_SKIP_RUST_BUILD=1 but $STAGED_LIBRARY is missing. Run: bash scripts/build_rust_backend.sh desktop" >&2
     exit 1
   fi
 elif library_is_stale; then
-  echo "Building the Rust desktop backend (set SPOTIFLAC_SKIP_RUST_BUILD=1 to use a prebuilt library)."
+  echo "Building the Rust desktop backend (set MORNYE_SKIP_RUST_BUILD=1 to use a prebuilt library)."
   # Xcode's environment does not include rustup's default location.
   if ! command -v cargo >/dev/null 2>&1; then
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"

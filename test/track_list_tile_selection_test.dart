@@ -1,14 +1,13 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/l10n/app_localizations.dart';
-import 'package:spotiflac/models/track.dart';
-import 'package:spotiflac/screens/album_screen.dart';
-import 'package:spotiflac/widgets/animation_utils.dart';
-import 'package:spotiflac/widgets/selection_bottom_bar.dart';
-import 'package:spotiflac/widgets/track_detail_actions.dart';
-import 'package:spotiflac/widgets/track_list_tile.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/screens/album_screen.dart';
+import 'package:mornye/widgets/animation_utils.dart';
+import 'package:mornye/widgets/selection_bottom_bar.dart';
+import 'package:mornye/widgets/track_detail_actions.dart';
+import 'package:mornye/widgets/track_list_tile.dart';
 
 void main() {
   test('explicit batch selection forces one provider and quality picker', () {
@@ -42,15 +41,13 @@ void main() {
       child: MaterialApp(
         localizationsDelegates: const [
           AppLocalizations.delegate,
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: TrackListTile(
             track: track,
-            isInHistory: false,
+            history: Provider((_) => false),
             onDownload: ({bool forceQualityPicker = false}) =>
                 onDownload?.call(),
             leading: const SizedBox(width: 32, child: Text('1')),
@@ -110,9 +107,7 @@ void main() {
         child: MaterialApp(
           localizationsDelegates: const [
             AppLocalizations.delegate,
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(

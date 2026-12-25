@@ -1,18 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/providers/download_history_provider.dart';
-import 'package:spotiflac/providers/extension_provider.dart';
-import 'package:spotiflac/screens/track_metadata_screen.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/widgets/app_choice_chip.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/providers/download_history_provider.dart';
+import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/screens/track_metadata_screen.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/widgets/app_choice_chip.dart';
 
 import 'support/app_icon_finder.dart';
 
@@ -52,7 +52,7 @@ Future<void> _settleFileIo(WidgetTester tester) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('com.spotiflac.app/backend');
+  const channel = MethodChannel('com.zarz.mornye/backend');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const ffmpegEvents = MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
@@ -99,10 +99,18 @@ void main() {
       };
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
-          case 'searchTracksWithMetadataProviders':
-          case 'searchTracksWithMetadataProvider':
-            expect((call.arguments as Map)['query'], '$title $artist');
-            return jsonEncode([candidate]);
+          case 'reEnrichFile':
+            // Auto-fill searches the way a re-enrich preview does.
+            final request =
+                jsonDecode((call.arguments as Map)['request_json'] as String)
+                    as Map;
+            expect(request['preview_only'], isTrue);
+            expect(request['track_name'], title);
+            expect(request['artist_name'], artist);
+            return jsonEncode({
+              'candidates': [candidate],
+              'auto_match': 'strong',
+            });
           case 'getProviderMetadata':
             final args = call.arguments as Map;
             expect(args['provider_id'], 'example-provider');
@@ -188,11 +196,14 @@ void main() {
       await tester.tap(find.text('Find metadata'));
       await tester.pump();
       if (scenario == 'selected provider album') {
-        await tester.pump(const Duration(milliseconds: 350));
+        // The search keeps a spinner running, so let the sheet arrive by time.
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
         await tester.tap(find.widgetWithText(ListTile, title));
       }
       await _settleFileIo(tester);
-      expect(lookups, albumLookup ? ['track', 'album'] : ['track']);
+      expect(lookups, ['track', 'album']);
       expect(downloadedUrls, contains(coverUrl));
       expect(find.text('No matching metadata found online'), findsNothing);
       expect(find.text('Apply selected data'), findsOneWidget);

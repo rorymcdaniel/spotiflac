@@ -1,13 +1,16 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/theme/app_theme.dart';
-import 'package:spotiflac/theme/spotiflac_theme.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/widgets/app_alert_dialog.dart';
-import 'package:spotiflac/widgets/app_bottom_sheet.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_alert_dialog.dart';
+import 'package:mornye/widgets/app_bottom_sheet.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+
+import 'support/tooltip_finder.dart';
 
 const _dialogKey = ValueKey('app-sheet-dialog');
 
@@ -21,7 +24,7 @@ void main() {
   Future<void> open(
     WidgetTester tester,
     void Function(BuildContext context) show, {
-    bool spotiflac = false,
+    bool mornye = false,
     double width = 1200,
   }) async {
     tester.view.physicalSize = Size(width, 900);
@@ -30,8 +33,8 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
-          theme: spotiflac
-              ? SpotiFLACTheme.build(Brightness.light)
+          theme: mornye
+              ? MornyeTheme.build(Brightness.light)
               : AppTheme.light(),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -128,7 +131,7 @@ void main() {
       expect(find.text('Row 0').hitTestable(), findsNothing);
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.byTooltip('Close'));
+      await tester.tap(findByTooltip('Close'));
       await tester.pumpAndSettle();
       expect(dialog, findsNothing);
     },
@@ -138,10 +141,10 @@ void main() {
   testWidgets('dialog corners follow the sheet radius of each style', (
     tester,
   ) async {
-    for (final spotiflac in [false, true]) {
+    for (final mornye in [false, true]) {
       await open(
         tester,
-        spotiflac: spotiflac,
+        mornye: mornye,
         (context) => showAppBottomSheet<void>(
           context: context,
           title: 'Title',
@@ -152,18 +155,44 @@ void main() {
           tester.widget<Dialog>(find.byKey(_dialogKey)).shape!
               as RoundedRectangleBorder;
       expect(shape.borderRadius, BorderRadius.circular(28));
-      expect(
-        find.byTooltip('Close'),
-        spotiflac ? findsNothing : findsOneWidget,
-      );
+      expect(findByTooltip('Close'), mornye ? findsNothing : findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });
 
+  testWidgets('a Mornye computer\'s panel is tinted nearly solid', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      mornye: true,
+      (context) => showAppBottomSheet<void>(
+        context: context,
+        title: 'Title',
+        builder: (_) => const Text('Body'),
+      ),
+    );
+    // Its text sits over whole pages, so the page must not show through it.
+    final glass = tester.widget<MornyeGlassPanel>(
+      find.descendant(
+        of: find.byKey(_dialogKey),
+        matching: find.byType(MornyeGlassPanel),
+      ),
+    );
+    expect(glass.tintOpacity, MornyeGlassPanel.desktopPanelTint);
+    expect(glass.refracts, isFalse);
+    expect(MornyeGlassPanel.desktopPanelTint, greaterThan(0.9));
+  });
+
   group('Material alert dialogs stay within M3 widths', () {
-    Future<Rect> alert(WidgetTester tester, String message) async {
+    Future<Rect> alert(
+      WidgetTester tester,
+      String message, {
+      double width = 1200,
+    }) async {
       await open(
         tester,
+        width: width,
         (context) => showAppDialog<void>(
           context: context,
           builder: (context) => AppAlertDialog(
@@ -193,9 +222,15 @@ void main() {
       expect(rect.width, 440);
     });
 
-    testWidgets('phones keep the 280dp minimum', (tester) async {
+    testWidgets('a tablet starts at the compact width too', (tester) async {
       debugDesktopPlatformOverride = false;
       final rect = await alert(tester, 'Remove it?');
+      expect(rect.width, 440);
+    });
+
+    testWidgets('phones keep the 280dp minimum', (tester) async {
+      debugDesktopPlatformOverride = false;
+      final rect = await alert(tester, 'Remove it?', width: 393);
       expect(rect.width, lessThan(440));
       expect(rect.width, greaterThanOrEqualTo(280));
     });

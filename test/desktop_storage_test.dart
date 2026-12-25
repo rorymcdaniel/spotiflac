@@ -2,20 +2,22 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotiflac/l10n/l10n.dart';
-import 'package:spotiflac/models/settings.dart';
-import 'package:spotiflac/providers/settings_provider.dart';
-import 'package:spotiflac/screens/setup_screen.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart';
-import 'package:spotiflac/utils/desktop_folders.dart';
-import 'package:spotiflac/utils/desktop_platform.dart';
-import 'package:spotiflac/utils/native_platform_name.dart';
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/setup_screen.dart';
+import 'package:mornye/services/sqlite_helpers.dart';
+import 'package:mornye/utils/desktop_folders.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/utils/native_platform_name.dart';
+
+import 'support/tooltip_finder.dart';
 
 class _Settings extends SettingsNotifier {
   @override
@@ -80,11 +82,11 @@ void main() {
         environment: {'HOME': '/home/test'},
         runProcess: (executable, arguments) async {
           command = [executable, ...arguments];
-          return _process(0, '/home/test/Musik\n');
+          return _process(0, '/home/test/Musique\n');
         },
       );
       expect(command, ['xdg-user-dir', 'MUSIC']);
-      expect(path, '/home/test/Musik');
+      expect(path, '/home/test/Musique');
     });
 
     test('Linux falls back to ~/Music when xdg has no Music entry', () async {
@@ -129,21 +131,21 @@ void main() {
       );
     });
 
-    test('default output folder adds the SpotiFLAC subfolder', () async {
+    test('default output folder adds the Mornye subfolder', () async {
       expect(
         await resolveDesktopDefaultOutputDirectory(
           operatingSystem: 'windows',
           environment: const {},
-          windowsMusicFolder: () async => r'C:\Users\test\Music',
+          windowsMusicFolder: () async => r'C:\Users/test/Music',
         ),
-        r'C:\Users\test\Music\SpotiFLAC',
+        r'C:\Users\test\Music\Mornye',
       );
       expect(
         await resolveDesktopDefaultOutputDirectory(
           operatingSystem: 'macos',
           environment: {'HOME': '/Users/test'},
         ),
-        '/Users/test/Music/SpotiFLAC',
+        '/Users/test/Music/Mornye',
       );
       expect(
         await resolveDesktopDefaultOutputDirectory(
@@ -157,6 +159,24 @@ void main() {
   });
 
   group('desktop picker initial directory', () {
+    test(
+      'late album names stay inside the selected Windows download folder',
+      () {
+        String scope(String root, String output) =>
+            desktopAlbumDownloadScope(root, output, context: p.windows);
+        expect(
+          scope(r'C:\Music', r'C:\Music\Artist\Unknown'),
+          r'C:\Music\Artist',
+        );
+        expect(
+          scope(r'\\nas\share\Music', r'\\nas\share\Music\Unknown'),
+          r'\\nas\share\Music',
+        );
+        expect(scope(r'C:\Music', r'D:\Temp\item'), r'D:\Temp\item');
+        expect(scope('C:\\', r'C:\Unknown'), r'C:\Unknown');
+      },
+    );
+
     late Directory root;
 
     setUp(() async {
@@ -177,15 +197,12 @@ void main() {
 
     test('uses the nearest existing parent without creating output', () async {
       final music = await Directory(p.join(root.path, 'Music')).create();
-      final output = Directory(p.join(music.path, 'SpotiFLAC', 'Albums'));
+      final output = Directory(p.join(music.path, 'Mornye', 'Albums'));
       expect(
         await resolveDesktopPickerInitialDirectory(output.path),
         music.path,
       );
-      expect(
-        await Directory(p.join(music.path, 'SpotiFLAC')).exists(),
-        isFalse,
-      );
+      expect(await Directory(p.join(music.path, 'Mornye')).exists(), isFalse);
     });
 
     test('uses the parent when the saved path is now a file', () async {
@@ -210,7 +227,7 @@ void main() {
 
     test('does not pass a relative path to the native picker', () async {
       expect(
-        await resolveDesktopPickerInitialDirectory('Music/SpotiFLAC'),
+        await resolveDesktopPickerInitialDirectory('Music/Mornye'),
         isNull,
       );
     });
@@ -333,7 +350,7 @@ void main() {
         expect(find.text(output.path), findsOneWidget);
         expect(output.existsSync(), isFalse);
 
-        await tester.tap(find.byTooltip('Change folder'));
+        await tester.tap(findByTooltip('Change folder'));
         for (var frame = 0; picker.calls == 0 && frame < 30; frame++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 10)),

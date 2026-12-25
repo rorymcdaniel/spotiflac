@@ -9,14 +9,27 @@ opt-in under Settings > Playback > Hi-res and bit-perfect audio.
 
 - Android asks for USB permission; the engine, not the Activity, owns the
   connection. Permission denial and absent hardware leave PCM on normal output.
-- One Rust worker owns libusb, its claimed interfaces, four isochronous output
-  transfers, and a separate explicit-feedback transfer. The bounded queue holds
-  approximately 200 ms of audio (minimum 256 KiB). There is no resampling or gain.
+- One Rust worker owns libusb, its claimed interfaces, and the isochronous
+  transfers. The decoded audio queue holds 1.5 seconds (minimum 256 KiB).
+  To cover brief scheduling delays, the worker can schedule up to 32 ms of
+  audio on the bus. Only complete transfers of music extend the original
+  four transfers. The transport applies no resampling or gain.
+- With an explicit feedback endpoint, the window starts at four transfers
+  and grows by one per steady reading. A failed reading or rate correction
+  over 1% after expansion brings it back to four for the rest of that run.
+  Already submitted audio plays out. Pause and seek reset the window.
 - UAC1 fixed rates are verified from descriptors; variable UAC1/UAC2 rates are
   read back from the endpoint/clock. Implicit feedback, ambiguous clocks, and
   multiple configurations fail closed. Endpoint capacities bound packet sizes.
 - Fractional rates and 10.14/16.16 feedback determine packet lengths. Completed
   data frames advance position; silence inserted during an underrun does not.
+- A transfer with a packet the host skipped or failed is a short gap, as in
+  the kernel's own driver: it is counted (`lost_transfers`) and the output
+  goes on. The output ends when the device reports it left, or when no
+  transfer got through for one second.
+- `queue_drains` counts refills where every transfer had completed with music
+  still waiting. It can flag scheduling pressure even with zero lost transfers.
+  It does not measure the audible duration of a gap.
 - Every native transfer is cancelled and acknowledged before its memory is
   freed. The worker joins before Android closes the original USB descriptor.
   Interfaces are released and the kernel driver reattached automatically.
@@ -39,7 +52,7 @@ opt-in under Settings > Playback > Hi-res and bit-perfect audio.
   on the same attached device, respecting a hardware knob lowered externally.
   Remove remembered levels on detach. This is attenuation, not a guarantee of
   safe acoustic output for every amplifier/headphone combination.
-- The SpotiFLAC player slider and Playback settings control verified DAC
+- The Mornye player slider and Playback settings control verified DAC
   volume. They never modify DSD/DoP samples or apply software gain. Phone volume
   buttons may not affect direct USB output.
 - Warn before enabling the mode. A DAC without verified hardware volume stays
@@ -67,6 +80,10 @@ settings; no product-name match or assumption that PCM support implies DSD:
 | 16d0:071a (Amanero Combo384) | 2 | 019b, 0203 | U32 BE |
 | 2772:0230 (Pro-Ject Pre Box S2 Digital) | 2 | any | U32 BE |
 | 20b1:3089 (Mola-Mola) | 2 | any | U32 BE |
+| 2fc6:f082 (iFi USB Audio SE / Uno) | 4 | any | U32 BE |
+
+On the iFi Uno, alternate 4 must advertise UAC2 Type I RAW_DATA. A PCM-only
+alternate with the same number remains available for PCM and opt-in DoP.
 
 DoP is a separate opt-in for a DAC explicitly known to support it; USB audio
 descriptors do not announce DoP support. Keep it disabled for ordinary USB
@@ -96,9 +113,9 @@ tests and successful ARM32/ARM64 builds do not establish DAC compatibility.
 
 ## DAP PCM hi-res
 
-The separate **DAP hi-res (AAudio exclusive)** option uses Oboe 1.11.0 on Android
+The separate **DAP hi-res (AAudio exclusive)** option uses Oboe 1.11.2 on Android
 8.1+. It opens at the source rate/channels and sufficient precision, with Oboe
-conversion disabled. Integer PCM is padded losslessly when necessary; float
+conversion and spatialization disabled. Integer PCM is padded losslessly when necessary; float
 output is allowed only for <=24-bit sources with exact representation. A bounded
 single-producer/single-consumer queue feeds the audio callback without allocation,
 locking or file I/O. Hardware timestamps exclude inserted silence from position.
@@ -125,10 +142,10 @@ The reported bit depth is the negotiated output format.
 Decoder sample/seek tests can run without building an APK:
 
 ```sh
-cmake -S android/app/src/main/cpp -B /tmp/spotiflac-flac-tests \
-  -DSPOTIFLAC_AUDIO_HOST_TESTS=ON
-cmake --build /tmp/spotiflac-flac-tests
-ctest --test-dir /tmp/spotiflac-flac-tests --output-on-failure
+cmake -S android/app/src/main/cpp -B /tmp/mornye-flac-tests \
+  -DMORNYE_AUDIO_HOST_TESTS=ON
+cmake --build /tmp/mornye-flac-tests
+ctest --test-dir /tmp/mornye-flac-tests --output-on-failure
 ```
 
 USB identity/format facts were checked against
@@ -136,7 +153,7 @@ USB identity/format facts were checked against
 The Android-only `libusb1-sys` dependency builds its unmodified bundled libusb;
 license texts and rebuild information are in `assets/licenses/usb.txt` and in
 the app's license registry. Oboe (Apache-2.0), WavPack and libFLAC (BSD-3-Clause) are built
-statically into `libspotiflac_audio.so` for ARM32/ARM64. Their pinned release URLs
+statically into `libmornye_audio.so` for ARM32/ARM64. Their pinned release URLs
 and SHA-256 checksums are in `android/app/src/main/cpp/CMakeLists.txt`; licenses
 are included in `assets/licenses/oboe.txt`, `assets/licenses/wavpack.txt` and
 `assets/licenses/flac.txt`.

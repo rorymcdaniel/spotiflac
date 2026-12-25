@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
-import 'package:spotiflac/theme/app_tokens.dart';
-import 'package:spotiflac/l10n/l10n.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/l10n/l10n.dart';
 
 /// Compact folder badge shown next to a track that already exists in the
 /// local library or download history.

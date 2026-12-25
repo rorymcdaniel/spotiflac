@@ -25,6 +25,27 @@ extension _HomeTabCsvImport on _HomeTabState {
           builder: (dialogCtx, setState) {
             progressDialogContext = dialogCtx;
             setDialogState = setState;
+            // A Material phone: the prompt family's badge, title and bar.
+            if (materialPhoneLayout(dialogCtx)) {
+              return AppAlertDialog(
+                icon: const AppIcon(Icons.playlist_add_rounded),
+                title: Text(context.l10n.dialogImportPlaylistTitle),
+                content: Padding(
+                  padding: EdgeInsets.only(top: dialogCtx.tokens.gapSm),
+                  child: PromptProgress(
+                    value: totalTracks > 0
+                        ? currentProgress / totalTracks
+                        : null,
+                    label: totalTracks > 0
+                        ? context.l10n.progressFetchingMetadata(
+                            currentProgress,
+                            totalTracks,
+                          )
+                        : context.l10n.playlistImportReading,
+                  ),
+                ),
+              );
+            }
             return AppAlertDialog(
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -37,7 +58,7 @@ extension _HomeTabCsvImport on _HomeTabState {
                             currentProgress,
                             totalTracks,
                           )
-                        : context.l10n.progressReadingCsv,
+                        : context.l10n.playlistImportReading,
                   ),
                 ],
               ),
@@ -68,20 +89,46 @@ extension _HomeTabCsvImport on _HomeTabState {
     }
 
     try {
-      final tracks = await CsvImportService.pickAndParseCsv(
-        onProgress: (current, total) {
-          currentProgress = current;
-          totalTracks = total;
-          if (!progressDialogInitialized && total > 0) {
-            showProgressDialog();
-          }
-          setDialogState?.call(() {});
-        },
-      );
+      final List<Track> tracks;
+      try {
+        final parsed = await CsvImportService.pickAndParseCsv(
+          // Reading and the first lookups can take seconds.
+          onPicked: showProgressDialog,
+          onProgress: (current, total) {
+            currentProgress = current;
+            totalTracks = total;
+            if (!progressDialogInitialized && total > 0) {
+              showProgressDialog();
+            }
+            setDialogState?.call(() {});
+          },
+          // Link rows need the extensions' URL handlers.
+          beforeEnrich: () =>
+              ref.read(extensionProvider.notifier).waitForInitialization(),
+        );
+        if (parsed == null) return;
+        tracks = parsed;
+      } catch (_) {
+        closeProgressDialog();
+        if (mounted) {
+          showAppSnackBar(
+            this.context,
+            content: Text(this.context.l10n.playlistImportFailed),
+          );
+        }
+        return;
+      }
 
       closeProgressDialog();
 
-      if (tracks.isNotEmpty) {
+      if (tracks.isEmpty) {
+        if (mounted) {
+          showAppSnackBar(
+            this.context,
+            content: Text(this.context.l10n.playlistImportNoTracks),
+          );
+        }
+      } else {
         final settings = ref.read(settingsProvider);
 
         if (!mounted) return;
@@ -95,6 +142,9 @@ extension _HomeTabCsvImport on _HomeTabState {
             var skipDownloaded = true;
             return StatefulBuilder(
               builder: (dialogCtx, setDialogState) => AppAlertDialog(
+                icon: materialPhoneLayout(dialogCtx)
+                    ? const AppIcon(Icons.playlist_add_rounded)
+                    : null,
                 title: Text(l10n.dialogImportPlaylistTitle),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -102,7 +152,16 @@ extension _HomeTabCsvImport on _HomeTabState {
                   children: [
                     Text(l10n.dialogImportPlaylistMessage(tracks.length)),
                     const SizedBox(height: 12),
-                    if (dialogCtx.isSpotiFLAC)
+                    if (dialogCtx.isMornye && isDesktopPlatform)
+                      // A computer's alert asks with a small check box.
+                      DesktopCheckRow(
+                        title: l10n.homeSkipAlreadyDownloaded,
+                        value: skipDownloaded,
+                        onChanged: (value) => setDialogState(() {
+                          skipDownloaded = value;
+                        }),
+                      )
+                    else if (dialogCtx.isMornye)
                       AppSwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(l10n.homeSkipAlreadyDownloaded),
@@ -166,12 +225,18 @@ extension _HomeTabCsvImport on _HomeTabState {
               HistoryBatchLookupRequest(historyLookups),
             ).future,
           );
+          // Songs another app downloaded are missing from History but can
+          // already sit in a Local Library folder.
+          final existingLocalIndices = await localLibraryMatchIndices(
+            ref,
+            tracks,
+          );
           tracksToQueue = [];
           for (var i = 0; i < tracks.length; i++) {
             final track = tracks[i];
-            final isDownloaded = existingHistoryKeys.contains(
-              historyLookups[i].lookupKey,
-            );
+            final isDownloaded =
+                existingHistoryKeys.contains(historyLookups[i].lookupKey) ||
+                existingLocalIndices.contains(i);
             if (isDownloaded) {
               skippedDownloadedCount++;
               continue;
@@ -182,13 +247,7 @@ extension _HomeTabCsvImport on _HomeTabState {
 
         if (tracksToQueue.isEmpty) {
           if (mounted) {
-            ScaffoldMessenger.of(this.context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  l10n.discographySkippedDownloaded(0, skippedDownloadedCount),
-                ),
-              ),
-            );
+            showQueuedSnackbar(this.context, 0, skippedDownloadedCount);
           }
           return;
         }
@@ -206,7 +265,7 @@ extension _HomeTabCsvImport on _HomeTabState {
             settings.allowQualityVariants) {
           DownloadServicePicker.show(
             this.context,
-            trackName: l10n.csvImportTracks(tracksToQueue.length),
+            trackName: l10n.tracksCount(tracksToQueue.length),
             artistName: l10n.dialogImportPlaylistTitle,
             onSelect: (quality, service) {
               ref

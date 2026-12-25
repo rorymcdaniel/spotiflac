@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:spotiflac/services/discord_presence_service.dart';
+import 'package:mornye/services/discord_presence_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,7 +61,6 @@ void main() {
     final statuses = StreamController<String>.broadcast();
     addTearDown(statuses.close);
     final service = DiscordPresenceService(
-      integrationEnabled: true,
       channel: DesktopDiscordChannel(
         invoke: (method, _) async {
           methods.add(method);

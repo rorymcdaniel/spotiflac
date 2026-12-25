@@ -6,18 +6,28 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
-import 'package:spotiflac/models/library_collections.dart';
-import 'package:spotiflac/services/collection_restore_codec.dart';
-import 'package:spotiflac/services/platform_bridge.dart';
-import 'package:spotiflac/services/collection_track_batch.dart';
-import 'package:spotiflac/services/sqlite_helpers.dart' as sqlite;
-import 'package:spotiflac/services/sqlite_native_snapshot.dart';
-import 'package:spotiflac/utils/logger.dart';
+import 'package:mornye/models/library_collections.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/services/artwork_repair.dart';
+import 'package:mornye/services/collection_restore_codec.dart';
+import 'package:mornye/services/link/sync/link_collection_sync_schema.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/collection_track_batch.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
+import 'package:mornye/services/sqlite_native_snapshot.dart';
+import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('LibraryCollectionsDb');
 
 const _dbFileName = 'library_collections.db';
-const _dbVersion = 2;
+
+/// v3 adds Mornye Link change tracking (tables and triggers) beside the
+/// unchanged collection tables.
+const _dbVersion = 3;
+
+/// Native jobs read and write private copies holding only the collection
+/// tables, whose schema is still the one they validate as v2.
+const _nativeSchemaVersion = 2;
 
 const _tableWishlist = 'wishlist_tracks';
 const _tableLoved = 'loved_tracks';
@@ -74,10 +84,173 @@ class LibraryCollectionsDatabase {
       sqlite.SingleFlightInitializer<Database>();
 
   final Future<SharedPreferences> _prefs = SharedPreferences.getInstance();
+  final Database? _databaseOverride;
 
-  LibraryCollectionsDatabase._init();
+  LibraryCollectionsDatabase._init() : _databaseOverride = null;
+
+  /// Uses an already open [database] (tests open it with
+  /// [openWithFactory]).
+  @visibleForTesting
+  LibraryCollectionsDatabase.withDatabase(Database database)
+    : _databaseOverride = database;
+
+  /// Only change the cover in the original JSON. Re-inserting would change
+  /// the rowid that orders tracks imported together, including repetitions.
+  Future<Map<String, Map<String, String>>> fillPlaylistArtwork(
+    ArtworkIndex artwork, {
+    Set<String>? keys,
+  }) async {
+    if (artwork.isEmpty || (keys != null && keys.isEmpty)) return {};
+    final db = await database;
+    final changed = <String, Map<String, String>>{};
+    var after = 0;
+    while (true) {
+      final rows = await db.query(
+        _tablePlaylistTracks,
+        columns: ['rowid', 'playlist_id', 'track_key', 'track_json'],
+        where: keys == null
+            ? 'rowid > ?'
+            : "rowid > ? AND (track_key IN (${List.filled(keys.length, '?').join(',')}) OR track_key GLOB 'occurrence:*')",
+        whereArgs: [after, ...?keys],
+        orderBy: 'rowid',
+        limit: 200,
+      );
+      if (rows.isEmpty) break;
+      after = rows.last['rowid'] as int;
+      final updates =
+          <({Map<String, Object?> row, String json, String cover})>[];
+      for (final row in rows) {
+        if (keys != null) {
+          final key = row['track_key'] as String;
+          if (key.startsWith('occurrence:') &&
+              !keys.contains(
+                key.substring(key.indexOf(':', 'occurrence:'.length) + 1),
+              )) {
+            continue;
+          }
+        }
+        final raw = row['track_json'] as String;
+        try {
+          final data = jsonDecode(raw);
+          if (data is! Map<String, dynamic> ||
+              (data['coverUrl']?.toString().trim() ?? '').isNotEmpty) {
+            continue;
+          }
+          final cover = artwork.lookup(
+            data['id']?.toString(),
+            data['isrc']?.toString(),
+            data['albumName']?.toString(),
+          );
+          if (cover == null) continue;
+          data['coverUrl'] = cover;
+          updates.add((row: row, json: jsonEncode(data), cover: cover));
+        } on FormatException {
+          continue;
+        }
+      }
+      if (updates.isEmpty) continue;
+      final counts = await sqlite.transactionWithBusyRetry(db, (txn) async {
+        final batch = txn.batch();
+        for (final update in updates) {
+          batch.update(
+            _tablePlaylistTracks,
+            {'track_json': update.json},
+            where:
+                'rowid = ? AND playlist_id = ? AND track_key = ? AND track_json = ?',
+            whereArgs: [
+              update.row['rowid'],
+              update.row['playlist_id'],
+              update.row['track_key'],
+              update.row['track_json'],
+            ],
+          );
+        }
+        return batch.commit();
+      });
+      for (var i = 0; i < counts.length; i++) {
+        if (counts[i] != 1) continue;
+        final update = updates[i];
+        final playlist = update.row['playlist_id'] as String;
+        (changed[playlist] ??= {})[update.row['track_key'] as String] =
+            update.cover;
+      }
+    }
+    return changed;
+  }
+
+  /// Keeps saved playlists and likes attached to a scanned track after a move.
+  /// Occurrence prefixes and ordering survive; ISRC membership keys stay stable.
+  Future<void> relinkLocalTrack(String oldId, String newId) async {
+    if (oldId == newId) return;
+    final db = await database;
+    await sqlite.transactionWithBusyRetry(db, (txn) async {
+      for (final table in [_tableWishlist, _tableLoved, _tablePlaylistTracks]) {
+        var after = 0;
+        while (true) {
+          final rows = await txn.query(
+            table,
+            columns: ['rowid', 'track_key', 'track_json'],
+            // Prefilter serialized values, then verify the field in Dart. This
+            // also works on system SQLite builds without JSON functions.
+            where: 'rowid > ? AND instr(track_json, ?) > 0',
+            whereArgs: [after, jsonEncode(oldId)],
+            orderBy: 'rowid',
+            limit: 200,
+          );
+          if (rows.isEmpty) break;
+          after = rows.last['rowid'] as int;
+          for (final row in rows) {
+            final track = _decodeTrack(row['track_json']);
+            if (track == null || track.source != 'local' || track.id != oldId) {
+              continue;
+            }
+            final previousKey = trackCollectionKey(track);
+            final updated = track.copyWith(id: newId);
+            final nextKey = trackCollectionKey(updated);
+            final key = row['track_key'] as String;
+            final renamedKey = key == previousKey
+                ? nextKey
+                : key.startsWith('occurrence:') && key.endsWith(':$previousKey')
+                ? '${key.substring(0, key.length - previousKey.length)}$nextKey'
+                : key;
+            await txn.update(
+              table,
+              {
+                'track_key': renamedKey,
+                'track_json': jsonEncode(updated.toJson()),
+              },
+              where: 'rowid = ?',
+              whereArgs: [row['rowid']],
+            );
+          }
+        }
+      }
+    });
+  }
+
+  /// Opens [path] with the app schema and connection settings through
+  /// [factory], for host tests that use FFI.
+  @visibleForTesting
+  static Future<Database> openWithFactory(
+    DatabaseFactory factory,
+    String path,
+  ) => factory.openDatabase(
+    path,
+    options: OpenDatabaseOptions(
+      version: _dbVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+        await db.execute('PRAGMA recursive_triggers = ON');
+      },
+      onCreate: _createDb,
+      onUpgrade: _upgradeDb,
+      onOpen: _onOpenDb,
+    ),
+  );
 
   Future<Database> get database {
+    final override = _databaseOverride;
+    if (override != null) return Future.value(override);
     return _database.getOrCreate(
       () => sqlite.openAppDatabase(
         _dbFileName,
@@ -85,13 +258,42 @@ class LibraryCollectionsDatabase {
         foreignKeys: true,
         onCreate: _createDb,
         onUpgrade: _upgradeDb,
+        onOpen: _onOpenDb,
       ),
     );
   }
 
-  Future<void> _createDb(Database db, int version) async {
-    _log.i('Creating collections database schema v$version');
+  static Future<void> _onOpenDb(Database db) async {
+    // Device-local bindings stay out of exported playlists and Link.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS playlist_folders (
+        playlist_id TEXT PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+        source_id TEXT,
+        path TEXT NOT NULL,
+        members TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_${_tablePlaylistTracks}_playlist_added '
+      'ON $_tablePlaylistTracks(playlist_id, added_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_${_tablePlaylistTracks}_track_key '
+      'ON $_tablePlaylistTracks(track_key, playlist_id)',
+    );
+    await db.execute(
+      'DROP INDEX IF EXISTS idx_${_tablePlaylistTracks}_playlist_id',
+    );
+  }
 
+  static Future<void> _createDb(Database db, int version) async {
+    _log.i('Creating collections database schema v$version');
+    await _createCollectionTables(db);
+    await createLinkCollectionSyncSchema(db);
+  }
+
+  /// The collection tables alone, as native jobs expect them (v2).
+  static Future<void> _createCollectionTables(Database db) async {
     await db.execute('''
       CREATE TABLE $_tableWishlist (
         track_key TEXT PRIMARY KEY,
@@ -141,21 +343,33 @@ class LibraryCollectionsDatabase {
       'CREATE INDEX idx_${_tablePlaylists}_created_at ON $_tablePlaylists(created_at DESC)',
     );
     await db.execute(
-      'CREATE INDEX idx_${_tablePlaylistTracks}_playlist_id ON $_tablePlaylistTracks(playlist_id)',
+      'CREATE INDEX IF NOT EXISTS idx_${_tablePlaylistTracks}_playlist_added '
+      'ON $_tablePlaylistTracks(playlist_id, added_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_${_tablePlaylistTracks}_track_key '
+      'ON $_tablePlaylistTracks(track_key, playlist_id)',
     );
     await db.execute(
       'CREATE INDEX idx_${_tablePlaylistTracks}_added_at ON $_tablePlaylistTracks(added_at DESC)',
     );
   }
 
-  Future<void> _upgradeDb(Database db, int oldVersion, int newVersion) async {
+  static Future<void> _upgradeDb(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
     _log.i('Upgrading collections database from v$oldVersion to v$newVersion');
     if (oldVersion < 2) {
       await _createFavoriteArtistsTable(db);
     }
+    if (oldVersion < 3) {
+      await createLinkCollectionSyncSchema(db);
+    }
   }
 
-  Future<void> _createFavoriteArtistsTable(Database db) async {
+  static Future<void> _createFavoriteArtistsTable(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_tableFavoriteArtists (
         artist_key TEXT PRIMARY KEY,
@@ -344,23 +558,6 @@ class LibraryCollectionsDatabase {
         favoriteArtistRows: favoriteArtistRows,
       );
     });
-  }
-
-  @visibleForTesting
-  Future<List<Map<String, dynamic>>> loadPlaylistTracks(
-    String playlistId,
-  ) async {
-    final db = await database;
-    return db.transaction(
-      (txn) => _readDateOrderedRows(
-        txn,
-        _tablePlaylistTracks,
-        'added_at',
-        ascending: true,
-        where: 'playlist_id=?',
-        whereArgs: [playlistId],
-      ),
-    );
   }
 
   Future<LibraryPlaylistTracksSnapshot> loadPlaylistTracksSnapshot(
@@ -558,7 +755,7 @@ class LibraryCollectionsDatabase {
             where.contains('?') ? [playlistId] : const [],
           );
         }
-        await txn.execute('PRAGMA $alias.user_version=$_dbVersion');
+        await txn.execute('PRAGMA $alias.user_version=$_nativeSchemaVersion');
         await txn.execute(
           'CREATE INDEX $alias.collection_read_members '
           'ON $_tablePlaylistTracks(playlist_id)',
@@ -582,6 +779,99 @@ class LibraryCollectionsDatabase {
   Future<List<PlaylistPickerSummary>> loadPlaylistPickerSummaries(
     List<String> requestedTrackKeys,
   ) async => readPlaylistPickerSummaries(await database, requestedTrackKeys);
+
+  // Media browsers read bounded lists straight from SQLite: the snapshot's
+  // native job needs the backend channel an Activity registers.
+
+  /// Loved songs, the most recently loved first.
+  Future<List<Track>> loadLovedTracks({int limit = 500}) async => _decodeTracks(
+    await (await database).rawQuery(
+      'SELECT track_json FROM $_tableLoved '
+      'ORDER BY added_at DESC, rowid DESC LIMIT ?',
+      [limit],
+    ),
+  );
+
+  Future<bool> containsLovedTrack(String trackKey) async =>
+      (await (await database).rawQuery(
+        'SELECT 1 FROM $_tableLoved WHERE track_key = ? LIMIT 1',
+        [trackKey],
+      )).isNotEmpty;
+
+  /// Playlists, the newest first, with their song count and the artwork URL
+  /// of their first song.
+  Future<List<({String id, String name, int trackCount, String? coverUrl})>>
+  loadPlaylistSummaries() async {
+    final rows = await (await database).rawQuery('''
+      SELECT p.id, p.name,
+        (SELECT COUNT(*) FROM $_tablePlaylistTracks pt
+          WHERE pt.playlist_id = p.id) AS track_count,
+        (SELECT pt.track_json FROM $_tablePlaylistTracks pt
+          WHERE pt.playlist_id = p.id
+          ORDER BY pt.added_at ASC, pt.rowid ASC LIMIT 1) AS first_track_json
+      FROM $_tablePlaylists p
+      ORDER BY p.created_at DESC, p.rowid DESC
+    ''');
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as String,
+          name: row['name'] as String? ?? '',
+          trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
+          coverUrl: _decodeTrack(row['first_track_json'])?.coverUrl,
+        ),
+    ];
+  }
+
+  Future<List<Track>> loadPlaylistTracks(
+    String playlistId, {
+    int limit = 500,
+  }) async => _decodeTracks(
+    await (await database).rawQuery(
+      'SELECT track_json FROM $_tablePlaylistTracks WHERE playlist_id = ? '
+      'ORDER BY added_at ASC, rowid ASC LIMIT ?',
+      [playlistId, limit],
+    ),
+  );
+
+  /// The first [limit] songs of a playlist in playlist order, in pages that
+  /// start at [firstPage] songs and double, so a reader that stops early
+  /// reads and decodes only the pages it took.
+  Stream<List<Track>> playlistTrackPages(
+    String playlistId, {
+    required int firstPage,
+    int limit = 500,
+  }) async* {
+    final db = await database;
+    var offset = 0;
+    for (var size = firstPage; offset < limit; size *= 2) {
+      final pageSize = size < limit - offset ? size : limit - offset;
+      final rows = await db.rawQuery(
+        'SELECT track_json FROM $_tablePlaylistTracks WHERE playlist_id = ? '
+        'ORDER BY added_at ASC, rowid ASC LIMIT ? OFFSET ?',
+        [playlistId, pageSize, offset],
+      );
+      yield _decodeTracks(rows);
+      if (rows.length < pageSize) return;
+      offset += pageSize;
+    }
+  }
+
+  static List<Track> _decodeTracks(List<Map<String, Object?>> rows) => [
+    for (final row in rows) ?_decodeTrack(row['track_json']),
+  ];
+
+  static Track? _decodeTrack(Object? json) {
+    if (json is! String || json.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(json);
+      return decoded is Map
+          ? Track.fromJson(Map<String, dynamic>.from(decoded))
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> _upsertEntry(
     String table,
@@ -751,6 +1041,59 @@ class LibraryCollectionsDatabase {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  Future<List<Map<String, Object?>>> playlistFolders(String sourceId) async =>
+      (await database).query(
+        'playlist_folders',
+        where: 'source_id = ? OR source_id IS NULL',
+        whereArgs: [sourceId],
+      );
+
+  /// Publish the membership delta and its baseline together. A later scan
+  /// can distinguish a removed file from a song added by hand.
+  Future<void> applyPlaylistFolder({
+    required String playlistId,
+    required String? sourceId,
+    required String path,
+    required Map<String, String> members,
+    required List<String> removed,
+    required List<Map<String, String>> added,
+    required String updatedAt,
+  }) async {
+    final db = await database;
+    await sqlite.transactionWithBusyRetry(db, (txn) async {
+      await _deleteTrackKeys(
+        txn,
+        _tablePlaylistTracks,
+        removed,
+        playlistId: playlistId,
+      );
+      for (var start = 0; start < added.length; start += 128) {
+        final batch = txn.batch();
+        for (final row in added.skip(start).take(128)) {
+          batch.insert(_tablePlaylistTracks, {
+            'playlist_id': playlistId,
+            ...row,
+          });
+        }
+        await batch.commit(noResult: true);
+      }
+      await txn.insert('playlist_folders', {
+        'playlist_id': playlistId,
+        'source_id': sourceId,
+        'path': path,
+        'members': jsonEncode(members),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (removed.isNotEmpty || added.isNotEmpty) {
+        await txn.update(
+          _tablePlaylists,
+          {'updated_at': updatedAt},
+          where: 'id = ?',
+          whereArgs: [playlistId],
+        );
+      }
+    });
+  }
+
   Future<void> renamePlaylist({
     required String playlistId,
     required String name,
@@ -777,11 +1120,6 @@ class LibraryCollectionsDatabase {
       where: 'id = ?',
       whereArgs: [playlistId],
     );
-  }
-
-  Future<void> deletePlaylist(String playlistId) async {
-    final db = await database;
-    await db.delete(_tablePlaylists, where: 'id = ?', whereArgs: [playlistId]);
   }
 
   Future<void> deletePlaylists(List<String> playlistIds) async {
@@ -895,27 +1233,6 @@ class LibraryCollectionsDatabase {
     expectedCount: expectedCount,
   );
 
-  Future<void> deletePlaylistTrack({
-    required String playlistId,
-    required String trackKey,
-    required String playlistUpdatedAt,
-  }) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete(
-        _tablePlaylistTracks,
-        where: 'playlist_id = ? AND track_key = ?',
-        whereArgs: [playlistId, trackKey],
-      );
-      await txn.update(
-        _tablePlaylists,
-        {'updated_at': playlistUpdatedAt},
-        where: 'id = ?',
-        whereArgs: [playlistId],
-      );
-    });
-  }
-
   Future<void> deletePlaylistTracks({
     required String playlistId,
     required List<String> trackKeys,
@@ -950,6 +1267,73 @@ class LibraryCollectionsDatabase {
         where: 'id = ?',
         whereArgs: [playlistId],
       );
+    });
+  }
+
+  /// Playlist order is the `added_at` order, which Link sync also carries,
+  /// so a reorder rewrites those stamps instead of adding a position column.
+  Future<void> reorderPlaylistTracks({
+    required String playlistId,
+    required Map<String, String> addedAtByKey,
+    required String playlistUpdatedAt,
+  }) async {
+    if (addedAtByKey.isEmpty) return;
+    final db = await database;
+    await sqlite.transactionWithBusyRetry(db, (txn) async {
+      var batch = txn.batch();
+      var pending = 0;
+      for (final MapEntry(:key, :value) in addedAtByKey.entries) {
+        batch.update(
+          _tablePlaylistTracks,
+          {'added_at': value},
+          where: 'playlist_id = ? AND track_key = ?',
+          whereArgs: [playlistId, key],
+        );
+        if (++pending == 128) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      batch.update(
+        _tablePlaylists,
+        {'updated_at': playlistUpdatedAt},
+        where: 'id = ?',
+        whereArgs: [playlistId],
+      );
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// Updates only ordering stamps, retaining membership and track metadata.
+  /// The existing collection triggers publish the change to Link atomically.
+  Future<void> reorderSavedTracks({
+    required LibraryTracksFolderMode mode,
+    required Map<String, String> addedAtByKey,
+  }) async {
+    final table = switch (mode) {
+      LibraryTracksFolderMode.loved => _tableLoved,
+      LibraryTracksFolderMode.wishlist => _tableWishlist,
+      LibraryTracksFolderMode.playlist => throw ArgumentError.value(mode),
+    };
+    if (addedAtByKey.isEmpty) return;
+    await sqlite.transactionWithBusyRetry(await database, (txn) async {
+      var batch = txn.batch();
+      var pending = 0;
+      for (final MapEntry(:key, :value) in addedAtByKey.entries) {
+        batch.update(
+          table,
+          {'added_at': value},
+          where: 'track_key = ?',
+          whereArgs: [key],
+        );
+        if (++pending == 128) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      if (pending > 0) await batch.commit(noResult: true);
     });
   }
 
@@ -995,11 +1379,13 @@ class LibraryCollectionsDatabase {
         // into the live database, preserving its WAL and connection caches.
         final stagedPath = '${temporary.path}/$_dbFileName';
         sqlite.ensureAppDatabaseFactory();
+        // Staging holds only the collection tables: the live database's
+        // triggers record the published rows.
         final stagedDatabase = await openDatabase(
           stagedPath,
-          version: _dbVersion,
+          version: _nativeSchemaVersion,
           onConfigure: (staged) => staged.execute('PRAGMA foreign_keys=ON'),
-          onCreate: instance._createDb,
+          onCreate: (staged, _) => _createCollectionTables(staged),
         );
         detached = false;
         await stagedDatabase.close();
@@ -1132,8 +1518,6 @@ Future<List<PlaylistPickerSummary>> readPlaylistPickerSummaries(
         p.id,
         p.name,
         p.cover_image_path,
-        p.created_at,
-        p.updated_at,
         COUNT(pt.track_key) AS track_count,
         CASE WHEN p.cover_image_path IS NULL OR p.cover_image_path = '' THEN (
           SELECT preview.track_json
@@ -1174,11 +1558,6 @@ Future<List<PlaylistPickerSummary>> readPlaylistPickerSummaries(
   return playlistRows
       .map((row) {
         final id = row['id']?.toString() ?? '';
-        final createdAt =
-            DateTime.tryParse(row['created_at']?.toString() ?? '') ??
-            DateTime.now();
-        final updatedAt =
-            DateTime.tryParse(row['updated_at']?.toString() ?? '') ?? createdAt;
         String? previewCover;
         final previewJson = row['preview_track_json'] as String?;
         if (previewJson != null && previewJson.isNotEmpty) {
@@ -1195,8 +1574,6 @@ Future<List<PlaylistPickerSummary>> readPlaylistPickerSummaries(
           name: row['name']?.toString() ?? '',
           coverImagePath: row['cover_image_path'] as String?,
           previewCover: previewCover,
-          createdAt: createdAt,
-          updatedAt: updatedAt,
           trackCount: (row['track_count'] as num?)?.toInt() ?? 0,
           containsAllRequestedTracks:
               uniqueTrackKeys.isNotEmpty &&
