@@ -243,6 +243,15 @@ pub(super) fn preferred_track_id(
     if !explicit.trim().is_empty() {
         return explicit.trim().into();
     }
+    // The queue keeps a provider-native ID beside its global history ID.
+    // A direct download can skip availability, so no resolved ID exists yet.
+    // Never send this ID to another provider during fallback.
+    if request.source.trim().eq_ignore_ascii_case(&manifest.name)
+        && request.service.trim().eq_ignore_ascii_case(&manifest.name)
+        && !request.provider_track_id.trim().is_empty()
+    {
+        return request.provider_track_id.trim().into();
+    }
     let replaces = manifest
         .capabilities
         .get("replacesBuiltInProviders")
